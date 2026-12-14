@@ -9,6 +9,7 @@ const mcpRegistry = require('../agent/mcp-registry');
 const voiceStt = require('../runtime/voice-stt');
 const opale = require('../integrations/opale-connector');
 const blenderConnector = require('../integrations/blender-connector');
+const dccConnector = require('../integrations/dcc/connector');
 const { AutomationManager } = require('../runtime/automation-manager');
 const { createWindowsComputerAction } = require('../runtime/windows-computer');
 const { TerminalManager, TERMINAL_PROFILE_IDS, DEFAULT_TERMINAL_PROFILE } = require('../runtime/terminal-manager');
@@ -785,15 +786,18 @@ app.post('/api/internal/rust-vm', async (req, res) => {
   catch (error) { res.status(400).json({ error: error.message }); }
 });
 
-// Blender's MCP server, served by this process for the Rust core only: the
-// agent's `mcp` calls to server "blender" arrive here and are relayed to the
-// add-on running inside Blender. The token is random, per launch, memory-only.
-app.post('/api/internal/blender-mcp', async (req, res) => {
+// The MCP servers of Blender, Maya and Houdini, served by this process for the
+// Rust core only: the agent's `mcp` calls arrive here and are relayed to the
+// bridge inside the application. Tokens are random, per launch, memory-only;
+// the token also says whether the run is read-only.
+app.post(['blender', 'maya', 'houdini'].map((id) => `/api/internal/${id}-mcp`), async (req, res) => {
+  const id = /\/api\/internal\/(\w+)-mcp/.exec(req.path)[1];
   const raw = String(req.headers.authorization || '').replace(/^Bearer\s+/i, '');
-  if (!raw || !safeEqual(raw, BLENDER_MCP_TOKEN)) return res.status(401).json({ error: 'Jeton Blender invalide.' });
+  const readOnly = !!raw && safeEqual(raw, DCC_TOKENS[id].readOnly);
+  if (!readOnly && (!raw || !safeEqual(raw, DCC_TOKENS[id].full))) return res.status(401).json({ error: 'Jeton invalide.' });
   try {
     // A notification has no reply; an empty JSON object keeps strict clients happy.
-    res.json((await blender.handleRpc(req.body)) || {});
+    res.json((await dccServers[id].handleRpc(req.body, { readOnly })) || {});
   } catch (error) {
     res.status(500).json({ jsonrpc: '2.0', id: (req.body && req.body.id) || null, error: { code: -32603, message: error.message || String(error) } });
   }
@@ -1976,63 +1980,84 @@ async function agentMcpServersFor(user) {
   let servers = await Promise.all(rustMcpServersFor(user).map(withMcpSkill));
   const builtIn = await Promise.all([
     opaleLinked(user) ? opale.mcpServer().catch(() => null) : null,
-    blenderLinked(user) ? blender.mcpServer({ endpoint: `http://127.0.0.1:${PORT}/api/internal/blender-mcp`, token: BLENDER_MCP_TOKEN }).catch(() => null) : null,
+    ...Object.keys(dccServers).map((id) => {
+      if (!dccLinked(user, id)) return null;
+      const readOnly = dccReadOnly(user, id);
+      return dccServers[id].mcpServer({ endpoint: `http://127.0.0.1:${PORT}/api/internal/${id}-mcp`, token: DCC_TOKENS[id][readOnly ? 'readOnly' : 'full'], readOnly }).catch(() => null);
+    }),
   ]);
   for (const entry of builtIn) if (entry) servers = [...servers.filter((server) => server.id !== entry.id), entry];
   return servers;
 }
 
 // ---------------------------------------------------------------------------
-// BLENDER — driven through its MCP add-on (protected)
+// BLENDER, HOUDINI, MAYA — driven through the Zaalis bridge (protected)
 // ---------------------------------------------------------------------------
-// GET    /api/blender/status   Blender found? add-on installed? open right now?
-// POST   /api/blender/install  install the shipped add-on and enable what it needs
-// POST   /api/blender/connect  give the agent access to Blender
-// DELETE /api/blender/connect  take it away
-// POST   /api/blender/open     start Blender
+// <app> is blender, houdini or maya:
+// GET    /api/<app>/status    found? bridge installed? open right now?
+// POST   /api/<app>/install   install the shipped bridge (explicit consent)
+// POST   /api/<app>/connect   give the agent access
+// DELETE /api/<app>/connect   take it away
+// POST   /api/<app>/readonly  { readOnly } look only, change nothing
+// POST   /api/<app>/open      start the application
 const blender = blenderConnector.create({ addonDirs: [path.join(APP_DIR, 'blender'), path.join(APP_DIR, 'native', 'blender')] });
-const BLENDER_MCP_TOKEN = crypto.randomBytes(32).toString('base64url');
+const dccSourceDirs = [APP_DIR, path.join(APP_DIR, 'native')];
+const dccServers = { blender, houdini: dccConnector.create('houdini', { sourceDirs: dccSourceDirs }), maya: dccConnector.create('maya', { sourceDirs: dccSourceDirs }) };
+const DCC_LABELS = { blender: 'Blender', houdini: 'Houdini', maya: 'Maya' };
+const newDccToken = () => crypto.randomBytes(32).toString('base64url');
+const DCC_TOKENS = Object.fromEntries(Object.keys(dccServers).map((id) => [id, { full: newDccToken(), readOnly: newDccToken() }]));
 // Off until the user turns it on. An account that had the former "Blender MCP"
 // preset enabled keeps Blender connected without doing anything.
-function blenderLinked(user) {
-  if (user && user.blender) return user.blender.connected === true;
-  return ((user && user.mcpServers) || []).some((server) => mcpRegistry.isBlenderPreset(server) && server.enabled !== false);
+function dccLinked(user, id) {
+  if (user && user[id]) return user[id].connected === true;
+  return id === 'blender' && ((user && user.mcpServers) || []).some((server) => mcpRegistry.isBlenderPreset(server) && server.enabled !== false);
 }
-function setBlenderConnected(userId, connected) {
+const dccReadOnly = (user, id) => !!(user && user[id] && user[id].readOnly);
+function setDccSettings(userId, id, changes) {
   const users = loadUsers();
   const user = users.find((entry) => entry.id === userId);
   if (!user) throw Object.assign(new Error('Utilisateur introuvable.'), { status: 404 });
-  user.blender = { connected: !!connected };
+  user[id] = { connected: dccLinked(user, id), readOnly: dccReadOnly(user, id), ...changes };
   saveUsers(users);
+  return user;
 }
-const blenderFailure = (res, error) => res.status(error.status || 500).json({ error: error.message || String(error), code: error.code || 'blender-error' });
-app.get('/api/blender/status', async (req, res) => {
-  try { res.json({ ...(await blender.status()), connected: blenderLinked(req.user) }); } catch (error) { blenderFailure(res, error); }
-});
-app.post('/api/blender/install', async (req, res) => {
-  try {
-    // Installing writes Blender's preferences and generates its local token:
-    // it only happens on an explicit yes from the settings window.
-    if (!req.body || req.body.consent !== true) return res.status(400).json({ error: 'Consentement requis.', code: 'consent-required' });
-    const status = await blender.install();
-    setBlenderConnected(req.user.id, true);
-    res.json({ ...status, connected: true });
-  } catch (error) { blenderFailure(res, error); }
-});
-app.post('/api/blender/connect', async (req, res) => {
-  try {
-    const status = await blender.status();
-    if (status.state !== 'ready') return res.status(409).json({ error: 'Blender n’est pas encore prêt : installez d’abord l’add-on MCP.', code: 'blender-not-ready' });
-    setBlenderConnected(req.user.id, true);
-    res.json({ ...status, connected: true });
-  } catch (error) { blenderFailure(res, error); }
-});
-app.delete('/api/blender/connect', async (req, res) => {
-  try { setBlenderConnected(req.user.id, false); res.json({ ...(await blender.status()), connected: false }); } catch (error) { blenderFailure(res, error); }
-});
-app.post('/api/blender/open', async (req, res) => {
-  try { await blender.open(); res.json({ ok: true }); } catch (error) { blenderFailure(res, error); }
-});
+for (const [id, server] of Object.entries(dccServers)) {
+  const label = DCC_LABELS[id];
+  const failed = (res, error) => res.status(error.status || 500).json({ error: error.message || String(error), code: error.code || `${id}-error` });
+  const state = (user, status) => ({ ...status, connected: dccLinked(user, id), readOnly: dccReadOnly(user, id) });
+  app.get(`/api/${id}/status`, async (req, res) => {
+    try { res.json(state(req.user, await server.status())); } catch (error) { failed(res, error); }
+  });
+  app.post(`/api/${id}/install`, async (req, res) => {
+    try {
+      // Installing writes into the application's settings: it only happens on
+      // an explicit yes from the settings window.
+      if (!req.body || req.body.consent !== true) return res.status(400).json({ error: 'Consentement requis.', code: 'consent-required' });
+      const status = await server.install();
+      res.json(state(setDccSettings(req.user.id, id, { connected: true }), status));
+    } catch (error) { failed(res, error); }
+  });
+  app.post(`/api/${id}/connect`, async (req, res) => {
+    try {
+      const status = await server.status();
+      if (status.state !== 'ready') return res.status(409).json({ error: `${label} n’est pas encore prêt : installez d’abord le pont MCP.`, code: `${id}-not-ready` });
+      res.json(state(setDccSettings(req.user.id, id, { connected: true }), status));
+    } catch (error) { failed(res, error); }
+  });
+  app.delete(`/api/${id}/connect`, async (req, res) => {
+    try { const user = setDccSettings(req.user.id, id, { connected: false }); res.json(state(user, await server.status())); } catch (error) { failed(res, error); }
+  });
+  app.post(`/api/${id}/readonly`, async (req, res) => {
+    try {
+      if (typeof req.body?.readOnly !== 'boolean') return res.status(400).json({ error: 'readOnly booléen requis.' });
+      const user = setDccSettings(req.user.id, id, { readOnly: req.body.readOnly });
+      res.json(state(user, await server.status()));
+    } catch (error) { failed(res, error); }
+  });
+  app.post(`/api/${id}/open`, async (req, res) => {
+    try { await server.open(); res.json({ ok: true }); } catch (error) { failed(res, error); }
+  });
+}
 
 // ---------------------------------------------------------------------------
 // OPALE — the notes application, a separate project (protected)

@@ -91,6 +91,10 @@ Source: "dist\whisper\*";         DestDir: "{app}\whisper"; Flags: ignoreversion
 ; Pont Blender Zaalis (GPL) : installe dans Blender
 ; seulement a la demande de l'utilisateur, depuis Reglages > MCP > Blender.
 Source: "dist\blender\*";         DestDir: "{app}\blender"; Flags: ignoreversion recursesubdirs createallsubdirs
+; Ponts Maya et Houdini : copies dans le logiciel seulement a la demande.
+Source: "dist\maya\*";            DestDir: "{app}\maya"; Excludes: "__pycache__"; Flags: ignoreversion recursesubdirs createallsubdirs
+Source: "dist\houdini\*";         DestDir: "{app}\houdini"; Excludes: "__pycache__"; Flags: ignoreversion recursesubdirs createallsubdirs
+Source: "dist\dcc-common\*";      DestDir: "{app}\dcc-common"; Excludes: "__pycache__"; Flags: ignoreversion recursesubdirs createallsubdirs
 ; CLI Rust : depose dans {app}\bin et renomme zaalis.exe -> commande `zaalis` dans le terminal.
 ; (La GUI {app}\zaalis.exe n'est PAS sur le PATH ; seul {app}\bin l'est.)
 Source: "dist\zaalis-terminal.exe";    DestDir: "{app}\bin"; DestName: "zaalis.exe"; Flags: ignoreversion

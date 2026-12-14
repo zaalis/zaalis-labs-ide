@@ -108,6 +108,7 @@ async function main() {
   copyFile(path.join(root, 'package.json'), path.join(bundleDir, 'package.json'));
   copyDir(path.join(root, 'zaalis-browser'), path.join(bundleDir, 'zaalis-browser'));
   copyDir(path.join(root, 'native', 'blender'), path.join(bundleDir, 'native', 'blender'));
+  for (const dir of ['maya', 'houdini', 'dcc-common']) copyDir(path.join(root, 'native', dir), path.join(bundleDir, 'native', dir));
   copyDir(path.join(root, 'native', 'whisper'), path.join(bundleDir, 'whisper'));
   fs.chmodSync(path.join(bundleDir, 'whisper', 'whisper-cli'), 0o755);
 

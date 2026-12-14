@@ -50,6 +50,10 @@ if errorlevel 1 goto :failed
 REM --- Copy only the original Zaalis bridge (installed on request) ---
 if exist dist\blender rmdir /S /Q dist\blender
 xcopy "blender\zaalis-bridge-1.0.1.zip" "dist\blender\" /Y /I /Q >nul
+for %%D in (maya houdini dcc-common) do (
+  if exist dist\%%D rmdir /S /Q dist\%%D
+  xcopy "%%D" "dist\%%D\" /E /Y /I /Q >nul
+)
 if errorlevel 1 goto :failed
 
 REM --- Stage the verified offline Linux VM pack ---

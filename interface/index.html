@@ -899,7 +899,36 @@
                             <button class="btn btn-ghost" id="blender-open" type="button" hidden>Ouvrir Blender</button>
                             <button class="btn btn-ghost" id="blender-disconnect" type="button" hidden>Désactiver</button>
                         </div>
+                        <label class="dcc-readonly" id="blender-readonly-row" hidden><input type="checkbox" id="blender-readonly"><span>Lecture seule : l’assistant regarde la scène sans rien modifier.</span></label>
                         <p class="opale-error" id="blender-error" role="alert" hidden></p>
+                    </div>
+                    <hr class="settings-separator">
+                    <h3 class="mcp-builtin-title"><img class="mcp-server-logo" src="image/houdini.png" alt="" width="22" height="22">Houdini</h3>
+                    <p class="form-hint">Pilotez Houdini depuis le chat : l’assistant lit le réseau de nœuds, le modifie et lance les rendus et simulations. La connexion est locale et authentifiée.</p>
+                    <div class="opale-link" id="houdini-link">
+                        <div class="settings-status-row"><span>État</span><strong id="houdini-status">Recherche de Houdini…</strong></div>
+                        <div class="opale-actions">
+                            <button class="btn btn-primary" id="houdini-install" type="button" hidden>Installer</button>
+                            <button class="btn btn-primary" id="houdini-connect" type="button" hidden>Activer</button>
+                            <button class="btn btn-ghost" id="houdini-open" type="button" hidden>Ouvrir Houdini</button>
+                            <button class="btn btn-ghost" id="houdini-disconnect" type="button" hidden>Désactiver</button>
+                        </div>
+                        <label class="dcc-readonly" id="houdini-readonly-row" hidden><input type="checkbox" id="houdini-readonly"><span>Lecture seule : l’assistant regarde la scène sans rien modifier.</span></label>
+                        <p class="opale-error" id="houdini-error" role="alert" hidden></p>
+                    </div>
+                    <hr class="settings-separator">
+                    <h3 class="mcp-builtin-title"><img class="mcp-server-logo" src="image/maya.png" alt="" width="22" height="22">Maya</h3>
+                    <p class="form-hint">Pilotez Maya depuis le chat : scène, matériaux, lumières, caméras, animation et rendu. La connexion est locale et authentifiée.</p>
+                    <div class="opale-link" id="maya-link">
+                        <div class="settings-status-row"><span>État</span><strong id="maya-status">Recherche de Maya…</strong></div>
+                        <div class="opale-actions">
+                            <button class="btn btn-primary" id="maya-install" type="button" hidden>Installer</button>
+                            <button class="btn btn-primary" id="maya-connect" type="button" hidden>Activer</button>
+                            <button class="btn btn-ghost" id="maya-open" type="button" hidden>Ouvrir Maya</button>
+                            <button class="btn btn-ghost" id="maya-disconnect" type="button" hidden>Désactiver</button>
+                        </div>
+                        <label class="dcc-readonly" id="maya-readonly-row" hidden><input type="checkbox" id="maya-readonly"><span>Lecture seule : l’assistant regarde la scène sans rien modifier.</span></label>
+                        <p class="opale-error" id="maya-error" role="alert" hidden></p>
                     </div>
                     <hr class="settings-separator">
                     <div class="mcp-personal-toolbar">
@@ -1343,6 +1372,31 @@
         <div class="modal-footer">
             <button class="btn btn-ghost" id="blender-install-cancel" type="button">Annuler</button>
             <button class="btn btn-primary" id="blender-install-confirm" type="button" disabled>Installer</button>
+        </div>
+    </div>
+</div>
+
+<!-- ========== HOUDINI / MAYA MCP INSTALL ========== -->
+<div class="modal-overlay" id="dcc-install-modal" role="dialog" aria-modal="true" aria-labelledby="dcc-install-title">
+    <div class="modal blender-install">
+        <div class="modal-header">
+            <h2 id="dcc-install-title"><img id="dcc-install-logo" src="image/maya.png" alt="" width="20" height="20"><span id="dcc-install-name"></span></h2>
+        </div>
+        <div class="modal-body">
+            <p id="dcc-install-intro"></p>
+            <h3>Vérifications</h3>
+            <ul class="blender-checks">
+                <li id="dcc-check-version" data-state="pending"><span class="blender-check-mark" aria-hidden="true"></span><span class="blender-check-text"></span></li>
+            </ul>
+            <h3>Ce qui sera fait</h3>
+            <ul class="blender-steps" id="dcc-install-steps"></ul>
+            <p class="blender-install-warning">Une fois le logiciel relié, l’assistant peut y exécuter du code Python sans vous demander de confirmation. Enregistrez votre travail, ou activez la lecture seule.</p>
+            <label class="blender-consent"><input type="checkbox" id="dcc-consent"><span>J’ai compris et j’autorise cette installation.</span></label>
+            <p class="opale-error" id="dcc-install-error" role="alert" hidden></p>
+        </div>
+        <div class="modal-footer">
+            <button class="btn btn-ghost" id="dcc-install-cancel" type="button">Annuler</button>
+            <button class="btn btn-primary" id="dcc-install-confirm" type="button" disabled>Installer</button>
         </div>
     </div>
 </div>

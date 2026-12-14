@@ -234,7 +234,10 @@
 .mcp-server-title{display:flex;align-items:center;gap:12px;min-width:0;}
 .mcp-builtin-title{display:flex;align-items:center;gap:8px;}
 /* Blender MCP install window: opens over the settings window. */
-#blender-install-modal{z-index:120;}
+#blender-install-modal,#dcc-install-modal{z-index:120;}
+.dcc-readonly{display:flex;align-items:flex-start;gap:8px;margin:12px 0 0;font-size:13px;color:var(--text-1);cursor:pointer;}
+.dcc-readonly[hidden]{display:none;}
+.dcc-readonly input{width:16px;height:16px;margin-top:2px;flex-shrink:0;accent-color:var(--accent);}
 .modal.blender-install{width:520px;max-width:calc(100vw - 32px);}
 .blender-install .modal-header h2{display:flex;align-items:center;gap:8px;}
 .blender-install .modal-body{font-size:13px;line-height:1.55;color:var(--text-1);}

@@ -843,6 +843,7 @@ function renderBlender(status) {
     $('#blender-connect').hidden = !(ready && !status.connected);
     $('#blender-disconnect').hidden = !(ready && status.connected);
     $('#blender-open').hidden = !(ready && !status.running && !status.reachable) || blenderStarting;
+    renderReadOnly('blender', status);
     renderBlenderInstall();
 }
 async function blenderRequest(method, route, body) {
@@ -956,6 +957,154 @@ $('#blender-open')?.addEventListener('click', async event => {
     } catch (error) { showBlenderError(error.message); }
     finally { blenderStarting = false; button.disabled = false; renderBlender(blenderStatus); }
 });
+
+// ----- Houdini and Maya: same settings block and install window as Blender ----
+function renderReadOnly(app, status) {
+    const row = $(`#${app}-readonly-row`);
+    if (!row) return;
+    row.hidden = !(status && status.state === 'ready' && status.connected);
+    $(`#${app}-readonly`).checked = !!(status && status.readOnly);
+}
+const DCC_APPS = { houdini: 'Houdini', maya: 'Maya' };
+const dccStatus = {};
+let dccInstalling = '';        // application shown by the install window
+let dccInstallPoll = null;
+async function dccRequest(method, route, body) {
+    const response = await fetch(route, { method, headers: body ? { 'Content-Type': 'application/json' } : undefined, body: body ? JSON.stringify(body) : undefined });
+    const data = await response.json().catch(() => ({}));
+    if (!response.ok) throw new Error(data.error || (state.language === 'en' ? 'The application is not responding.' : 'Le logiciel ne répond pas.'));
+    return data;
+}
+function renderDcc(app, status) {
+    dccStatus[app] = status;
+    const label = $(`#${app}-status`);
+    if (!label) return;
+    const en = state.language === 'en';
+    const name = status && status.version ? `${DCC_APPS[app]} ${status.version}` : DCC_APPS[app];
+    const phase = status ? status.state : '';
+    label.textContent = !status ? (en ? `${name} status unavailable` : `État de ${name} indisponible`)
+        : phase === 'missing' ? (en ? `${name} is not installed on this PC` : `${name} n’est pas installé sur ce PC`)
+        : phase === 'install' ? (en ? `${name} detected. ${status.installed ? 'Update' : 'Install'} the MCP bridge.` : `${name} détecté — pont MCP à ${status.installed ? 'mettre à jour' : 'installer'}`)
+        : !status.connected ? (en ? `${name} is ready — not enabled` : `${name} est prêt — non activé`)
+        : status.reachable ? (en ? `Enabled — ${name} is responding (port ${status.port})` : `Activé — ${name} est ouvert et répond (port ${status.port})`)
+        : status.running ? (en ? `Enabled — restart ${DCC_APPS[app]} to load the bridge` : `Activé — redémarrez ${DCC_APPS[app]} pour charger le pont`)
+        : (en ? `Enabled — ${DCC_APPS[app]} is closed` : `Activé — ${DCC_APPS[app]} est fermé`);
+    const ready = phase === 'ready';
+    $(`#${app}-install`).hidden = phase !== 'install';
+    $(`#${app}-connect`).hidden = !(ready && !status.connected);
+    $(`#${app}-disconnect`).hidden = !(ready && status.connected);
+    $(`#${app}-open`).hidden = !(ready && !status.running && !status.reachable);
+    renderReadOnly(app, status);
+    renderDccInstall();
+}
+async function loadDccStatus(app) {
+    try { renderDcc(app, await dccRequest('GET', `/api/${app}/status`)); }
+    catch { renderDcc(app, null); }
+}
+function renderDccInstall() {
+    const modal = $('#dcc-install-modal');
+    const app = dccInstalling;
+    if (!modal || !app || !modal.classList.contains('active')) return;
+    const en = state.language === 'en';
+    const status = dccStatus[app];
+    const label = DCC_APPS[app];
+    const found = !!(status && status.found);
+    $('#dcc-install-logo').src = `image/${app}.png`;
+    $('#dcc-install-name').textContent = en ? `Install ${label} MCP` : `Installer ${label} MCP`;
+    $('#dcc-install-intro').textContent = en ? `zaalis IDE will prepare ${label} so the assistant can work in it.` : `zaalis IDE va préparer ${label} pour que l’assistant puisse y travailler.`;
+    const check = $('#dcc-check-version');
+    check.dataset.state = !status ? 'pending' : found ? 'ok' : 'error';
+    check.querySelector('.blender-check-text').textContent = !status ? (en ? `Looking for ${label}…` : `Recherche de ${label}…`)
+        : !found ? (en ? `${label} could not be found on this computer.` : `${label} est introuvable sur ce PC.`)
+        : (en ? `${label} detected: ${status.versions.join(', ')}.` : `${label} détecté : ${status.versions.join(', ')}.`);
+    const steps = en
+        ? [`Copy the Zaalis ${label} bridge, included with zaalis IDE.`, `Declare it to ${label} so that it starts with it. Restart ${label} if it is open.`, 'Give it its own local port and a new key at every start.']
+        : [`Copier le pont ${label} Zaalis, fourni avec zaalis IDE.`, `Le déclarer à ${label} pour qu’il démarre avec lui. Redémarrez ${label} s’il est ouvert.`, 'Lui donner son propre port local et une nouvelle clé à chaque démarrage.'];
+    if (status && status.legacy) steps.push(en
+        ? 'Set aside the former houdini-mcp package (renamed, not deleted): it uses the Blender port.'
+        : 'Mettre de côté l’ancien paquet houdini-mcp (renommé, pas supprimé) : il occupe le port de Blender.');
+    $('#dcc-install-steps').replaceChildren(...steps.map(text => Object.assign(window.document.createElement('li'), { textContent: text })));
+    const busy = modal.dataset.busy === 'true';
+    $('#dcc-install-confirm').disabled = busy || !found || !$('#dcc-consent').checked || status.state !== 'install';
+    $('#dcc-install-confirm').textContent = busy ? uiText('Installation…') : uiText('Installer');
+    $('#dcc-install-cancel').disabled = busy;
+    $('#dcc-consent').disabled = busy;
+}
+function closeDccInstall() {
+    clearInterval(dccInstallPoll);
+    dccInstallPoll = null;
+    $('#dcc-install-modal').classList.remove('active');
+}
+function openDccInstall(app) {
+    const modal = $('#dcc-install-modal');
+    dccInstalling = app;
+    modal.dataset.busy = 'false';
+    $('#dcc-consent').checked = false;
+    showBlenderError('', $('#dcc-install-error'));
+    modal.classList.add('active');
+    renderDccInstall();
+    loadDccStatus(app);
+    clearInterval(dccInstallPoll);
+    dccInstallPoll = setInterval(() => { if (modal.dataset.busy !== 'true') loadDccStatus(app); }, 4000);
+    $('#dcc-consent').focus();
+}
+$('#dcc-install-cancel')?.addEventListener('click', closeDccInstall);
+$('#dcc-consent')?.addEventListener('change', renderDccInstall);
+$('#dcc-install-modal')?.addEventListener('keydown', event => {
+    if (event.key === 'Escape' && $('#dcc-install-modal').dataset.busy !== 'true') { event.stopPropagation(); closeDccInstall(); }
+});
+$('#dcc-install-confirm')?.addEventListener('click', async () => {
+    const modal = $('#dcc-install-modal');
+    const errorBox = $('#dcc-install-error');
+    const app = dccInstalling;
+    showBlenderError('', errorBox);
+    modal.dataset.busy = 'true';
+    renderDccInstall();
+    try {
+        const status = await dccRequest('POST', `/api/${app}/install`, { consent: true });
+        modal.dataset.busy = 'false';
+        closeDccInstall();
+        renderDcc(app, status);
+        showBlenderError('', $(`#${app}-error`));
+        showToast(DCC_APPS[app], state.language === 'en'
+            ? `${DCC_APPS[app]} MCP is installed and enabled. Open (or restart) ${DCC_APPS[app]}.`
+            : `${DCC_APPS[app]} MCP est installé et activé. Ouvrez (ou redémarrez) ${DCC_APPS[app]}.`, { icon: '✓', duration: 7000 });
+    } catch (error) {
+        modal.dataset.busy = 'false';
+        showBlenderError(error.message, errorBox);
+        await loadDccStatus(app);
+    }
+});
+for (const app of Object.keys(DCC_APPS)) {
+    const act = (suffix, run) => $(`#${app}-${suffix}`)?.addEventListener('click', async () => {
+        const errorBox = $(`#${app}-error`);
+        showBlenderError('', errorBox);
+        try { await run(); }
+        catch (error) { showBlenderError(error.message, errorBox); loadDccStatus(app); }
+    });
+    $(`#${app}-install`)?.addEventListener('click', () => openDccInstall(app));
+    act('connect', async () => renderDcc(app, await dccRequest('POST', `/api/${app}/connect`)));
+    act('disconnect', async () => renderDcc(app, await dccRequest('DELETE', `/api/${app}/connect`)));
+    act('open', async () => {
+        await dccRequest('POST', `/api/${app}/open`);
+        // These applications take a while to start: watch for the bridge.
+        for (let attempt = 0; attempt < 40; attempt++) {
+            await new Promise(resolve => setTimeout(resolve, 3000));
+            await loadDccStatus(app);
+            if (dccStatus[app]?.reachable) break;
+        }
+    });
+}
+for (const app of ['blender', ...Object.keys(DCC_APPS)]) {
+    $(`#${app}-readonly`)?.addEventListener('change', async event => {
+        const errorBox = $(`#${app}-error`);
+        showBlenderError('', errorBox);
+        const show = status => app === 'blender' ? renderBlender(status) : renderDcc(app, status);
+        try { show(await dccRequest('POST', `/api/${app}/readonly`, { readOnly: event.target.checked })); }
+        catch (error) { event.target.checked = !event.target.checked; showBlenderError(error.message, errorBox); }
+    });
+}
+const loadAllDccStatus = () => Object.keys(DCC_APPS).forEach(loadDccStatus);
 
 function updateApiKeyInputs(status) {
     const savedLabel = (state.language === 'en') ? 'Saved' : 'Enregistrée';
@@ -1213,6 +1362,7 @@ async function loadMcpSettings() {
     try {
         loadOpaleStatus();
         loadBlenderStatus();
+        loadAllDccStatus();
         const mcpRes = await fetch('/api/mcp');
         if (mcpRes.ok) {
             const data = await mcpRes.json();
@@ -2618,6 +2768,7 @@ function setLanguage(lang) {
     renderCompatKeyFields();
     loadAccountSubscriptions();
     loadBlenderStatus();
+    loadAllDccStatus();
     loadOpaleStatus();
     if (typeof updateCatalogChrome === 'function') updateCatalogChrome();
     if (typeof loadGgufModels === 'function') loadGgufModels();

@@ -297,6 +297,13 @@ function validateInput(value, schema, location = 'arguments') {
   if (schema.enum && !schema.enum.includes(value)) fail('valeur non permise');
 }
 
+// The tools left in read-only mode: they look, move the view or keep something
+// in memory, and never change the scene or write a file of the user's.
+const READ_TOOLS = new Set(['scene_summary', 'list_objects', 'object_details', 'screenshot', 'render', 'file_info', 'missing_files',
+  'linked_libraries', 'datablocks', 'node_tree', 'api_search', 'api_docs', 'focus_object', 'switch_workspace', 'show_properties',
+  'inspect_blend_file', 'scene_audit', 'scene_snapshot', 'verify_changes', 'performance_report', 'detect_intersections', 'inspect_batch']);
+const offered = (readOnly) => TOOLS.filter((tool) => !readOnly || READ_TOOLS.has(tool.name));
+
 // ---------------------------------------------------------------------------
 // The connector
 // ---------------------------------------------------------------------------
@@ -453,9 +460,10 @@ function create(options = {}) {
     }
   }
 
-  async function callTool(name, args) {
+  async function callTool(name, args, { readOnly = false } = {}) {
     const tool = TOOLS.find((entry) => entry.name === name);
     if (!tool) return toolText(`Outil Blender inconnu : ${name}`, true);
+    if (readOnly && !READ_TOOLS.has(name)) return toolText(`Mode lecture seule : « ${name} » modifie la scène ou écrit des fichiers et a été refusé. L’utilisateur peut le désactiver dans Paramètres → MCP.`, true);
     const input = args && typeof args === 'object' ? args : {};
     try { validateInput(input, tool.inputSchema); } catch (error) { return toolText(error.message, true); }
     if (tool.name === 'execute_python_background') return runBackground(input);
@@ -485,7 +493,7 @@ function create(options = {}) {
   }
 
   // One JSON-RPC message of the MCP protocol; null for a notification.
-  async function handleRpc(message) {
+  async function handleRpc(message, { readOnly = false } = {}) {
     const id = message && message.id;
     if (!message || typeof message !== 'object' || typeof message.method !== 'string') return { jsonrpc: '2.0', id: id === undefined ? null : id, error: { code: -32600, message: 'Requête invalide.' } };
     if (id === undefined) return null;
@@ -494,18 +502,18 @@ function create(options = {}) {
     switch (message.method) {
       case 'initialize': return ok({ protocolVersion: '2025-03-26', capabilities: { tools: {} }, serverInfo: { name: 'zaalis-blender', version: ADDON.version }, instructions: INSTRUCTIONS });
       case 'ping': return ok({});
-      case 'tools/list': return ok({ tools: TOOLS.map(({ name, description, inputSchema }) => ({ name, description, inputSchema })) });
-      case 'tools/call': return ok(await callTool(String(params.name || ''), params.arguments));
+      case 'tools/list': return ok({ tools: offered(readOnly).map(({ name, description, inputSchema }) => ({ name, description, inputSchema })) });
+      case 'tools/call': return ok(await callTool(String(params.name || ''), params.arguments, { readOnly }));
       default: return { jsonrpc: '2.0', id, error: { code: -32601, message: `Méthode inconnue : ${message.method}` } };
     }
   }
 
   // The entry handed to the agent runtime, or null when Blender is not set up.
   // `endpoint` and `token` are those of the local route serving handleRpc.
-  async function mcpServer({ endpoint, token }) {
+  async function mcpServer({ endpoint, token, readOnly = false }) {
     const current = await status({ quick: true }).catch(() => null);
     if (!current || current.state !== 'ready') return null;
-    return { id: SERVER_ID, name: 'Blender', endpoint, token, enabled: true, allow: [], deny: [], timeoutMs: TOOL_TIMEOUT_MS + 10_000, skill: skill(current) };
+    return { id: SERVER_ID, name: 'Blender', endpoint, token, enabled: true, allow: [], deny: [], timeoutMs: TOOL_TIMEOUT_MS + 10_000, skill: skill(current, readOnly) };
   }
 
   return { status, install, open, handleRpc, callTool, mcpServer, addonArchive };
@@ -525,7 +533,7 @@ const INSTRUCTIONS = [
 ].join('\n');
 
 // What the agent's prompt says about Blender, and the instructions it loads on demand.
-function skill(current) {
+function skill(current, readOnly = false) {
   const description = `Blender ${current.version} relié à zaalis IDE. Pour inspecter ou modifier la scène ouverte : outil mcp avec server="${SERVER_ID}". Charge cette Skill avant de t’en servir.`;
   const lines = [
     '---', `name: ${SERVER_ID}`, `description: ${description.slice(0, 236)}`, '---',
@@ -535,7 +543,8 @@ function skill(current) {
     current.reachable ? 'Blender est ouvert et répond.' : 'Blender est fermé pour le moment : si un outil répond qu’il est injoignable, demande à l’utilisateur de l’ouvrir (l’add-on MCP démarre avec lui).',
     '',
     '## Outils',
-    ...TOOLS.map((tool) => `- \`${tool.name}\` (${Object.keys(tool.inputSchema.properties).map((name) => name + ((tool.inputSchema.required || []).includes(name) ? '' : '?')).join(', ') || 'aucun paramètre'}) — ${tool.description}`),
+    ...(readOnly ? ['**Mode lecture seule** : tu peux inspecter, pas modifier ni enregistrer. Ne cherche pas à contourner.'] : []),
+    ...offered(readOnly).map((tool) => `- \`${tool.name}\` (${Object.keys(tool.inputSchema.properties).map((name) => name + ((tool.inputSchema.required || []).includes(name) ? '' : '?')).join(', ') || 'aucun paramètre'}) — ${tool.description}`),
     '',
     '## Règles',
     ...INSTRUCTIONS.split('\n').map((line) => `- ${line}`),
@@ -545,4 +554,4 @@ function skill(current) {
   return { name: SERVER_ID, description: description.slice(0, 236), instructions: lines.join('\n') };
 }
 
-module.exports = { SERVER_ID, ADDON, MIN_VERSION, TOOLS, create, send, installations, addonOnDisk, profileDir, compareVersions, parseVersion, skill, IMAGE_FILE };
+module.exports = { SERVER_ID, ADDON, MIN_VERSION, TOOLS, READ_TOOLS, validateInput, create, send, installations, addonOnDisk, profileDir, compareVersions, parseVersion, skill, IMAGE_FILE };

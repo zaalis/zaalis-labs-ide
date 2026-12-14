@@ -70,6 +70,7 @@ cp "$ROOT/package.json" "$BUNDLE/package.json"
 cp -R "$ROOT/zaalis-browser" "$BUNDLE/zaalis-browser"
 mkdir -p "$BUNDLE/native"
 cp -R "$ROOT/native/blender" "$BUNDLE/native/blender"
+cp -R "$ROOT/native/maya" "$ROOT/native/houdini" "$ROOT/native/dcc-common" "$BUNDLE/native/"
 cp -R "$ROOT/native/whisper" "$BUNDLE/whisper"
 chmod 755 "$BUNDLE/whisper/whisper-cli"
 if [ -f "$ROOT/README_MACOS.md" ]; then
