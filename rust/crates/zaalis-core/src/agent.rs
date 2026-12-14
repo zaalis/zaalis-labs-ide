@@ -8,7 +8,7 @@
 //! This module owns the *shape* and its invariants. Scheduling and execution
 //! live in `zaalis-agent`.
 
-use crate::ids::{AgentId, SessionId};
+use crate::ids::{AgentId, RosterName, SessionId};
 use crate::model::ModelBinding;
 use crate::permission::PermissionSet;
 use serde::{Deserialize, Serialize};
@@ -28,6 +28,19 @@ pub enum AgentState {
     WaitingPermission,
     /// Suspended because a budget ran out and an extension was requested.
     WaitingBudget,
+    /// Asleep on the swarm board waiting for an incoming mention/event.
+    Sleeping,
+    /// Waiting for review of its completed work.
+    InReview {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reviewer: Option<AgentId>,
+    },
+    /// Suspended waiting for user or coordinator clarification.
+    WaitingClarification,
+    /// Paused/stopped and eligible for revival on the board.
+    Stopped,
+    /// Permanently terminated.
+    Killed,
     /// Finished successfully.
     Done,
     /// Finished with an error.
@@ -41,14 +54,21 @@ impl AgentState {
     pub fn is_terminal(&self) -> bool {
         matches!(
             self,
-            AgentState::Done | AgentState::Failed { .. } | AgentState::Cancelled
+            AgentState::Done
+                | AgentState::Failed { .. }
+                | AgentState::Cancelled
+                | AgentState::Killed
         )
     }
 
     pub fn is_suspended(&self) -> bool {
         matches!(
             self,
-            AgentState::WaitingPermission | AgentState::WaitingBudget
+            AgentState::WaitingPermission
+                | AgentState::WaitingBudget
+                | AgentState::WaitingClarification
+                | AgentState::Sleeping
+                | AgentState::InReview { .. }
         )
     }
 
@@ -59,6 +79,11 @@ impl AgentState {
             AgentState::Running => "running",
             AgentState::WaitingPermission => "waiting_permission",
             AgentState::WaitingBudget => "waiting_budget",
+            AgentState::Sleeping => "sleeping",
+            AgentState::InReview { .. } => "in_review",
+            AgentState::WaitingClarification => "waiting_clarification",
+            AgentState::Stopped => "stopped",
+            AgentState::Killed => "killed",
             AgentState::Done => "done",
             AgentState::Failed { .. } => "failed",
             AgentState::Cancelled => "cancelled",
@@ -84,6 +109,9 @@ pub struct RoleSpec {
     /// a worktree, which keeps exploration cheap.
     #[serde(default)]
     pub mutating: bool,
+    /// Optional allowlist of MCP server names this role may invoke.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub allowed_mcp_servers: Option<Vec<String>>,
 }
 
 impl RoleSpec {
@@ -94,11 +122,17 @@ impl RoleSpec {
             name,
             instructions: String::new(),
             mutating: false,
+            allowed_mcp_servers: None,
         }
     }
 
     pub fn mutating(mut self) -> Self {
         self.mutating = true;
+        self
+    }
+
+    pub fn with_allowed_mcp_servers(mut self, servers: Vec<String>) -> Self {
+        self.allowed_mcp_servers = Some(servers);
         self
     }
 
@@ -315,6 +349,41 @@ impl Workspace {
     }
 }
 
+/// Requested workspace isolation strategy when spawning a swarm member.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WorkspaceMode {
+    #[default]
+    Inherit,
+    Share,
+    Branch,
+    Snapshot,
+}
+
+/// How an agent's initial conversation history is populated.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum ContextOrigin {
+    #[default]
+    Fresh,
+    Fork {
+        from_agent_id: AgentId,
+        up_to_seq: u64,
+    },
+}
+
+/// Role of an agent inside a swarm session.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SwarmRole {
+    #[default]
+    Standard,
+    Coordinator,
+    Worker,
+    Verifier,
+    Monitor,
+}
+
 /// One node of the tree.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct AgentNode {
@@ -349,6 +418,22 @@ pub struct AgentNode {
     pub started_at_ms: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub finished_at_ms: Option<u64>,
+    #[serde(default)]
+    pub plan_mode: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub saved_permission_mode: Option<crate::permission::PermissionMode>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub roster_name: Option<RosterName>,
+    #[serde(default)]
+    pub workspace_mode: WorkspaceMode,
+    #[serde(default)]
+    pub context_origin: ContextOrigin,
+    #[serde(default)]
+    pub swarm_role: SwarmRole,
+    #[serde(default)]
+    pub last_activity_ms: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub current_activity: Option<String>,
 }
 
 impl AgentNode {
@@ -377,6 +462,14 @@ impl AgentNode {
             created_at_ms: now_ms,
             started_at_ms: None,
             finished_at_ms: None,
+            plan_mode: false,
+            saved_permission_mode: None,
+            roster_name: None,
+            workspace_mode: WorkspaceMode::default(),
+            context_origin: ContextOrigin::default(),
+            swarm_role: SwarmRole::default(),
+            last_activity_ms: 0,
+            current_activity: None,
         }
     }
 
@@ -678,6 +771,8 @@ impl AgentTree {
                         | AgentState::Done
                         | AgentState::Failed { .. }
                         | AgentState::Cancelled
+                        | AgentState::Stopped
+                        | AgentState::Killed
                 )
             })
         }) {
@@ -1106,5 +1201,29 @@ mod tests {
         );
         implement.parent_id = Some(AgentId::new());
         assert!(implement.needs_isolation());
+    }
+
+    #[test]
+    fn plan_mode_defaults_and_round_trips_per_node() {
+        let session = SessionId::new();
+        let mut node = AgentNode::new(
+            session,
+            RoleSpec::general_purpose(),
+            ModelBinding::new(ProviderId::Mistral, None),
+            PermissionSet::read_only(),
+            0,
+        );
+        assert!(!node.plan_mode);
+        assert_eq!(node.saved_permission_mode, None);
+
+        let serialized_default = serde_json::to_value(&node).expect("serialize default");
+        assert!(serialized_default.get("saved_permission_mode").is_none());
+
+        node.plan_mode = true;
+        node.saved_permission_mode = Some(PermissionMode::ReadOnly);
+        let json = serde_json::to_string(&node).expect("serialize");
+        let back: AgentNode = serde_json::from_str(&json).expect("deserialize");
+        assert!(back.plan_mode);
+        assert_eq!(back.saved_permission_mode, Some(PermissionMode::ReadOnly));
     }
 }

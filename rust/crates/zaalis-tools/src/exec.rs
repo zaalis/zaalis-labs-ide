@@ -110,6 +110,30 @@ impl ToolRuntime {
         }
         Err(ZaalisError::not_found(format!("processus inconnu : {process_id}")))
     }
+
+    /// Stop every background process spawned inside `workspace_root` (used before Windows worktree removal).
+    pub async fn kill_workspace_processes(&self, workspace_root: &Path) {
+        let Some(runtimes) = self.exec_runtimes.lock().expect("exec handle poisoned").clone() else {
+            return;
+        };
+        let target = dunce::canonicalize(workspace_root).unwrap_or_else(|_| workspace_root.to_path_buf());
+        let matching: Vec<Arc<ExecRuntime>> = {
+            let entries = runtimes.entries.lock().expect("exec runtimes lock poisoned");
+            entries
+                .iter()
+                .filter(|(root, _)| {
+                    let canon = dunce::canonicalize(root).unwrap_or_else(|_| (*root).clone());
+                    canon == target || canon.starts_with(&target)
+                })
+                .map(|(_, (exec, _))| Arc::clone(exec))
+                .collect()
+        };
+        for runtime in matching {
+            for process in runtime.list().await {
+                let _ = runtime.kill(&process.process_id).await;
+            }
+        }
+    }
 }
 
 pub fn register_exec_tools(runtime: &mut ToolRuntime, exec: ExecRuntime) -> Result<()> {

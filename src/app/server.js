@@ -554,11 +554,13 @@ app.use((req, res, next) => {
   const glyphesPage = req.path.startsWith('/glyphes/');
   res.setHeader('Content-Security-Policy', [
     "default-src 'self'",
-    "script-src 'self'",
+    glyphesPage ? "script-src 'self' https://maps.googleapis.com https://maps.gstatic.com" : "script-src 'self'",
     "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
     "font-src 'self' https://fonts.gstatic.com",
-    glyphesPage ? "img-src 'self' data: blob: https://*.googleusercontent.com" : "img-src 'self' data: blob:",
-    "connect-src 'self'",
+    glyphesPage ? "img-src 'self' data: blob: https://*.googleusercontent.com https://*.googleapis.com https://*.gstatic.com https://*.google.com https://*.ggpht.com" : "img-src 'self' data: blob:",
+    glyphesPage ? "connect-src 'self' https://*.googleapis.com https://*.gstatic.com https://*.google.com" : "connect-src 'self'",
+    glyphesPage ? "frame-src https://www.google.com" : "frame-src 'self'",
+    glyphesPage ? "worker-src 'self' blob:" : "worker-src 'self'",
     "object-src 'none'",
     "base-uri 'self'",
     "form-action 'self'",
@@ -3877,6 +3879,181 @@ app.post('/api/rust-core/decision', async (req, res) => {
   }
 });
 
+async function swarmSessionOptions(req, githubReadOnly = false) {
+  return {
+    keys: userApiKeys(req.user),
+    mcpServers: await agentMcpServersFor(req.user),
+    runtimeConfig: {
+      githubReadOnly,
+      ...(githubReadOnly || req.isMobile || req.isTunnel ? {} : { githubToken: githubIntegration.token(req.user.id) || undefined }),
+      ollamaUrl: sharedConfigForUser(req.user).ollamaUrl,
+      ggufUrl: `http://127.0.0.1:${ENGINE_PORT}`,
+      compatEndpoints: compatEndpointsFor(req.user),
+      ...browserToolConfig(req),
+      ...stableWorkspaceConfig(req),
+      ...stableComputerConfig(req),
+    },
+  };
+}
+
+function swarmRoute(handler) {
+  return async (req, res) => {
+    try {
+      const options = await swarmSessionOptions(req);
+      res.json(await handler(req, options));
+    } catch (error) {
+      res.status(error.status || 500).json({ error: error.message || String(error) });
+    }
+  };
+}
+
+app.post('/api/swarm/create', async (req, res) => {
+  try {
+    const body = req.body || {};
+    const root = workspaceContext.agentRoot(body, req.user, path.join(DATA_DIR, 'chat-workspaces', req.user.id));
+    const githubReadOnly = await githubIntegration.readOnly(req.user.id, root);
+    const options = await swarmSessionOptions(req, githubReadOnly);
+    let model = body.model;
+    if (typeof model === 'string' && model.trim()) {
+      model = providerBinding(model.trim(), body.submodel) || { provider: model.trim(), ...(body.submodel ? { model: body.submodel } : {}) };
+    }
+    const agents = Array.isArray(body.agents)
+      ? body.agents.map((agent) => ({
+          ...agent,
+          ...(githubReadOnly ? { permissions: { ...(agent.permissions || {}), mode: 'read-only' } } : {}),
+          ...(agent && agent.model && typeof agent.model === 'object'
+            ? { model: { ...agent.model, ...(providerBinding(agent.model.provider, agent.model.model) || {}) } }
+            : {}),
+        }))
+      : undefined;
+    res.json(await rustAgentBridge.createSwarm(req.user.id, {
+      ...options,
+      root,
+      permissionMode: githubReadOnly ? 'read-only' : (body.permissionMode || body.permission_mode || 'supervised'),
+      language: body.language || 'fr',
+      model,
+      agents,
+      budget: body.budget,
+      systemPrompt: body.systemPrompt ?? body.system_prompt,
+      title: body.title,
+      goal: body.goal,
+    }));
+  } catch (error) {
+    res.status(error.status || 500).json({ error: error.message || String(error) });
+  }
+});
+
+app.post('/api/swarm/:sessionId/prompt', swarmRoute((req, options) => {
+  const body = req.body || {};
+  const agentId = body.agentId ?? body.agent_id;
+  return rustAgentBridge.swarmPrompt(
+    req.user.id,
+    req.params.sessionId,
+    body.text ?? body.message ?? '',
+    Array.isArray(body.images) ? body.images : [],
+    { ...options, ...(agentId ? { agentId } : {}) }
+  );
+}));
+
+app.get('/api/swarm/:sessionId/state', swarmRoute((req, options) => {
+  const fromSeq = Number(req.query?.fromSeq ?? req.query?.from_seq ?? 0);
+  return rustAgentBridge.swarmState(req.user.id, req.params.sessionId, fromSeq, options);
+}));
+
+app.get('/api/swarm/:sessionId/stream', async (req, res) => {
+  try {
+    const fromSeq = Number(req.query?.fromSeq ?? req.query?.from_seq ?? 0);
+    const options = await swarmSessionOptions(req);
+    const initial = await rustAgentBridge.swarmState(req.user.id, req.params.sessionId, fromSeq, options);
+    res.status(200);
+    res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
+    res.setHeader('Cache-Control', 'no-cache, no-transform');
+    res.setHeader('Connection', 'keep-alive');
+    res.setHeader('X-Accel-Buffering', 'no');
+    if (typeof res.flushHeaders === 'function') res.flushHeaders();
+    res.write(`event: state\ndata: ${JSON.stringify(initial)}\n\n`);
+
+    let closed = false;
+    let pingTimer = null;
+    let unsubscribe = () => {};
+    const cleanup = () => {
+      if (closed) return;
+      closed = true;
+      if (pingTimer) { clearInterval(pingTimer); pingTimer = null; }
+      unsubscribe();
+    };
+    unsubscribe = rustAgentBridge.subscribeSwarm(
+      req.user.id,
+      req.params.sessionId,
+      (frame) => {
+        if (closed || res.writableEnded) return;
+        try { res.write(`data: ${JSON.stringify(frame)}\n\n`); } catch {}
+      },
+      (err) => {
+        if (closed || res.writableEnded) return;
+        try {
+          res.write(`event: close\ndata: ${JSON.stringify({ error: err ? (err.message || String(err)) : 'daemon closed' })}\n\n`);
+        } catch {}
+        cleanup();
+        try { if (!res.writableEnded) res.end(); } catch {}
+      }
+    );
+    pingTimer = setInterval(() => {
+      if (closed || res.writableEnded) return;
+      try { res.write(': ping\n\n'); } catch {}
+    }, 25000);
+    if (typeof pingTimer.unref === 'function') pingTimer.unref();
+    req.on('close', cleanup);
+    res.on('close', cleanup);
+  } catch (error) {
+    if (!res.headersSent) {
+      res.status(error.status || 500).json({ error: error.message || String(error) });
+    } else if (!res.writableEnded) {
+      try { res.end(); } catch {}
+    }
+  }
+});
+
+app.post('/api/swarm/:sessionId/post', swarmRoute((req, options) =>
+  rustAgentBridge.swarmPost(req.user.id, req.params.sessionId, req.body || {}, options)
+));
+
+app.post('/api/swarm/:sessionId/members', swarmRoute((req, options) =>
+  rustAgentBridge.swarmAddMember(req.user.id, req.params.sessionId, req.body || {}, options)
+));
+
+app.post('/api/swarm/:sessionId/members/model', swarmRoute((req, options) =>
+  rustAgentBridge.swarmSwitchModel(req.user.id, req.params.sessionId, req.body || {}, options)
+));
+
+app.post('/api/swarm/:sessionId/members/kill', swarmRoute((req, options) =>
+  rustAgentBridge.swarmKillMember(req.user.id, req.params.sessionId, req.body || {}, options)
+));
+
+app.post('/api/swarm/:sessionId/threads', swarmRoute((req, options) =>
+  rustAgentBridge.swarmCreateThread(req.user.id, req.params.sessionId, req.body || {}, options)
+));
+
+app.patch('/api/swarm/:sessionId/threads/:threadId', swarmRoute((req, options) =>
+  rustAgentBridge.swarmUpdateThread(req.user.id, req.params.sessionId, { ...(req.body || {}), threadId: req.params.threadId }, options)
+));
+
+app.post('/api/swarm/:sessionId/tasks', swarmRoute((req, options) =>
+  rustAgentBridge.swarmCreateTask(req.user.id, req.params.sessionId, req.body || {}, options)
+));
+
+app.patch('/api/swarm/:sessionId/tasks/:taskId', swarmRoute((req, options) =>
+  rustAgentBridge.swarmUpdateTask(req.user.id, req.params.sessionId, { ...(req.body || {}), taskId: req.params.taskId }, options)
+));
+
+app.post('/api/swarm/:sessionId/merge/land', swarmRoute((req, options) =>
+  rustAgentBridge.swarmLand(req.user.id, req.params.sessionId, req.body || {}, options)
+));
+
+app.get('/api/swarm/:sessionId/merge/status', swarmRoute((req, options) =>
+  rustAgentBridge.swarmMergeStatus(req.user.id, req.params.sessionId, options)
+));
+
 // The agent's browser tool exists only where the integrated browser does: in
 // the desktop app, never for the phone remote.
 function browserToolConfig(req) {
@@ -3903,6 +4080,28 @@ function mirrorWebTools(req, emit) {
     } catch {}
     return emit(event);
   };
+}
+
+const computerTokens = new Map();
+
+function stableWorkspaceConfig(req) {
+  if (req.isMobile || req.isTunnel || req.isBrowser) return {};
+  let entry = workspaceTokens.get(req.user.id);
+  if (!entry) {
+    entry = { token: crypto.randomBytes(32).toString('base64url'), agents: new Map() };
+    workspaceTokens.set(req.user.id, entry);
+  }
+  return { workspaceEndpoint: `http://127.0.0.1:${PORT}/api/internal/rust-workspace`, workspaceToken: entry.token };
+}
+
+function stableComputerConfig(req) {
+  if (req.isMobile || req.isTunnel || req.isBrowser) return {};
+  let token = computerTokens.get(req.user.id);
+  if (!token) {
+    token = crypto.randomBytes(32).toString('base64url');
+    computerTokens.set(req.user.id, token);
+  }
+  return { computerEndpoint: `http://127.0.0.1:${PORT}/api/internal/rust-computer`, computerToken: token };
 }
 
 async function rustAgentHttp(req, res, next) {
@@ -3949,21 +4148,19 @@ async function rustAgentHttp(req, res, next) {
       continuation.capture(req.user.id, kind, body.conversationId, { model: body.model, submodel: body.submodel, team: body.team,
         language: body.language || 'fr', permissionMode: body.permissionMode || 'supervised', reasoningLevel: body.reasoningLevel, systemPrompt: body.systemPrompt });
     }
-    let savedConversations = [];
-    if (body.conversationId) { try { savedConversations = JSON.parse(fs.readFileSync(chatsFile(req.user.id, body.kind || (Array.isArray(body.team) ? 'agents' : 'chat')), 'utf8')); } catch {} }
-    const conversation = savedConversations.find(item => item.id === body.conversationId);
+    let conversation = null;
+    if (body.conversationId) { try { conversation = conversationStore.find(req.user.id, body.conversationId, kind); } catch {} }
     if (conversation && !body.sessionId) body.sessionId = conversation.sessionId;
     if (conversation && (!Array.isArray(body.history) || !body.history.length)) body.history = conversation.apiHistory || [];
     const root = workspaceContext.agentRoot(body, req.user, path.join(DATA_DIR, 'chat-workspaces', req.user.id), conversation);
     const githubReadOnly = await githubIntegration.readOnly(req.user.id, root);
-    let workspaceConfig = {};
-    if (!req.isMobile && !req.isTunnel && !req.isBrowser) {
+    const workspaceConfig = stableWorkspaceConfig(req);
+    if (workspaceConfig.workspaceToken) {
       workspaceEntry = workspaceTokens.get(req.user.id);
-      if (!workspaceEntry) { workspaceEntry = { token: crypto.randomBytes(32).toString('base64url'), agents: new Map() }; workspaceTokens.set(req.user.id, workspaceEntry); }
       const terminal = terminalManager.get(String(body.terminalSessionId || ''), req.user.id);
       workspaceRun = { user: req.user, root, permissionMode: body.permissionMode || 'supervised', projectRoot: body.root || body.projectRoot || conversation?.projectPath, terminal: terminal ? { id: terminal.id, cwd: terminal.cwd, closed: terminal.closed } : null, selected: null };
-      workspaceConfig = { workspaceEndpoint: `http://127.0.0.1:${PORT}/api/internal/rust-workspace`, workspaceToken: workspaceEntry.token };
     }
+    const computerConfig = stableComputerConfig(req);
     const model = String(body.model || '');
     const message = String(body.message || '');
     const skillCommand = /^\/(revers|skill|pentest)(?:\s+([\s\S]*))?$/.exec(message.trim());
@@ -3994,8 +4191,8 @@ async function rustAgentHttp(req, res, next) {
     if (body.computerControl === true) {
       if (req.isMobile) return res.status(403).json({ error: 'Action indisponible en mode mobile.' });
       computerSession = await automationManager.start({ userId: req.user.id, permissionMode: body.permissionMode || 'supervised' });
-      computerToken = crypto.randomBytes(32).toString('base64url');
-      computerRuns.set(computerToken, { session: computerSession, userId: req.user.id });
+      computerToken = computerConfig.computerToken || '';
+      if (computerToken) computerRuns.set(computerToken, { session: computerSession, userId: req.user.id });
     }
     const selectedTeam = Array.isArray(body.team) ? body.team : null;
     const ggufNames = selectedTeam
@@ -4038,7 +4235,7 @@ async function rustAgentHttp(req, res, next) {
       submodel: lead.model,
       modelCapabilities: modelFacts && bindingCapabilities(modelFacts),
       message: remembered ? `${remembered}\n\nDEMANDE ACTUELLE :\n${message}` : message,
-      systemPrompt: [body.systemPrompt, `ÉTAT DE L'IDE : dossier des outils = ${root}. ${workspaceRun?.projectRoot ? 'Projet actif = ' + workspaceRun.projectRoot : 'Aucun projet sélectionné. Ce dossier est un espace de chat sans projet, pas le dossier d’installation de Zaalis.'} ${workspaceRun ? 'Utilise workspace list pour connaître les projets récents et le terminal avant de conclure qu’un projet est introuvable. Pour ouvrir un projet dans l’IDE et le terminal, utilise workspace open.' : ''}`,
+      systemPrompt: [body.systemPrompt || body.rolePrompt, `ÉTAT DE L'IDE : dossier des outils = ${root}. ${workspaceRun?.projectRoot ? 'Projet actif = ' + workspaceRun.projectRoot : 'Aucun projet sélectionné. Ce dossier est un espace de chat sans projet, pas le dossier d’installation de Zaalis.'} ${workspaceRun ? 'Utilise workspace list pour connaître les projets récents et le terminal avant de conclure qu’un projet est introuvable. Pour ouvrir un projet dans l’IDE et le terminal, utilise workspace open.' : ''}`,
         workspaceRun ? 'MÉMOIRE ET SKILLS AUTOMATIQUES : quand l’utilisateur exprime une préférence durable ou une convention, ou que tu établis un fait stable utile plus tard (commande de build, piège, configuration), enregistre-le sans demander avec workspace memory save (titre court, tags), après une recherche memory search pour éviter les doublons ; jamais de secret ni de donnée personnelle sensible. Après une tâche réussie de plusieurs étapes que l’utilisateur pourrait redemander, propose une procédure réutilisable avec workspace skills propose (name, description, instructions : étapes vérifiées, pièges, vérifications) ; consulte skills list pour ne pas créer de doublon.' : '', finalReport].filter(Boolean).join('\n\n'),
       permissionMode: githubReadOnly ? 'read-only' : body.permissionMode || 'supervised',
       language: body.language || 'fr',
@@ -4059,10 +4256,7 @@ async function rustAgentHttp(req, res, next) {
         compatEndpoints: compatEndpointsFor(req.user),
         ...browserToolConfig(req),
         ...workspaceConfig,
-        ...(computerToken ? {
-        computerEndpoint: `http://127.0.0.1:${PORT}/api/internal/rust-computer`,
-        computerToken,
-        } : {}),
+        ...computerConfig,
       },
       signal: controller.signal,
     }, mirrorWebTools(req, event => {
@@ -4102,7 +4296,7 @@ async function rustAgentHttp(req, res, next) {
   } finally {
     if (conversationLock && !req.messengerContinuation) continuation.active.delete(conversationLock);
     if (workspaceEntry && workspaceRun) for (const [id, context] of workspaceEntry.agents) if (context === workspaceRun || context.run === workspaceRun) workspaceEntry.agents.delete(id);
-    if (computerToken) computerRuns.delete(computerToken);
+    if (computerToken && computerRuns.get(computerToken)?.session === computerSession) computerRuns.delete(computerToken);
     if (computerSession) {
       try { await automationManager.complete(computerSession); } catch { try { await automationManager.stop(computerSession, 'Tache interrompue.'); } catch {} }
     }
@@ -4204,12 +4398,12 @@ async function rustChatHttp(req, res, next) {
       history: Array.isArray(body.history) ? body.history : [],
       mcpServers: await agentMcpServersFor(req.user),
       runtimeConfig: {
-        ollamaUrl: req.isMobile
-          ? sharedConfigForUser(req.user).ollamaUrl
-          : body.config && body.config.ollamaUrl,
+        ollamaUrl: (!req.isMobile && body.config && body.config.ollamaUrl) || sharedConfigForUser(req.user).ollamaUrl,
         ggufUrl: `http://127.0.0.1:${ENGINE_PORT}`,
         compatEndpoints: compatEndpointsFor(req.user),
         ...browserToolConfig(req),
+        ...stableWorkspaceConfig(req),
+        ...stableComputerConfig(req),
       },
       signal: (() => {
         const controller = new AbortController();

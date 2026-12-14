@@ -27,6 +27,17 @@ const METHODS = Object.freeze({
   USAGE_QUERY: 'usage.query',
   PROCESS_LIST: 'process.list',
   PROCESS_KILL: 'process.kill',
+  SWARM_POST: 'swarm.post',
+  SWARM_MEMBER_ADD: 'swarm.member.add',
+  SWARM_MEMBER_MODEL: 'swarm.member.model',
+  SWARM_MEMBER_KILL: 'swarm.member.kill',
+  SWARM_TASK_CREATE: 'swarm.task.create',
+  SWARM_TASK_UPDATE: 'swarm.task.update',
+  SWARM_THREAD_CREATE: 'swarm.thread.create',
+  SWARM_THREAD_UPDATE: 'swarm.thread.update',
+  SWARM_STATE: 'swarm.state',
+  SWARM_MERGE_LAND: 'swarm.merge.land',
+  SWARM_MERGE_STATUS: 'swarm.merge.status',
   HEALTH: 'health',
 });
 
@@ -58,6 +69,16 @@ const EVENTS = Object.freeze({
   USAGE_UPDATED: 'usage_updated',
   PROVIDER_ERROR: 'provider_error',
   SESSION_ERROR: 'session_error',
+  STREAM_LAGGED: 'stream_lagged',
+  SWARM_GOAL_UPDATED: 'swarm_goal_updated',
+  BOARD_POSTED: 'board_posted',
+  THREAD_UPDATED: 'thread_updated',
+  TASK_UPDATED: 'task_updated',
+  AGENT_ACTIVITY_UPDATED: 'agent_activity_updated',
+  AGENT_MODEL_SWITCHED: 'agent_model_switched',
+  WATCHDOG_TRIGGERED: 'watchdog_triggered',
+  MERGE_QUEUED: 'merge_queued',
+  MERGE_COMPLETED: 'merge_completed',
 });
 
 const EVENT_TAGS = Object.freeze(Object.values(EVENTS));

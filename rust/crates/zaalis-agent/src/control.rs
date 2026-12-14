@@ -1,9 +1,9 @@
 use crate::session::SessionInner;
 use async_trait::async_trait;
 use serde_json::{json, Value};
-use std::sync::{atomic::Ordering, Weak};
+use std::sync::Weak;
 use tokio_util::sync::CancellationToken;
-use zaalis_core::{AccessKind, Result, ZaalisError};
+use zaalis_core::{AccessKind, PermissionMode, Result, ZaalisError};
 use zaalis_guard::AccessRequest;
 use zaalis_tools::{Tool, ToolContext, ToolDefinition, ToolResult};
 
@@ -54,19 +54,30 @@ impl Tool for NativePlanTool {
     async fn execute(
         &self,
         _input: Value,
-        _context: ToolContext,
+        context: ToolContext,
         cancel: CancellationToken,
     ) -> Result<ToolResult> {
         if cancel.is_cancelled() {
             return Err(ZaalisError::cancelled());
         }
         let session = self.session.upgrade().ok_or_else(ZaalisError::cancelled)?;
-        if !self.enter && session.plan_mode.load(Ordering::SeqCst) {
+        let mut tree = session.tree.lock().await;
+        let node = tree
+            .get_mut(&context.agent_id)
+            .ok_or_else(|| ZaalisError::not_found("agent introuvable"))?;
+        if !self.enter && node.plan_mode {
             return Err(ZaalisError::denied(
                 "la sortie du mode Plan exige une approbation explicite du client",
             ));
         }
-        session.plan_mode.store(self.enter, Ordering::SeqCst);
+        if self.enter && !node.plan_mode {
+            if node.permissions.mode != PermissionMode::Plan {
+                node.saved_permission_mode = Some(node.permissions.mode);
+            }
+            node.plan_mode = true;
+        } else if !self.enter {
+            node.plan_mode = false;
+        }
         Ok(ToolResult {
             summary: if self.enter {
                 "mode Plan active"

@@ -14,6 +14,7 @@ zaalis-store.workspace = true
 async-trait.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+sha2.workspace = true
 tokio = { workspace = true, features = ["process", "io-util", "sync", "time", "macros", "rt", "net"] }
 tokio-util.workspace = true
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "stream"] }

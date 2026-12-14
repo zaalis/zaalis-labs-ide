@@ -50,8 +50,11 @@ pub use method::{
     ImageAttachment, ModelsListResult, PermissionDecideParams, PlanDecisionParams,
     ProviderCapabilitiesInfo, ProviderInfo, SandboxCapabilitiesInfo, SessionCancelParams,
     SessionCreateParams, SessionCreateResult, SessionEventParams, SessionInspectResult,
-    SessionMode, SessionPromptParams, SessionResumeParams, SessionUsageResult, ToolInfo,
-    ToolsListParams, ToolsListResult,
+    SessionMode, SessionPromptParams, SessionResumeParams, SessionUsageResult,
+    SwarmMemberAddParams, SwarmMemberKillParams, SwarmMemberModelParams, SwarmMergeEntry,
+    SwarmMergeLandParams, SwarmMergeStatusParams, SwarmMergeStatusResult, SwarmPostParams,
+    SwarmStateParams, SwarmStateResult, SwarmTaskCreateParams, SwarmTaskUpdateParams,
+    SwarmThreadCreateParams, SwarmThreadUpdateParams, ToolInfo, ToolsListParams, ToolsListResult,
 };
 
 /// Protocol version, bumped when a change is not backward compatible.
@@ -116,6 +119,8 @@ mod tests {
                 session_id: None,
                 history: Vec::new(),
                 system_prompt: None,
+                title: None,
+                goal: None,
             })
             .expect("serialize"),
         );

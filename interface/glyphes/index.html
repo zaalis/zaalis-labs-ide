@@ -11,10 +11,10 @@
 <meta name="apple-mobile-web-app-title" content="Glyphes">
 <meta name="description" content="Tes Glyphes : des assistants qui travaillent pour toi, 24 h/24.">
 <title>Glyphes</title>
-<link rel="manifest" href="manifest.webmanifest">
-<link rel="icon" type="image/png" href="icons/glyph-192.png">
-<link rel="apple-touch-icon" href="icons/glyph-180.png">
-<link rel="stylesheet" href="app.css">
+<link rel="manifest" href="manifest.webmanifest?v=8">
+<link rel="icon" type="image/png" href="icons/glyph-192.png?v=8">
+<link rel="apple-touch-icon" href="icons/glyph-180.png?v=8">
+<link rel="stylesheet" href="app.css?v=9">
 </head>
 <body>
 <div id="app" class="app" data-view="loading">
@@ -57,7 +57,6 @@
       </button>
       <button class="icon-btn plug-btn" id="plug-btn" type="button" aria-label="Plugins connectés">
         <svg viewBox="0 0 24 24"><path d="M9 2v5M15 2v5M6 7h12v4a6 6 0 0 1-12 0zM12 17v5"/></svg>
-        <span class="plug-count" id="plug-count"></span>
       </button>
     </header>
     <div class="thread" id="thread" role="log" aria-live="polite">
@@ -97,8 +96,8 @@
   <div class="toast" id="toast" role="status" hidden></div>
   <label class="haptic" aria-hidden="true"><input type="checkbox" switch id="haptic" tabindex="-1"></label>
 </div>
-<script src="glyph.js"></script>
-<script src="glass.js"></script>
-<script src="app.js"></script>
+<script src="glyph.js?v=8"></script>
+<script src="glass.js?v=8"></script>
+<script src="app.js?v=9"></script>
 </body>
 </html>

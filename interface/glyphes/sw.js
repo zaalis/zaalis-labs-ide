@@ -1,6 +1,6 @@
 /* zaalis Glyphes service worker: app shell offline, push notifications. */
-const SHELL = 'glyphes-shell-v4';
-const FILES = ['/', '/app.css', '/app.js', '/glyph.js', '/glass.js','/manifest.webmanifest', '/icons/glyph-180.png', '/icons/glyph-192.png', '/icons/glyph-512.png'];
+const SHELL = 'glyphes-shell-v9';
+const FILES = ['/', '/app.css?v=9', '/app.js?v=9', '/glyph.js?v=8', '/glass.js?v=8','/manifest.webmanifest?v=8', '/icons/glyph-180.png?v=8', '/icons/glyph-192.png?v=8', '/icons/glyph-512.png?v=8'];
 
 self.addEventListener('install', (event) => {
     event.waitUntil(caches.open(SHELL).then(cache => cache.addAll(FILES)).then(() => self.skipWaiting()));
@@ -13,17 +13,20 @@ self.addEventListener('activate', (event) => {
 self.addEventListener('fetch', (event) => {
     const url = new URL(event.request.url);
     if (event.request.method !== 'GET' || url.origin !== location.origin || url.pathname.startsWith('/api/') || url.pathname.startsWith('/auth/') || url.pathname === '/link') return;
-    event.respondWith(fetch(event.request).then(response => {
-        if (response.ok && FILES.includes(url.pathname)) { const copy = response.clone(); caches.open(SHELL).then(c => c.put(event.request, copy)); }
+    const resource = url.pathname + url.search;
+    const versioned = FILES.includes(resource) && url.searchParams.has('v');
+    const cached = versioned ? caches.open(SHELL).then(cache => cache.match(event.request)) : Promise.resolve();
+    event.respondWith(cached.then(hit => hit || fetch(event.request).then(response => {
+        if (response.ok && FILES.includes(url.pathname + url.search)) { const copy = response.clone(); caches.open(SHELL).then(c => c.put(event.request, copy)); }
         return response;
-    }).catch(() => caches.match(event.request).then(hit => hit || caches.match('/'))));
+    })).catch(() => caches.match(event.request).then(hit => hit || (event.request.mode === 'navigate' ? caches.match('/') : Response.error()))));
 });
 self.addEventListener('push', (event) => {
     let data = {};
     try { data = event.data ? event.data.json() : {}; } catch { data = { title: 'Glyphes', body: event.data && event.data.text() }; }
     event.waitUntil(self.registration.showNotification(data.title || 'Glyphes', {
         body: data.body || '', tag: data.tag || undefined, renotify: !!data.tag,
-        icon: '/icons/glyph-192.png', badge: '/icons/badge-96.png', data: { glyphId: data.glyphId || null },
+        icon: '/icons/glyph-192.png?v=8', badge: '/icons/badge-96.png', data: { glyphId: data.glyphId || null },
     }));
 });
 self.addEventListener('notificationclick', (event) => {

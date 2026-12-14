@@ -81,13 +81,33 @@
     }
 
     const live = new Set();
+    const watched = new WeakMap();
     let frame = 0, last = 0;
+    function updateLoop() {
+        if (!document.hidden && live.size) {
+            if (!frame) frame = requestAnimationFrame(tick);
+        } else {
+            if (frame) cancelAnimationFrame(frame);
+            frame = 0; last = 0;
+        }
+    }
+    const visibility = typeof IntersectionObserver === 'function' ? new IntersectionObserver(entries => {
+        for (const entry of entries) {
+            const glyph = watched.get(entry.target);
+            if (!glyph) continue;
+            if (entry.isIntersecting) live.add(glyph);
+            else live.delete(glyph);
+        }
+        updateLoop();
+    }) : null;
+    if (typeof document !== 'undefined') document.addEventListener('visibilitychange', updateLoop);
     function tick(now) {
+        frame = 0;
+        if (document.hidden) { last = 0; return; }
         const dt = Math.min(0.05, last ? (now - last) / 1000 : 0.016);
         last = now;
         for (const g of live) g.step(dt);
-        frame = live.size ? requestAnimationFrame(tick) : 0;
-        if (!frame) last = 0;
+        updateLoop();
     }
 
     class Glyph {
@@ -143,8 +163,17 @@
             this.svg = svg;
             this.host.replaceChildren(svg);
         }
-        start() { live.add(this); if (!frame) frame = requestAnimationFrame(tick); }
-        destroy() { live.delete(this); this.host.replaceChildren(); }
+        start() {
+            if (visibility) { watched.set(this.host, this); visibility.observe(this.host); }
+            else { live.add(this); updateLoop(); }
+        }
+        destroy() {
+            visibility?.unobserve(this.host);
+            watched.delete(this.host);
+            live.delete(this);
+            updateLoop();
+            this.host.replaceChildren();
+        }
         setState(state) {
             if (!STATES.includes(state) || state === this.state) return;
             this.state = state;

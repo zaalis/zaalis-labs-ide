@@ -4113,13 +4113,16 @@ name = "zaalis-agent"
 version = "1.0.17"
 dependencies = [
  "async-trait",
+ "dunce",
  "futures-util",
  "serde",
  "serde_json",
  "tempfile",
  "tokio",
  "tokio-util",
+ "zaalis-checkpoint",
  "zaalis-core",
+ "zaalis-exec",
  "zaalis-extensions",
  "zaalis-fs",
  "zaalis-git",
@@ -4223,6 +4226,7 @@ dependencies = [
  "reqwest 0.12.28",
  "serde",
  "serde_json",
+ "sha2 0.10.9",
  "tempfile",
  "tokio",
  "tokio-util",
@@ -4354,6 +4358,7 @@ version = "1.0.17"
 dependencies = [
  "async-trait",
  "base64",
+ "dunce",
  "serde",
  "serde_json",
  "tempfile",

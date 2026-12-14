@@ -15,7 +15,8 @@ use zaalis_agent::{
 };
 use zaalis_checkpoint::CheckpointStore;
 use zaalis_core::{
-    now_ms, AgentId, AgentNode, PermissionSet, Result, RoleSpec, SessionId, ZaalisError,
+    now_ms, AgentId, AgentNode, PermissionSet, Result, RoleSpec, RosterName, SessionId, SwarmRole,
+    WorkspaceMode, ContextOrigin, ZaalisError,
 };
 use zaalis_exec::ExecRuntime;
 use zaalis_fs::Workspace;
@@ -25,8 +26,11 @@ use zaalis_protocol::{
     PermissionDecideParams, PlanDecisionParams, ProviderCapabilitiesInfo, ProviderInfo, RpcError,
     RpcMessage, RpcRequest, RpcResponse, SandboxCapabilitiesInfo, SessionCancelParams,
     SessionCreateParams, SessionCreateResult, SessionInspectResult, SessionMode,
-    SessionPromptParams, SessionResumeParams, SessionUsageResult, ToolInfo, ToolsListParams,
-    ToolsListResult, PROTOCOL_VERSION,
+    SessionPromptParams, SessionResumeParams, SessionUsageResult, SwarmMemberAddParams,
+    SwarmMemberKillParams, SwarmMemberModelParams, SwarmMergeLandParams, SwarmMergeStatusParams,
+    SwarmMergeStatusResult, SwarmPostParams, SwarmStateParams, SwarmTaskCreateParams,
+    SwarmTaskUpdateParams, SwarmThreadCreateParams, SwarmThreadUpdateParams, ToolInfo,
+    ToolsListParams, ToolsListResult, PROTOCOL_VERSION,
 };
 use zaalis_providers::{PoolConfig, ProviderPool};
 use zaalis_store::Store;
@@ -174,6 +178,17 @@ impl Daemon {
                 let process = self.managed(&session_id).await?.runtime.kill_background_process(&process_id).await.map_err(RpcError::from)?;
                 Ok((json!({"process":process}), Vec::new()))
             },
+            ClientMethod::SwarmPost => self.swarm_post(params(request)?).await,
+            ClientMethod::SwarmMemberAdd => self.swarm_member_add(params(request)?).await,
+            ClientMethod::SwarmMemberModel => self.swarm_member_model(params(request)?).await,
+            ClientMethod::SwarmMemberKill => self.swarm_member_kill(params(request)?).await,
+            ClientMethod::SwarmThreadCreate => self.swarm_thread_create(params(request)?).await,
+            ClientMethod::SwarmThreadUpdate => self.swarm_thread_update(params(request)?).await,
+            ClientMethod::SwarmTaskCreate => self.swarm_task_create(params(request)?).await,
+            ClientMethod::SwarmTaskUpdate => self.swarm_task_update(params(request)?).await,
+            ClientMethod::SwarmState => self.swarm_state(params(request)?).await,
+            ClientMethod::SwarmMergeLand => self.swarm_merge_land(params(request)?).await,
+            ClientMethod::SwarmMergeStatus => self.swarm_merge_status(params(request)?).await,
             ClientMethod::UsageQuery => {
                 let from=request.params.as_ref().and_then(|p|p.get("from_ms")).and_then(Value::as_u64).ok_or_else(|| RpcError::invalid_params("from_ms requis"))?;
                 let to=request.params.as_ref().and_then(|p|p.get("to_ms")).and_then(Value::as_u64).ok_or_else(|| RpcError::invalid_params("to_ms requis"))?;
@@ -194,7 +209,9 @@ impl Daemon {
         if self.sessions.read().await.contains_key(&id) {
             return Err(RpcError::invalid_params("session déjà active"));
         }
-        let mode = if input.permission_mode == zaalis_core::PermissionMode::Plan {
+        let mode = if input.mode == SessionMode::Swarm {
+            SessionRunMode::Swarm
+        } else if input.permission_mode == zaalis_core::PermissionMode::Plan {
             SessionRunMode::Plan
         } else if input.mode == SessionMode::Team {
             SessionRunMode::Team
@@ -203,6 +220,15 @@ impl Daemon {
         };
         let (runtime, checkpoints) =
             self.build_runtime(workspace, mode, id.clone(), input.system_prompt.clone())?;
+        // Ensure `sessions` row exists before `add_root`/Swarm emits structural events into `StoreWriter`.
+        let initial_stub = runtime.snapshot().await;
+        self.store
+            .save_session(
+                &id,
+                &serde_json::to_value(&initial_stub).map_err(internal)?,
+                "creating",
+            )
+            .map_err(RpcError::from)?;
         let mut created = Vec::new();
         match input.mode {
             SessionMode::Chat => {
@@ -248,6 +274,9 @@ impl Daemon {
                     if let Some(budget) = spec.budget {
                         node.budget = budget;
                     }
+                    if !spec.may_spawn {
+                        node.budget.max_depth = Some(0);
+                    }
                     runtime
                         .add_root(node.clone())
                         .await
@@ -269,8 +298,43 @@ impl Daemon {
                     }
                 }
             }
+            SessionMode::Swarm => {
+                let model = input
+                    .model
+                    .clone()
+                    .or_else(|| input.agents.first().map(|a| a.model.clone()))
+                    .ok_or_else(|| RpcError::invalid_params("model requis en mode swarm"))?;
+                let mut coordinator = AgentNode::new(
+                    id.clone(),
+                    RoleSpec::new("coordinator")
+                        .with_label("Coordinator")
+                        .with_instructions("Orchestrateur central du Swarm."),
+                    model,
+                    PermissionSet::new(input.permission_mode),
+                    now_ms(),
+                );
+                coordinator.roster_name = Some(RosterName::coordinator());
+                coordinator.swarm_role = SwarmRole::Coordinator;
+                coordinator.workspace_mode = WorkspaceMode::Inherit;
+                if let Some(budget) = input.budget {
+                    coordinator.budget = budget;
+                }
+                runtime
+                    .add_root(coordinator.clone())
+                    .await
+                    .map_err(RpcError::from)?;
+                created.push(coordinator);
+            }
         }
-        if let Some(root) = created.first() {
+        let history_target = if input.mode == SessionMode::Team {
+            created
+                .iter()
+                .find(|node| matches!(node.role.name.as_str(), "lead" | "coordinator"))
+                .or_else(|| created.last())
+        } else {
+            created.first()
+        };
+        if let Some(root) = history_target {
             let history = input
                 .history
                 .into_iter()
@@ -296,6 +360,81 @@ impl Daemon {
                 "idle",
             )
             .map_err(RpcError::from)?;
+        if input.mode == SessionMode::Swarm {
+            if let Some(swarm) = runtime.swarm() {
+                if input.title.is_some() || input.goal.is_some() {
+                    let title = input
+                        .title
+                        .clone()
+                        .unwrap_or_else(|| "Swarm".to_owned());
+                    let goal = input.goal.clone().unwrap_or_default();
+                    swarm
+                        .set_goal(title, goal)
+                        .await
+                        .map_err(RpcError::from)?;
+                }
+                for spec in input.agents {
+                    let rname = RosterName::parse(&spec.role.name).map_err(RpcError::from)?;
+                    if rname == RosterName::coordinator() {
+                        continue;
+                    }
+                    let swarm_role = match rname.as_str() {
+                        "verifier" | "reviewer" => SwarmRole::Verifier,
+                        "monitor" => SwarmRole::Monitor,
+                        _ => SwarmRole::Worker,
+                    };
+                    let ws_mode = if spec.role.mutating {
+                        WorkspaceMode::Share
+                    } else {
+                        WorkspaceMode::Inherit
+                    };
+                    let node = swarm
+                        .add_member(
+                            rname,
+                            spec.role.instructions.clone(),
+                            spec.role,
+                            swarm_role,
+                            Some(spec.model),
+                            spec.permissions,
+                            spec.budget,
+                            ws_mode,
+                            ContextOrigin::Fresh,
+                            created.first().map(|c| c.id.clone()),
+                            RosterName::coordinator(),
+                        )
+                        .await
+                        .map_err(RpcError::from)?;
+                    created.push(node);
+                }
+                let updated_snapshot = runtime.snapshot().await;
+                self.store
+                    .save_session(
+                        &id,
+                        &serde_json::to_value(&updated_snapshot).map_err(internal)?,
+                        "idle",
+                    )
+                    .map_err(RpcError::from)?;
+            }
+        }
+        // Clean clean orphan `swarm-*` worktrees from previous runs that are not active.
+        let mut active_worktrees = std::collections::HashSet::new();
+        for existing in self.sessions.read().await.values() {
+            let tree = existing.runtime.tree().await;
+            for node in tree.iter() {
+                if let Some(zaalis_core::Workspace::Worktree { path, .. }) = &node.workspace {
+                    active_worktrees.insert(dunce::canonicalize(path).unwrap_or_else(|_| PathBuf::from(path)));
+                }
+            }
+        }
+        for node in &created {
+            if let Some(zaalis_core::Workspace::Worktree { path, .. }) = &node.workspace {
+                active_worktrees.insert(dunce::canonicalize(path).unwrap_or_else(|_| PathBuf::from(path)));
+            }
+        }
+        let _ = zaalis_agent::gc_orphan_worktrees(
+            &std::path::PathBuf::from(&input.root),
+            &active_worktrees,
+        );
         let managed = Arc::new(ManagedSession {
             runtime: runtime.clone(),
             checkpoints,
@@ -359,6 +498,7 @@ impl Daemon {
             CheckpointStore::open(&self.checkpoint_root, workspace).map_err(RpcError::from)?;
         register_checkpoint_tools(&mut tools, checkpoints.clone()).map_err(RpcError::from)?;
         extensions.register_tools(&tools).map_err(RpcError::from)?;
+        config.checkpoints = Some(checkpoints.clone());
         let runtime = AgentSession::new(config, Arc::clone(&self.providers), Arc::new(tools));
         self.forward_events(runtime.subscribe());
         Ok((runtime, checkpoints))
@@ -412,13 +552,30 @@ impl Daemon {
         let store = Arc::clone(&self.store);
         let sender = self.events.clone();
         tokio::spawn(async move {
+            let mut last_seq = 0_u64;
+            let mut session_id: Option<SessionId> = None;
             loop {
                 match receiver.recv().await {
                     Ok(frame) => {
-                        let _ = store.append_event(&frame);
+                        last_seq = frame.seq;
+                        session_id.get_or_insert_with(|| frame.session_id.clone());
+                        store.append_event_async(frame.clone());
                         let _ = sender.send(frame);
                     }
-                    Err(broadcast::error::RecvError::Lagged(_)) => continue,
+                    Err(broadcast::error::RecvError::Lagged(skipped)) => {
+                        if let Some(ref sid) = session_id {
+                            let _ = sender.send(zaalis_protocol::EventFrame::new(
+                                sid.clone(),
+                                last_seq,
+                                now_ms(),
+                                zaalis_protocol::Event::StreamLagged {
+                                    skipped,
+                                    resume_from_seq: last_seq,
+                                },
+                            ));
+                        }
+                        continue;
+                    }
                     Err(broadcast::error::RecvError::Closed) => break,
                 }
             }
@@ -582,8 +739,7 @@ impl Daemon {
             .await
             .remove(&input.session_id)
             .ok_or_else(|| RpcError::from(ZaalisError::not_found("session introuvable")))?;
-        managed.runtime.cancel().await;
-        managed.runtime.end().await.map_err(RpcError::from)?;
+        managed.runtime.close().await.map_err(RpcError::from)?;
         self.persist(&managed, "closed").await?;
         Ok((json!({"closed":true}), Vec::new()))
     }
@@ -628,6 +784,9 @@ impl Daemon {
         );
         if let Some(budget) = input.spec.budget {
             node.budget = budget;
+        }
+        if !input.spec.may_spawn {
+            node.budget.max_depth = Some(0);
         }
         if !input.spec.depends_on.is_empty() {
             return Err(RpcError::invalid_params(
@@ -762,11 +921,28 @@ impl Daemon {
             .session_id
             .ok_or_else(|| RpcError::invalid_params("session_id requis"))?;
         let managed = self.managed(&session_id).await?;
+        let agent_node = if let Some(ref agent_id) = input.agent_id {
+            let tree = managed.runtime.tree().await;
+            let node = tree
+                .get(agent_id)
+                .cloned()
+                .ok_or_else(|| RpcError::from(ZaalisError::not_found("agent introuvable")))?;
+            Some(node)
+        } else {
+            None
+        };
+        let is_read_only_agent = agent_node.as_ref().is_some_and(|node| {
+            !node.role.mutating
+                || matches!(
+                    node.permissions.mode,
+                    zaalis_core::PermissionMode::ReadOnly | zaalis_core::PermissionMode::Plan
+                )
+        });
         let tools = managed
             .runtime
             .tool_definitions()
             .into_iter()
-            .map(|tool| {
+            .filter_map(|tool| {
                 let mutating = !matches!(
                     tool.name.as_str(),
                     "read"
@@ -785,14 +961,24 @@ impl Daemon {
                         | "fetch_asset"
                         | "video_info"
                         | "skill"
+                        | "tool_search"
+                        | "tool_describe"
+                        | "agent_status"
+                        | "agent_wait"
+                        | "request_user_input"
+                        | "todo"
+                        | "swarm_status"
                 );
-                ToolInfo {
+                if is_read_only_agent && mutating {
+                    return None;
+                }
+                Some(ToolInfo {
                     name: tool.name,
                     description: tool.description,
                     schema: tool.input_schema,
                     access: "guarded".into(),
                     mutating,
-                }
+                })
             })
             .collect();
         Ok((
@@ -835,6 +1021,225 @@ impl Daemon {
             .collect();
         Ok((
             serde_json::to_value(ModelsListResult { providers }).map_err(internal)?,
+            Vec::new(),
+        ))
+    }
+
+    async fn swarm_post(
+        &self,
+        input: SwarmPostParams,
+    ) -> std::result::Result<(Value, Vec<RpcMessage>), RpcError> {
+        let managed = self.managed(&input.session_id).await?;
+        let swarm = managed
+            .runtime
+            .swarm()
+            .ok_or_else(|| RpcError::invalid_params("session non swarm"))?;
+        let author = input.author.unwrap_or_else(RosterName::coordinator);
+        let post = swarm
+            .post_message(
+                author,
+                input.kind,
+                input.body,
+                input.thread_id,
+                input.task_id,
+                input.artifacts,
+            )
+            .await
+            .map_err(RpcError::from)?;
+        Ok((serde_json::to_value(post).map_err(internal)?, Vec::new()))
+    }
+
+    async fn swarm_member_add(
+        &self,
+        input: SwarmMemberAddParams,
+    ) -> std::result::Result<(Value, Vec<RpcMessage>), RpcError> {
+        let managed = self.managed(&input.session_id).await?;
+        let swarm = managed
+            .runtime
+            .swarm()
+            .ok_or_else(|| RpcError::invalid_params("session non swarm"))?;
+        let node = swarm
+            .add_member(
+                input.name,
+                input.brief,
+                input.role,
+                input.swarm_role,
+                input.model,
+                input.permissions,
+                input.budget,
+                input.workspace_mode,
+                input.context_origin,
+                input.parent_id,
+                RosterName::coordinator(),
+            )
+            .await
+            .map_err(RpcError::from)?;
+        self.persist(&managed, "idle").await?;
+        Ok((
+            serde_json::to_value(AgentResult { agent: node }).map_err(internal)?,
+            Vec::new(),
+        ))
+    }
+
+    async fn swarm_member_model(
+        &self,
+        input: SwarmMemberModelParams,
+    ) -> std::result::Result<(Value, Vec<RpcMessage>), RpcError> {
+        let managed = self.managed(&input.session_id).await?;
+        let swarm = managed
+            .runtime
+            .swarm()
+            .ok_or_else(|| RpcError::invalid_params("session non swarm"))?;
+        let node = swarm
+            .switch_member_model(input.agent_id, input.name, input.model, input.reason)
+            .await
+            .map_err(RpcError::from)?;
+        self.persist(&managed, "idle").await?;
+        Ok((
+            serde_json::to_value(AgentResult { agent: node }).map_err(internal)?,
+            Vec::new(),
+        ))
+    }
+
+    async fn swarm_member_kill(
+        &self,
+        input: SwarmMemberKillParams,
+    ) -> std::result::Result<(Value, Vec<RpcMessage>), RpcError> {
+        let managed = self.managed(&input.session_id).await?;
+        let swarm = managed
+            .runtime
+            .swarm()
+            .ok_or_else(|| RpcError::invalid_params("session non swarm"))?;
+        let id = swarm
+            .kill_member(input.agent_id, input.name, input.discard_unmerged)
+            .await
+            .map_err(RpcError::from)?;
+        self.persist(&managed, "idle").await?;
+        Ok((json!({"killed": true, "agent_id": id}), Vec::new()))
+    }
+
+    async fn swarm_thread_create(
+        &self,
+        input: SwarmThreadCreateParams,
+    ) -> std::result::Result<(Value, Vec<RpcMessage>), RpcError> {
+        let managed = self.managed(&input.session_id).await?;
+        let swarm = managed
+            .runtime
+            .swarm()
+            .ok_or_else(|| RpcError::invalid_params("session non swarm"))?;
+        let thread = swarm
+            .create_thread(input.title, input.description)
+            .await
+            .map_err(RpcError::from)?;
+        Ok((serde_json::to_value(thread).map_err(internal)?, Vec::new()))
+    }
+
+    async fn swarm_thread_update(
+        &self,
+        input: SwarmThreadUpdateParams,
+    ) -> std::result::Result<(Value, Vec<RpcMessage>), RpcError> {
+        let managed = self.managed(&input.session_id).await?;
+        let swarm = managed
+            .runtime
+            .swarm()
+            .ok_or_else(|| RpcError::invalid_params("session non swarm"))?;
+        let thread = swarm
+            .update_thread(&input.thread_id, input.title, input.description, input.status)
+            .await
+            .map_err(RpcError::from)?;
+        Ok((serde_json::to_value(thread).map_err(internal)?, Vec::new()))
+    }
+
+    async fn swarm_task_create(
+        &self,
+        input: SwarmTaskCreateParams,
+    ) -> std::result::Result<(Value, Vec<RpcMessage>), RpcError> {
+        let managed = self.managed(&input.session_id).await?;
+        let swarm = managed
+            .runtime
+            .swarm()
+            .ok_or_else(|| RpcError::invalid_params("session non swarm"))?;
+        let task = swarm
+            .create_task(
+                input.thread_id,
+                input.title,
+                input.description,
+                input.acceptance_criteria,
+                input.assignee,
+                input.reviewer,
+                input.depends_on,
+                input.files_owned,
+            )
+            .await
+            .map_err(RpcError::from)?;
+        Ok((serde_json::to_value(task).map_err(internal)?, Vec::new()))
+    }
+
+    async fn swarm_task_update(
+        &self,
+        input: SwarmTaskUpdateParams,
+    ) -> std::result::Result<(Value, Vec<RpcMessage>), RpcError> {
+        let managed = self.managed(&input.session_id).await?;
+        let swarm = managed
+            .runtime
+            .swarm()
+            .ok_or_else(|| RpcError::invalid_params("session non swarm"))?;
+        let task = swarm
+            .update_task(
+                Some(SwarmRole::Coordinator),
+                &input.task_id,
+                input.status,
+                input.assignee,
+                input.reviewer,
+                input.expected_version,
+                input.artifact_refs,
+            )
+            .await
+            .map_err(RpcError::from)?;
+        Ok((serde_json::to_value(task).map_err(internal)?, Vec::new()))
+    }
+
+    async fn swarm_state(
+        &self,
+        input: SwarmStateParams,
+    ) -> std::result::Result<(Value, Vec<RpcMessage>), RpcError> {
+        let managed = self.managed_or_restore(&input.session_id).await?;
+        let swarm = managed
+            .runtime
+            .swarm()
+            .ok_or_else(|| RpcError::invalid_params("session non swarm"))?;
+        let state = swarm.state_snapshot(input.from_seq).await;
+        Ok((serde_json::to_value(state).map_err(internal)?, Vec::new()))
+    }
+
+    async fn swarm_merge_land(
+        &self,
+        input: SwarmMergeLandParams,
+    ) -> std::result::Result<(Value, Vec<RpcMessage>), RpcError> {
+        let managed = self.managed(&input.session_id).await?;
+        let swarm = managed
+            .runtime
+            .swarm()
+            .ok_or_else(|| RpcError::invalid_params("session non swarm"))?;
+        let entry = swarm
+            .land(&input.agent_id, input.task_id.as_ref(), input.verify_command.as_deref())
+            .await
+            .map_err(RpcError::from)?;
+        Ok((serde_json::to_value(entry).map_err(internal)?, Vec::new()))
+    }
+
+    async fn swarm_merge_status(
+        &self,
+        input: SwarmMergeStatusParams,
+    ) -> std::result::Result<(Value, Vec<RpcMessage>), RpcError> {
+        let managed = self.managed(&input.session_id).await?;
+        let swarm = managed
+            .runtime
+            .swarm()
+            .ok_or_else(|| RpcError::invalid_params("session non swarm"))?;
+        let entries = swarm.merge_entries().await;
+        Ok((
+            serde_json::to_value(SwarmMergeStatusResult { entries }).map_err(internal)?,
             Vec::new(),
         ))
     }
@@ -984,5 +1389,70 @@ mod tests {
             ))
             .await;
         assert!(inspected.response.is_ok());
+    }
+
+    #[tokio::test]
+    async fn team_may_spawn_false_clamps_depth_and_seeds_history_on_lead() {
+        let dir = TempDir::new().unwrap();
+        let workspace = dir.path().join("workspace");
+        std::fs::create_dir(&workspace).unwrap();
+        let store = Arc::new(Store::open(dir.path().join("state.db")).unwrap());
+        let daemon = Daemon::new(
+            empty_provider_pool(),
+            Arc::clone(&store),
+            dir.path().join("checkpoints"),
+        )
+        .unwrap();
+        let created = daemon
+            .dispatch(request(
+                1,
+                method::SESSION_CREATE,
+                json!({
+                    "root": workspace,
+                    "mode": "team",
+                    "history": [{"role": "user", "content": "historique lead"}],
+                    "agents": [
+                        {
+                            "role": {"name": "worker_0", "label": "Worker", "mutating": false},
+                            "model": {"provider": "mistral"},
+                            "permissions": {"mode": "read-only"},
+                            "may_spawn": false
+                        },
+                        {
+                            "role": {"name": "lead", "label": "Lead", "mutating": true},
+                            "model": {"provider": "mistral"},
+                            "depends_on": ["worker_0"],
+                            "may_spawn": true
+                        }
+                    ]
+                }),
+            ))
+            .await;
+        assert!(created.response.is_ok(), "{:?}", created.response.error);
+        let result = created.response.result.unwrap();
+        let session_id: SessionId = serde_json::from_value(result["session_id"].clone()).unwrap();
+        let agents: Vec<AgentNode> = serde_json::from_value(result["agents"].clone()).unwrap();
+        let worker = agents.iter().find(|a| a.role.name == "worker_0").unwrap();
+        let lead = agents.iter().find(|a| a.role.name == "lead").unwrap();
+        assert_eq!(worker.budget.max_depth, Some(0));
+        assert!(!worker.can_spawn());
+        assert!(lead.can_spawn());
+
+        let snapshot = daemon.managed(&session_id).await.unwrap().runtime.snapshot().await;
+        assert!(snapshot.histories.get(&worker.id).is_none_or(|h| h.is_empty()));
+        assert_eq!(snapshot.histories.get(&lead.id).map(|h| h.len()), Some(1));
+
+        let tools_res = daemon
+            .dispatch(request(
+                2,
+                method::TOOLS_LIST,
+                json!({"session_id": session_id, "agent_id": worker.id}),
+            ))
+            .await;
+        assert!(tools_res.response.is_ok(), "{:?}", tools_res.response.error);
+        let tools_list: ToolsListResult =
+            serde_json::from_value(tools_res.response.result.unwrap()).unwrap();
+        assert!(tools_list.tools.iter().all(|tool| !tool.mutating));
+        assert!(tools_list.tools.iter().any(|tool| tool.name == "tool_search" && !tool.mutating));
     }
 }

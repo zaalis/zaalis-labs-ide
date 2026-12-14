@@ -14,6 +14,8 @@ pub enum HookEvent {
     Stop,
     AgentSpawn,
     AgentComplete,
+    TaskCompleted,
+    MemberIdle,
     SessionEnd,
 }
 

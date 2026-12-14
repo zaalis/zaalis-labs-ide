@@ -9,18 +9,30 @@
     const reduce = matchMedia('(prefers-reduced-motion: reduce)').matches;
 
     // ------------------------------------------------------------------ light
-    let tx = -0.55, ty = -0.75, cx = tx, cy = ty, running = false;       // target / current light vector (screen, y down)
+    let tx = -0.55, ty = -0.75, cx = tx, cy = ty, lightFrame = 0, lastPaint = 0;
     function paint() {
         const ang = (Math.atan2(cx, -cy) * 180 / Math.PI + 360) % 360;
         root.style.setProperty('--la', ang.toFixed(1) + 'deg');
         root.style.setProperty('--lx', (50 + cx * 42).toFixed(1) + '%');
         root.style.setProperty('--ly', (50 + cy * 42).toFixed(1) + '%');
     }
-    function loop() {
-        cx += (tx - cx) * 0.14; cy += (ty - cy) * 0.14; paint();
-        if (Math.abs(tx - cx) + Math.abs(ty - cy) > 0.002) requestAnimationFrame(loop); else running = false;
+    function loop(now) {
+        lightFrame = 0;
+        if (document.hidden) return;
+        if (now - lastPaint >= 32) {
+            cx += (tx - cx) * 0.26; cy += (ty - cy) * 0.26; paint();
+            lastPaint = now;
+        }
+        if (Math.abs(tx - cx) + Math.abs(ty - cy) > 0.006) lightFrame = requestAnimationFrame(loop);
     }
-    function aim(x, y) { tx = Math.max(-1, Math.min(1, x)); ty = Math.max(-1, Math.min(1, y)); if (reduce) { cx = tx; cy = ty; paint(); } else if (!running) { running = true; requestAnimationFrame(loop); } }
+    function aim(x, y) {
+        if (document.hidden) return;
+        x = Math.max(-1, Math.min(1, x)); y = Math.max(-1, Math.min(1, y));
+        if (Math.abs(x - tx) + Math.abs(y - ty) < 0.012) return;
+        tx = x; ty = y;
+        if (reduce) { cx = tx; cy = ty; paint(); }
+        else if (!lightFrame) lightFrame = requestAnimationFrame(loop);
+    }
     let sensor = false;
     function onTilt(e) {
         if (e.gamma == null || e.beta == null) return;
@@ -30,9 +42,14 @@
         if (screenAngle === 90) [g, b] = [b, -g]; else if (screenAngle === -90 || screenAngle === 270) [g, b] = [-b, g];
         aim(g, b);
     }
-    function startTilt() {
-        addEventListener('deviceorientation', onTilt, true);
+    let tiltAllowed = false;
+    function syncTilt() {
+        if (tiltAllowed && !document.hidden) addEventListener('deviceorientation', onTilt, true);
+        else removeEventListener('deviceorientation', onTilt, true);
+        if (document.hidden && lightFrame) { cancelAnimationFrame(lightFrame); lightFrame = 0; }
     }
+    function startTilt() { tiltAllowed = true; syncTilt(); }
+    document.addEventListener('visibilitychange', syncTilt);
     // Needs a user gesture on iOS.
     let asked = false;
     function askMotion() {

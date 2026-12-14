@@ -7,8 +7,10 @@
 use crate::event::EventFrame;
 use serde::{Deserialize, Serialize};
 use zaalis_core::{
-    AgentId, AgentNode, Budget, CheckpointId, ModelBinding, PermissionAnswer, PermissionMode,
-    PermissionSet, ProviderId, RequestId, RoleSpec, SessionId, Usage,
+    AgentId, AgentNode, ArtifactRef, BoardPost, Budget, CheckpointId, ContextOrigin, ModelBinding,
+    PermissionAnswer, PermissionMode, PermissionSet, PostKind, ProviderId, RequestId, RoleSpec,
+    RosterName, SessionId, SwarmGoal, SwarmRole, SwarmTask, SwarmThread, TaskId, TaskStatus,
+    ThreadId, ThreadStatus, Usage, WorkspaceMode,
 };
 
 // ── Client → core ────────────────────────────────────────────────────────
@@ -34,6 +36,17 @@ pub const HEALTH: &str = "health";
 pub const USAGE_QUERY: &str = "usage.query";
 pub const PROCESS_LIST: &str = "process.list";
 pub const PROCESS_KILL: &str = "process.kill";
+pub const SWARM_POST: &str = "swarm.post";
+pub const SWARM_MEMBER_ADD: &str = "swarm.member.add";
+pub const SWARM_MEMBER_MODEL: &str = "swarm.member.model";
+pub const SWARM_MEMBER_KILL: &str = "swarm.member.kill";
+pub const SWARM_TASK_CREATE: &str = "swarm.task.create";
+pub const SWARM_TASK_UPDATE: &str = "swarm.task.update";
+pub const SWARM_THREAD_CREATE: &str = "swarm.thread.create";
+pub const SWARM_THREAD_UPDATE: &str = "swarm.thread.update";
+pub const SWARM_STATE: &str = "swarm.state";
+pub const SWARM_MERGE_LAND: &str = "swarm.merge.land";
+pub const SWARM_MERGE_STATUS: &str = "swarm.merge.status";
 
 // ── Core → client ────────────────────────────────────────────────────────
 /// Carries an [`EventFrame`]. The only notification the core emits.
@@ -63,6 +76,17 @@ pub enum ClientMethod {
     UsageQuery,
     ProcessList,
     ProcessKill,
+    SwarmPost,
+    SwarmMemberAdd,
+    SwarmMemberModel,
+    SwarmMemberKill,
+    SwarmTaskCreate,
+    SwarmTaskUpdate,
+    SwarmThreadCreate,
+    SwarmThreadUpdate,
+    SwarmState,
+    SwarmMergeLand,
+    SwarmMergeStatus,
     Health,
 }
 
@@ -91,6 +115,17 @@ impl ClientMethod {
             USAGE_QUERY => ClientMethod::UsageQuery,
             PROCESS_LIST => ClientMethod::ProcessList,
             PROCESS_KILL => ClientMethod::ProcessKill,
+            SWARM_POST => ClientMethod::SwarmPost,
+            SWARM_MEMBER_ADD => ClientMethod::SwarmMemberAdd,
+            SWARM_MEMBER_MODEL => ClientMethod::SwarmMemberModel,
+            SWARM_MEMBER_KILL => ClientMethod::SwarmMemberKill,
+            SWARM_TASK_CREATE => ClientMethod::SwarmTaskCreate,
+            SWARM_TASK_UPDATE => ClientMethod::SwarmTaskUpdate,
+            SWARM_THREAD_CREATE => ClientMethod::SwarmThreadCreate,
+            SWARM_THREAD_UPDATE => ClientMethod::SwarmThreadUpdate,
+            SWARM_STATE => ClientMethod::SwarmState,
+            SWARM_MERGE_LAND => ClientMethod::SwarmMergeLand,
+            SWARM_MERGE_STATUS => ClientMethod::SwarmMergeStatus,
             _ => return None,
         })
     }
@@ -119,6 +154,17 @@ impl ClientMethod {
             ClientMethod::UsageQuery => USAGE_QUERY,
             ClientMethod::ProcessList => PROCESS_LIST,
             ClientMethod::ProcessKill => PROCESS_KILL,
+            ClientMethod::SwarmPost => SWARM_POST,
+            ClientMethod::SwarmMemberAdd => SWARM_MEMBER_ADD,
+            ClientMethod::SwarmMemberModel => SWARM_MEMBER_MODEL,
+            ClientMethod::SwarmMemberKill => SWARM_MEMBER_KILL,
+            ClientMethod::SwarmTaskCreate => SWARM_TASK_CREATE,
+            ClientMethod::SwarmTaskUpdate => SWARM_TASK_UPDATE,
+            ClientMethod::SwarmThreadCreate => SWARM_THREAD_CREATE,
+            ClientMethod::SwarmThreadUpdate => SWARM_THREAD_UPDATE,
+            ClientMethod::SwarmState => SWARM_STATE,
+            ClientMethod::SwarmMergeLand => SWARM_MERGE_LAND,
+            ClientMethod::SwarmMergeStatus => SWARM_MERGE_STATUS,
         }
     }
 }
@@ -137,6 +183,8 @@ pub enum SessionMode {
     /// Several root agents declared by the user, coordinated by an
     /// orchestrator. Each carries its own model binding.
     Team,
+    /// Reactive blackboard swarm with coordinator, workers, verifier and monitor.
+    Swarm,
 }
 
 /// One agent as declared by the user in the Agents panel or by `--team` on the
@@ -184,6 +232,10 @@ pub struct SessionCreateParams {
     pub history: Vec<HistoryMessage>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub system_prompt: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub goal: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -407,6 +459,179 @@ pub struct SessionInspectResult {
 #[serde(transparent)]
 pub struct SessionEventParams(pub EventFrame);
 
+// ── Swarm RPC payloads ───────────────────────────────────────────────────
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SwarmPostParams {
+    pub session_id: SessionId,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub author: Option<RosterName>,
+    #[serde(default = "default_post_kind")]
+    pub kind: PostKind,
+    pub body: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thread_id: Option<ThreadId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub task_id: Option<TaskId>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub artifacts: Vec<ArtifactRef>,
+}
+
+fn default_post_kind() -> PostKind {
+    PostKind::Progress
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SwarmMemberAddParams {
+    pub session_id: SessionId,
+    pub name: RosterName,
+    pub brief: String,
+    pub role: RoleSpec,
+    #[serde(default)]
+    pub swarm_role: SwarmRole,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<ModelBinding>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub permissions: Option<PermissionSet>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub budget: Option<Budget>,
+    #[serde(default)]
+    pub workspace_mode: WorkspaceMode,
+    #[serde(default)]
+    pub context_origin: ContextOrigin,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent_id: Option<AgentId>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SwarmMemberModelParams {
+    pub session_id: SessionId,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_id: Option<AgentId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<RosterName>,
+    pub model: ModelBinding,
+    #[serde(default)]
+    pub reason: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SwarmMemberKillParams {
+    pub session_id: SessionId,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_id: Option<AgentId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<RosterName>,
+    #[serde(default)]
+    pub discard_unmerged: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SwarmThreadCreateParams {
+    pub session_id: SessionId,
+    pub title: String,
+    #[serde(default)]
+    pub description: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SwarmThreadUpdateParams {
+    pub session_id: SessionId,
+    pub thread_id: ThreadId,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub status: Option<ThreadStatus>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SwarmTaskCreateParams {
+    pub session_id: SessionId,
+    pub thread_id: ThreadId,
+    pub title: String,
+    #[serde(default)]
+    pub description: String,
+    #[serde(default)]
+    pub acceptance_criteria: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub assignee: Option<RosterName>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reviewer: Option<RosterName>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub depends_on: Vec<TaskId>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub files_owned: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SwarmTaskUpdateParams {
+    pub session_id: SessionId,
+    pub task_id: TaskId,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub status: Option<TaskStatus>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub assignee: Option<RosterName>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reviewer: Option<RosterName>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected_version: Option<u64>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub artifact_refs: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SwarmStateParams {
+    pub session_id: SessionId,
+    #[serde(default)]
+    pub from_seq: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SwarmStateResult {
+    pub session_id: SessionId,
+    pub title: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub goal: Option<SwarmGoal>,
+    pub agents: Vec<AgentNode>,
+    pub threads: Vec<SwarmThread>,
+    pub tasks: Vec<SwarmTask>,
+    pub posts: Vec<BoardPost>,
+    pub last_board_seq: u64,
+    pub seq: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SwarmMergeLandParams {
+    pub session_id: SessionId,
+    pub agent_id: AgentId,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub task_id: Option<TaskId>,
+    #[serde(default)]
+    pub verify_command: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SwarmMergeStatusParams {
+    pub session_id: SessionId,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SwarmMergeEntry {
+    pub agent_id: AgentId,
+    pub branch: String,
+    pub status: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+    pub files: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SwarmMergeStatusResult {
+    pub entries: Vec<SwarmMergeEntry>,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -431,6 +656,19 @@ mod tests {
             ClientMethod::CheckpointRestore,
             ClientMethod::ToolsList,
             ClientMethod::ModelsList,
+            ClientMethod::ProcessList,
+            ClientMethod::ProcessKill,
+            ClientMethod::SwarmPost,
+            ClientMethod::SwarmMemberAdd,
+            ClientMethod::SwarmMemberModel,
+            ClientMethod::SwarmMemberKill,
+            ClientMethod::SwarmTaskCreate,
+            ClientMethod::SwarmTaskUpdate,
+            ClientMethod::SwarmThreadCreate,
+            ClientMethod::SwarmThreadUpdate,
+            ClientMethod::SwarmState,
+            ClientMethod::SwarmMergeLand,
+            ClientMethod::SwarmMergeStatus,
             ClientMethod::Health,
         ];
         for method in all {

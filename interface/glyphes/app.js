@@ -99,7 +99,7 @@
         // The keyboard shrinks the *visual* viewport but not the layout one on iOS: follow the visible area
         // (height and offset) so the composer stays right above the keyboard.
         const keyboard = !!vv && base - vv.height > 120;
-        root.style.setProperty('--vh', keyboard ? vv.height + 'px' : (standalone ? base + 'px' : '100%'));
+        root.style.setProperty('--vh', keyboard ? vv.height + 'px' : (standalone ? base + 'px' : '100dvh'));
         root.style.setProperty('--vt', keyboard ? vv.offsetTop + 'px' : '0px');
         root.classList.toggle('kb', keyboard);
         if (!keyboard && vv && vv.offsetTop) window.scrollTo(0, 0);
@@ -124,7 +124,7 @@
         applySettings();
         $('login').hidden = true;
         app.dataset.view = 'main';
-        renderAccount(); renderPlugins();
+        renderAccount();
         await loadGlyphs();
         const wanted = new URLSearchParams(location.search).get('g') || safeGet('glyphes-current');
         select(glyphOf(wanted) ? wanted : (S.glyphs[0] && S.glyphs[0].id));
@@ -216,18 +216,25 @@
         liveGlyph($('top-glyph-icon'), 'top', g.variant, g.pending ? 'waiting' : g.status);
         document.title = `${g.name} · Glyphes`;
     }
-    async function select(id) {
-        if (!id) { $('thread-inner').replaceChildren(); return; }
+    const messageRows = new Map();
+    function clearThread() {
+        for (const { node } of messageRows.values()) node.disposeMap?.();
+        messageRows.clear();
+        $('thread-inner').replaceChildren();
+        pruneLive();
+    }
+    async function select(id, preserve = false) {
+        if (!id) { S.current = null; clearThread(); return; }
         S.current = id; safeSet('glyphes-current', id);
         const g = glyphOf(id);
         renderTop(); renderList();
-        $('thread-inner').replaceChildren();
+        if (!preserve) clearThread();
         try {
             const data = await api('GET', `/api/glyphs/${id}/messages`);
             if (S.current !== id) return;
             S.messages = data.messages;
             S.actions = data.actions.concat(S.actions.filter(a => a.glyphId !== id));
-            renderThread(true);
+            renderThread(!preserve);
             renderConfirm();
             if (g && g.unread) { g.unread = 0; renderList(); api('POST', `/api/glyphs/${id}/read`).catch(() => {}); }
         } catch (error) { toast(error.message, true); }
@@ -239,7 +246,29 @@
         if (!g) return;
         const thread = $('thread');
         const nearEnd = thread.scrollHeight - thread.scrollTop - thread.clientHeight < 140;
-        inner.replaceChildren();
+        const rows = [];
+        const keep = new Set();
+        const placeRows = () => {
+            for (const [id, row] of messageRows) {
+                if (keep.has(id)) continue;
+                row.node.disposeMap?.();
+                messageRows.delete(id);
+            }
+            const wanted = new Set(rows);
+            let cursor = inner.firstChild;
+            for (const node of rows) {
+                if (node === cursor) { cursor = cursor.nextSibling; continue; }
+                while (cursor && !wanted.has(cursor)) {
+                    const next = cursor.nextSibling;
+                    cursor.remove();
+                    cursor = next;
+                }
+                if (node === cursor) cursor = cursor.nextSibling;
+                else inner.insertBefore(node, cursor);
+            }
+            while (cursor) { const next = cursor.nextSibling; cursor.remove(); cursor = next; }
+            pruneLive();
+        };
         if (!S.messages.length) {
             const empty = el('div', 'empty');
             empty.append(el('h3', '', `Je suis ${g.name}.`), el('p', '', g.mode === 'autonomous'
@@ -250,28 +279,42 @@
                 const b = el('button', '', text); b.type = 'button'; b.addEventListener('click', () => { $('input').value = text; autoGrow(); syncSend(); $('input').focus(); });
                 sug.append(b);
             }
-            empty.append(sug); inner.append(empty);
-            pruneLive(); return;
+            empty.append(sug); rows.push(empty);
+            placeRows(); return;
         }
         let prev = null;
         for (const m of S.messages) {
             // Hidden system notes (the new-Glyph greeting order) and question cards (shown in the dock) stay out of the thread.
             if ((m.data && m.data.hidden) || (m.role === 'card' && m.data && m.data.kind === 'ask')) continue;
-            if (!prev || m.createdAt - prev.createdAt > 20 * 60000) inner.append(el('div', 'time', fmtDay(m.createdAt)));
-            inner.append(renderMessage(m, prev, g));
+            let row = messageRows.get(m.id);
+            if (!row || (row.message !== m && JSON.stringify(row.message) !== JSON.stringify(m)) || row.variant !== g.variant) {
+                row?.node.disposeMap?.();
+                row = { message: m, variant: g.variant, node: renderMessage(m, prev, g) };
+                messageRows.set(m.id, row);
+            }
+            if (!prev || m.createdAt - prev.createdAt > 20 * 60000) {
+                row.time ||= el('div', 'time', fmtDay(m.createdAt));
+                rows.push(row.time);
+            }
+            rows.push(row.node);
+            keep.add(m.id);
             prev = m;
         }
         if (g.status === 'working') {
             const t = el('div', 'typing'); const who = el('span', 'who'); t.append(who, el('span', 'shimmer', `${g.name} réfléchit…`));
-            inner.append(t); liveGlyph(who, 'typing', g.variant, 'working');
+            rows.push(t); liveGlyph(who, 'typing', g.variant, 'working');
         }
-        pruneLive();
+        placeRows();
         renderAsk();
         if (scrollToEnd || nearEnd) requestAnimationFrame(() => { thread.scrollTop = thread.scrollHeight; });
     }
     function renderMessage(m, prev, g) {
         if (m.role === 'user' && m.data && m.data.event) return el('div', 'event ' + (m.data.ok ? 'ok' : 'no'), m.data.label || m.content);
-        if (m.role === 'card') return linkCard(m.data);
+        if (m.role === 'card') {
+            const card = linkCard(m.data);
+            if (m.data.kind === 'maps' && !IDE && S.config.mapsBrowserKey) card.dataset.mapMessage = m.id;
+            return card;
+        }
         if (m.role === 'user') {
             const row = el('div', 'msg user'), col = el('div', 'user-col');
             if (m.data && m.data.files && m.data.files.length) {
@@ -301,14 +344,139 @@
         row.append(who, text);
         return row;
     }
+    let googleMapsReady;
+    function loadGoogleMaps() {
+        googleMapsReady ||= new Promise((resolve, reject) => {
+            const script = document.createElement('script');
+            const url = new URL('https://maps.googleapis.com/maps/api/js');
+            url.search = new URLSearchParams({ key: S.config.mapsBrowserKey, loading: 'async', callback: 'glyphesMapsReady', language: 'fr' });
+            const fail = () => {
+                clearTimeout(timeout);
+                script.remove();
+                googleMapsReady = undefined;
+                reject(new Error('Google Maps indisponible'));
+            };
+            const timeout = setTimeout(fail, 12000);
+            window.gm_authFailure = fail;
+            window.glyphesMapsReady = () => { clearTimeout(timeout); resolve(window.google.maps); };
+            script.onerror = fail;
+            script.referrerPolicy = 'strict-origin-when-cross-origin';
+            script.src = url.href;
+            document.head.append(script);
+        });
+        return googleMapsReady;
+    }
+
+    async function drawMap(surface, origin, destination, mode, query) {
+        const maps = await loadGoogleMaps();
+        const { Map: GoogleMap, InfoWindow } = await maps.importLibrary('maps');
+        let viewport, center, label, polylines = [];
+        if (query) {
+            const { Place } = await maps.importLibrary('places');
+            const { places } = await Place.searchByText({
+                textQuery: query, fields: ['location', 'viewport', 'displayName'], maxResultCount: 1,
+            });
+            const place = places?.[0];
+            if (!place?.location) throw new Error('Lieu introuvable');
+            ({ viewport, location: center, displayName: label } = place);
+        } else {
+            const { Route } = await maps.importLibrary('routes');
+            const waypoint = value => /^-?\d+(?:\.\d+)?,\s*-?\d+(?:\.\d+)?$/.test(value)
+                ? { lat: Number(value.split(',')[0]), lng: Number(value.split(',')[1]) } : value;
+            const { routes } = await Route.computeRoutes({
+                origin: waypoint(origin), destination: waypoint(destination),
+                travelMode: ({ walking: 'WALKING', bicycling: 'BICYCLING', transit: 'TRANSIT' })[mode] || 'DRIVING',
+                fields: ['path', 'viewport'],
+            });
+            const route = routes?.[0];
+            if (!route?.path?.length) throw new Error('Trajet introuvable');
+            viewport = route.viewport;
+            polylines = route.createPolylines();
+        }
+        if (!surface.isConnected) return;
+        surface.replaceChildren();
+        const map = new GoogleMap(surface, { center, zoom: 14, gestureHandling: 'cooperative' });
+        const fit = () => { if (viewport) map.fitBounds(viewport, 30); };
+        fit();
+        const resize = new ResizeObserver(fit);
+        resize.observe(surface);
+        for (const polyline of polylines) polyline.setMap(map);
+        const info = label && new InfoWindow({ content: el('strong', '', label), position: center, disableAutoPan: true });
+        if (info) info.open({ map, shouldFocus: false });
+        surface.releaseMap = () => {
+            resize.disconnect();
+            if (info) info.close();
+            polylines.forEach(polyline => polyline.setMap(null));
+            maps.event.clearInstanceListeners(map);
+            surface.replaceChildren();
+        };
+    }
+
+    function mapPreview(card, onRouteChange) {
+        let link;
+        try { link = new URL(card.url); } catch { return null; }
+        if (link.origin !== 'https://www.google.com') return null;
+        const origin = link.searchParams.get('origin');
+        const destination = link.searchParams.get('destination');
+        const query = link.pathname === '/maps/search/' ? link.searchParams.get('query') : null;
+        if (S.config.mapsBrowserKey && (query || (link.pathname === '/maps/dir/' && destination))) {
+            const surface = el('div', 'lc-map');
+            surface.setAttribute('aria-label', 'Google Maps · ' + card.title);
+            const render = start => {
+                const loading = el('p', 'lc-map-status', 'Chargement de la carte…');
+                loading.setAttribute('role', 'status');
+                surface.replaceChildren(loading);
+                drawMap(surface, start, destination, link.searchParams.get('travelmode'), query)
+                    .catch(() => {
+                        const notice = el('p', 'lc-map-status', 'Carte indisponible dans Glyphes. Tu peux l’ouvrir dans Google Maps.');
+                        notice.setAttribute('role', 'status');
+                        surface.replaceChildren(notice);
+                    });
+            };
+            if (!query && !origin) {
+                const form = el('form', 'lc-origin');
+                const label = el('label', '', 'Point de départ');
+                const field = el('input', '');
+                field.type = 'search';
+                field.placeholder = 'Ville, adresse ou arrêt';
+                field.required = true;
+                label.append(field);
+                const submit = el('button', '', 'Afficher le trajet');
+                submit.type = 'submit';
+                form.append(label, submit);
+                form.addEventListener('submit', event => {
+                    event.preventDefault();
+                    const start = field.value.trim();
+                    if (!start) return;
+                    link.searchParams.set('origin', start);
+                    onRouteChange(link.href);
+                    form.replaceWith(surface);
+                    render(start);
+                });
+                form.disposeMap = () => surface.releaseMap?.();
+                surface.disposeMap = form.disposeMap;
+                return form;
+            }
+            const observer = new IntersectionObserver(entries => {
+                if (!entries.some(entry => entry.isIntersecting)) return;
+                observer.disconnect();
+                render(origin);
+            });
+            observer.observe(surface);
+            surface.disposeMap = () => { observer.disconnect(); surface.releaseMap?.(); };
+            return surface;
+        }
+        return null;
+    }
     function linkCard(card) {
         const box = el('div', 'link-card');
-        box.append(el('div', card.kind === 'maps' ? 'lc-map' : 'lc-web'));
         const body = el('div', 'lc-body');
         body.append(el('strong', '', card.title), el('small', '', card.subtitle || ''));
         const a = el('a', '', card.kind === 'maps' ? 'Ouvrir dans Google Maps' : 'Ouvrir la page');
         a.href = card.url; a.target = '_blank'; a.rel = 'noopener noreferrer';
         a.addEventListener('click', haptic);
+        const preview = card.kind === 'maps' ? mapPreview(card, url => { a.href = url; }) : el('div', 'lc-web');
+        if (preview) { box.append(preview); box.disposeMap = () => preview.disposeMap?.(); }
         body.append(a); box.append(body);
         return box;
     }
@@ -441,8 +609,10 @@
     }
 
     // ------------------------------------------------------------------ live events
-    let source, retry = 0;
+    let source, retryTimer, retry = 0;
     function connectEvents() {
+        if (document.hidden) return;
+        clearTimeout(retryTimer);
         if (source) source.close();
         source = new EventSource(apiUrl('/api/events'));
         source.addEventListener('open', () => { retry = 0; });
@@ -469,16 +639,25 @@
             if (S.current === id) select(S.glyphs[0] && S.glyphs[0].id);
         });
         source.addEventListener('action', (e) => mergeAction(JSON.parse(e.data)));
-        source.addEventListener('plugins', (e) => { S.plugins = JSON.parse(e.data); renderPlugins(); });
+        source.addEventListener('plugins', (e) => { S.plugins = JSON.parse(e.data); });
         source.addEventListener('error', () => {
-            if (source.readyState === EventSource.CLOSED) { source.close(); setTimeout(connectEvents, Math.min(15000, 1000 * 2 ** retry++)); }
+            if (source?.readyState === EventSource.CLOSED && !document.hidden) {
+                source.close(); clearTimeout(retryTimer);
+                retryTimer = setTimeout(connectEvents, Math.min(15000, 1000 * 2 ** retry++));
+            }
         });
     }
     document.addEventListener('visibilitychange', () => {
-        if (document.visibilityState !== 'visible' || app.dataset.view !== 'main') return;
-        loadGlyphs().then(() => S.current && select(S.current)).catch(() => {});
-        refreshActions(); sendLocation();
-        if (!source || source.readyState === EventSource.CLOSED) connectEvents();
+        if (app.dataset.view !== 'main') return;
+        if (document.hidden) {
+            source?.close(); source = null;
+            clearTimeout(retryTimer);
+            stopLocation();
+            return;
+        }
+        connectEvents();
+        loadGlyphs().then(() => select(glyphOf(S.current) ? S.current : S.glyphs[0]?.id, true)).catch(() => {});
+        refreshActions(); startLocation();
     });
 
     // ------------------------------------------------------------------ composer
@@ -692,10 +871,6 @@
     const PLUGIN_ICON = { gmail: ['mail', '#ea4335'], calendar: ['cal', '#1a73e8'], tasks: ['check', '#1e8e3e'], notes: ['note', '#f9ab00'], maps: ['map', '#34a853'], web: ['globe', '#5f62e8'] };
 
     // Plugins ("multiprise")
-    function renderPlugins() {
-        const connected = S.plugins.filter(p => p.connected).length;
-        $('plug-count').textContent = connected ? String(connected) : '';
-    }
     $('plug-btn').addEventListener('click', () => { haptic(); openSheet('Plugins', buildPlugins); });
     function connectUrl(plugins) { return `/auth/google/start?plugins=${plugins}&return=${encodeURIComponent('/?g=' + (S.current || ''))}`; }
     function buildPlugins(body) {
@@ -724,7 +899,7 @@
             const r = await fetch('/api/glyphes/open', { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Glyphes': '1' }, body: JSON.stringify({ path }) }).then(x => x.json());
             if (r.error) throw new Error(r.error);
             toast('Termine la connexion dans ton navigateur, puis reviens ici.');
-            setTimeout(() => api('GET', '/api/plugins').then(d => { S.plugins = d.plugins; renderPlugins(); }).catch(() => {}), 8000);
+            setTimeout(() => api('GET', '/api/plugins').then(d => { S.plugins = d.plugins; }).catch(() => {}), 8000);
         } catch (error) { toast(error.message, true); }
     }
 
@@ -785,7 +960,12 @@
             if (!jobs.length) return;
             jobsWrap.append(group('Programmé', ...jobs.map(j => {
                 const x = el('button', 'pill', 'Annuler'); x.type = 'button'; x.style.background = 'var(--bg-2)'; x.style.color = 'var(--danger)';
-                const row = item({ icon: ICON.clock, color: '#8e8e93', label: j.text || j.instruction, sub: `${fmtDay(j.at)}${j.repeat ? ' · ' + ({ daily: 'chaque jour', weekdays: 'en semaine', weekly: 'chaque semaine', monthly: 'chaque mois' })[j.repeat] : ''}`, control: x });
+                const nextAt = () => j.timeZone ? new Date(j.at).toLocaleString('fr-FR', {
+                    weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit', timeZone: j.timeZone,
+                }) + ' (' + j.timeZone + ')' : fmtDay(j.at);
+                const sub = j.kind === 'inbox' ? 'Nouvel e-mail · ' + j.query
+                    : `${nextAt()}${j.repeat ? ' · ' + ({ daily: 'chaque jour', weekdays: 'en semaine', weekly: 'chaque semaine', monthly: 'chaque mois' })[j.repeat] : ''}`;
+                const row = item({ icon: ICON.clock, color: '#8e8e93', label: j.text || j.instruction, sub, control: x });
                 x.addEventListener('click', async () => { haptic(); await api('DELETE', `/api/jobs/${j.id}`); row.remove(); });
                 return row;
             })));
@@ -1021,7 +1201,7 @@
         if (IDE || !S.me || !S.me.settings.location || !navigator.geolocation || document.visibilityState !== 'visible') return;
         navigator.geolocation.getCurrentPosition(postLocation, () => {}, { enableHighAccuracy: true, timeout: 15000, maximumAge: 60000 });
     }
-    function startLocation() { if (!S.me || !S.me.settings.location) return; sendLocation(); clearInterval(locTimer); locTimer = setInterval(sendLocation, 120000); }
+    function startLocation() { if (IDE || document.hidden || !S.me?.settings.location) return; sendLocation(); clearInterval(locTimer); locTimer = setInterval(sendLocation, 120000); }
     function stopLocation() { clearInterval(locTimer); locTimer = null; }
 
     boot();

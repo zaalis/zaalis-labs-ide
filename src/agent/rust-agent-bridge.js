@@ -134,8 +134,11 @@ class AgentdClient {
     this.nextId = 1;
     this.pending = new Map();
     this.listeners = new Map();
+    this.eventListeners = new Set();
+    this.closeListeners = new Set();
     this.buffer = '';
     this.closed = false;
+    this.closeError = null;
     this.stderr = '';
     this.exitPromise = new Promise((resolve) => { this._resolveExit = resolve; });
     this.child.stdout.setEncoding('utf8');
@@ -169,6 +172,7 @@ class AgentdClient {
       } else if (message.method === SESSION_EVENT && message.params && message.params.session_id) {
         const listeners = this.listeners.get(String(message.params.session_id));
         if (listeners) for (const listener of [...listeners]) listener(message.params);
+        if (this.eventListeners) for (const listener of [...this.eventListeners]) listener(message.params);
       }
     }
   }
@@ -176,8 +180,25 @@ class AgentdClient {
   _close(error) {
     if (this.closed) return;
     this.closed = true;
-    for (const pending of this.pending.values()) pending.reject(error);
+    const err = error instanceof Error ? error : new Error(String(error || 'agentd indisponible'));
+    this.closeError = err;
+    for (const pending of this.pending.values()) pending.reject(err);
     this.pending.clear();
+    if (this.listeners) {
+      for (const [sessionId, listeners] of [...this.listeners.entries()]) {
+        const frame = { session_id: sessionId, type: EVENTS.SESSION_ERROR, code: 'daemon_closed', message: err.message };
+        for (const listener of [...listeners]) {
+          try { listener(frame); } catch {}
+        }
+      }
+    }
+    if (this.closeListeners) {
+      for (const listener of [...this.closeListeners]) {
+        try { listener(err); } catch {}
+      }
+      this.closeListeners.clear();
+    }
+    if (this.eventListeners) this.eventListeners.clear();
   }
 
   request(method, params) {
@@ -199,6 +220,22 @@ class AgentdClient {
     set.add(listener);
     this.listeners.set(key, set);
     return () => { set.delete(listener); if (!set.size) this.listeners.delete(key); };
+  }
+
+  onEvent(listener) {
+    if (!this.eventListeners) this.eventListeners = new Set();
+    this.eventListeners.add(listener);
+    return () => { this.eventListeners.delete(listener); };
+  }
+
+  onClose(listener) {
+    if (this.closed) {
+      try { listener(this.closeError || new Error('agentd indisponible')); } catch {}
+      return () => {};
+    }
+    if (!this.closeListeners) this.closeListeners = new Set();
+    this.closeListeners.add(listener);
+    return () => { this.closeListeners.delete(listener); };
   }
 
   stop() { try { this.child.kill(); } catch {} return this.exitPromise; }
@@ -225,10 +262,35 @@ class RustAgentBridge {
   _client(userId, keys, mcpServers, runtimeConfig) {
     if (!this.enabled) throw Object.assign(new Error('Core Rust desactive.'), { status: 404 });
     if (!this.executable) throw Object.assign(new Error('Binaire zaalis-agentd introuvable.'), { status: 503 });
-    const fingerprint = crypto.createHash('sha256').update(JSON.stringify({ keys: keys || {}, mcpServers: mcpServers || [], runtimeConfig: runtimeConfig || {} })).digest('hex');
+    const rc = runtimeConfig && typeof runtimeConfig === 'object' ? runtimeConfig : {};
+    const staticRuntimeConfig = {
+      ollamaUrl: rc.ollamaUrl || '',
+      ggufUrl: rc.ggufUrl || '',
+      compatEndpoints: Array.isArray(rc.compatEndpoints) ? rc.compatEndpoints : [],
+      workspaceEndpoint: rc.workspaceEndpoint || '',
+      workspaceToken: rc.workspaceToken || '',
+      computerEndpoint: rc.computerEndpoint || '',
+      computerToken: rc.computerToken || '',
+      browserEndpoint: rc.browserEndpoint || '',
+      browserToken: rc.browserToken || '',
+      hasGithubToken: Boolean(rc.githubToken),
+    };
+    const fingerprint = crypto.createHash('sha256').update(JSON.stringify({
+      keys: keys || {},
+      mcpServers: mcpServers || [],
+      runtimeConfig: staticRuntimeConfig,
+    })).digest('hex');
+    const criticalFingerprint = crypto.createHash('sha256').update(JSON.stringify({
+      keys: keys || {},
+      compatEndpoints: staticRuntimeConfig.compatEndpoints,
+    })).digest('hex');
     const existing = this.clients.get(userId);
-    if (existing && existing.fingerprint === fingerprint && !existing.client.closed) return existing.client;
-    if (existing) existing.client.stop();
+    if (existing && !existing.client.closed) {
+      if (existing.fingerprint === fingerprint) return existing.client;
+      const hasActiveTurns = [...this.sessions.values()].some((entry) => entry.client === existing.client);
+      if (hasActiveTurns && existing.criticalFingerprint === criticalFingerprint) return existing.client;
+      existing.client.stop();
+    }
     const userDir = path.join(this.dataDir, 'rust-agentd', crypto.createHash('sha256').update(String(userId)).digest('hex').slice(0, 24));
     fs.mkdirSync(userDir, { recursive: true });
     const configDir = path.join(userDir, 'extensions');
@@ -248,13 +310,13 @@ class RustAgentBridge {
     fs.writeFileSync(target, JSON.stringify({ servers }, null, 2), { encoding: 'utf8', mode: 0o600 });
     syncManagedSkills(configDir, skills);
     const client = new AgentdClient({ executable: this.executable, dataDir: userDir, configDir, keys, extensionEnv, runtimeConfig });
-    this.clients.set(userId, { fingerprint, client });
+    this.clients.set(userId, { fingerprint, criticalFingerprint, client });
     return client;
   }
 
   async usage(userId, keys, from, to, zone = []) {
-    const existing=this.clients.get(userId);
-    return (existing ? existing.client : this._client(userId, keys)).request("usage.query", { from_ms: from, to_ms: to, ...(zone.length ? { zone } : {}) });
+    const existing = this.clients.get(userId);
+    return (existing && !existing.client.closed ? existing.client : this._client(userId, keys)).request("usage.query", { from_ms: from, to_ms: to, ...(zone.length ? { zone } : {}) });
   }
 
   async toolInventory(userId, keys, root, mcpServers = []) {
@@ -375,9 +437,18 @@ class RustAgentBridge {
     let failure = '';
     this.sessions.set(sessionId, { client, userId: options.userId });
     this.knownSessions.set(sessionId, { client, userId: options.userId });
-    let finish;
-    const completed = new Promise((resolve) => { finish = resolve; });
+    let finish, fail;
+    const completed = new Promise((resolve, reject) => { finish = resolve; fail = reject; });
+    completed.catch(() => {});
+    const offClose = typeof client.onClose === 'function'
+      ? client.onClose((err) => fail(err instanceof Error ? err : new Error(String(err || 'agentd indisponible'))))
+      : () => {};
     const off = client.onSession(sessionId, (frame) => {
+      if (frame.type === EVENTS.SESSION_ERROR && frame.code === 'daemon_closed') {
+        onEvent({ type: 'rust_event', event: frame });
+        fail(new Error(frame.message || 'agentd indisponible'));
+        return;
+      }
       const agent = String(frame.agent_id || 'session');
       if (frame.type === EVENTS.TEXT_DELTA) {
         // Text written around tool calls comes in separate segments: keep
@@ -450,6 +521,7 @@ class RustAgentBridge {
       };
     } finally {
       if (options.signal && abortHandler) options.signal.removeEventListener('abort', abortHandler);
+      offClose();
       off();
       this.sessions.delete(sessionId);
     }
@@ -492,6 +564,275 @@ class RustAgentBridge {
     await session.client.request('session.cancel', { session_id: String(sessionId),
       ...(agentId ? { agent_id: String(agentId) } : {}) });
     return { cancelled: true };
+  }
+
+  /**
+   * Create a new reactive blackboard swarm session on the Rust daemon.
+   */
+  async createSwarm(userId, options) {
+    const opts = options || {};
+    const root = typeof opts.root === 'string' ? opts.root.trim() : '';
+    let isDir = false;
+    if (root) {
+      try { isDir = fs.statSync(root).isDirectory(); } catch {}
+    }
+    if (!root || !isDir) {
+      throw Object.assign(new Error('Dossier racine du swarm invalide ou introuvable.'), { status: 400 });
+    }
+    const client = this._client(userId, opts.keys, opts.mcpServers, opts.runtimeConfig);
+    const params = {
+      root,
+      mode: 'swarm',
+      permission_mode: opts.permissionMode || opts.permission_mode || 'supervised',
+      language: opts.language || 'fr',
+    };
+    if (opts.model) {
+      params.model = typeof opts.model === 'string'
+        ? { provider: opts.model, ...(opts.submodel ? { model: opts.submodel } : {}) }
+        : opts.model;
+    }
+    if (Array.isArray(opts.agents) && opts.agents.length) params.agents = opts.agents;
+    if (opts.budget) params.budget = opts.budget;
+    const systemPrompt = opts.systemPrompt ?? opts.system_prompt;
+    if (systemPrompt) params.system_prompt = String(systemPrompt).slice(0, 200000);
+    if (opts.title !== undefined && opts.title !== null) params.title = String(opts.title);
+    if (opts.goal !== undefined && opts.goal !== null) params.goal = String(opts.goal);
+
+    const made = await client.request(METHODS.SESSION_CREATE, params);
+    const sid = String(made.session_id);
+    this.knownSessions.set(sid, { userId, client, root });
+    return { sessionId: made.session_id, agents: made.agents || [], seq: made.seq ?? 0 };
+  }
+
+  /**
+   * Resolve an active swarm session owned by `userId`, resuming from disk if keys are provided.
+   */
+  async _swarmSession(userId, sessionId, options) {
+    const sid = String(sessionId || '');
+    if (!sid) throw Object.assign(new Error('Session swarm introuvable.'), { status: 404 });
+    const entry = this.knownSessions.get(sid);
+    if (entry) {
+      if (entry.userId !== userId) {
+        throw Object.assign(new Error('Session swarm introuvable.'), { status: 404 });
+      }
+      if (!entry.client.closed) return entry;
+    }
+    if (options && options.keys) {
+      const client = this._client(userId, options.keys, options.mcpServers, options.runtimeConfig);
+      let resumed;
+      try {
+        resumed = await client.request(METHODS.SESSION_RESUME, { session_id: sid, from_seq: Number.MAX_SAFE_INTEGER });
+      } catch (error) {
+        if (error && (error.status === 404 || /introuvable|not found|fermée|closed/i.test(String(error.message || '')))) {
+          throw Object.assign(new Error('Session swarm introuvable.'), { status: 404 });
+        }
+        throw error;
+      }
+      const next = { userId, client, root: resumed.workspace || options.root || '' };
+      this.knownSessions.set(sid, next);
+      return next;
+    }
+    throw Object.assign(new Error('Session swarm introuvable.'), { status: 404 });
+  }
+
+  async swarmState(userId, sessionId, fromSeq = 0, options) {
+    const entry = await this._swarmSession(userId, sessionId, options);
+    const seq = Number(fromSeq);
+    return entry.client.request(METHODS.SWARM_STATE, {
+      session_id: String(sessionId),
+      from_seq: Number.isFinite(seq) && seq >= 0 ? Math.floor(seq) : 0,
+    });
+  }
+
+  async swarmPost(userId, sessionId, payload, options) {
+    const entry = await this._swarmSession(userId, sessionId, options);
+    const p = payload || {};
+    const threadId = p.threadId ?? p.thread_id;
+    const taskId = p.taskId ?? p.task_id;
+    return entry.client.request(METHODS.SWARM_POST, {
+      session_id: String(sessionId),
+      ...(p.author !== undefined && p.author !== null && p.author !== '' ? { author: p.author } : {}),
+      ...(p.kind ? { kind: p.kind } : {}),
+      body: String(p.body ?? ''),
+      ...(threadId ? { thread_id: String(threadId) } : {}),
+      ...(taskId ? { task_id: String(taskId) } : {}),
+      ...(Array.isArray(p.artifacts) && p.artifacts.length ? { artifacts: p.artifacts } : {}),
+    });
+  }
+
+  async swarmAddMember(userId, sessionId, payload, options) {
+    const entry = await this._swarmSession(userId, sessionId, options);
+    const p = payload || {};
+    const swarmRole = p.swarmRole ?? p.swarm_role;
+    const workspaceMode = p.workspaceMode ?? p.workspace_mode;
+    const contextOrigin = p.contextOrigin ?? p.context_origin;
+    const parentId = p.parentId ?? p.parent_id;
+    const role = p.role && typeof p.role === 'object'
+      ? p.role
+      : { name: String(p.role || p.name || 'worker') };
+    const model = typeof p.model === 'string' ? { provider: p.model } : p.model;
+    return entry.client.request(METHODS.SWARM_MEMBER_ADD, {
+      session_id: String(sessionId),
+      name: String(p.name || ''),
+      brief: String(p.brief ?? ''),
+      role,
+      ...(swarmRole ? { swarm_role: swarmRole } : {}),
+      ...(model ? { model } : {}),
+      ...(p.permissions ? { permissions: p.permissions } : {}),
+      ...(p.budget ? { budget: p.budget } : {}),
+      ...(workspaceMode ? { workspace_mode: workspaceMode } : {}),
+      ...(contextOrigin ? { context_origin: contextOrigin } : {}),
+      ...(parentId ? { parent_id: String(parentId) } : {}),
+    });
+  }
+
+  async swarmSwitchModel(userId, sessionId, payload, options) {
+    const entry = await this._swarmSession(userId, sessionId, options);
+    const p = payload || {};
+    const agentId = p.agentId ?? p.agent_id;
+    const model = typeof p.model === 'string' ? { provider: p.model } : p.model;
+    return entry.client.request(METHODS.SWARM_MEMBER_MODEL, {
+      session_id: String(sessionId),
+      ...(agentId ? { agent_id: String(agentId) } : {}),
+      ...(p.name ? { name: String(p.name) } : {}),
+      model,
+      ...(p.reason !== undefined ? { reason: String(p.reason) } : {}),
+    });
+  }
+
+  async swarmKillMember(userId, sessionId, payload, options) {
+    const entry = await this._swarmSession(userId, sessionId, options);
+    const p = payload || {};
+    const agentId = p.agentId ?? p.agent_id;
+    const discardUnmerged = p.discardUnmerged ?? p.discard_unmerged;
+    return entry.client.request(METHODS.SWARM_MEMBER_KILL, {
+      session_id: String(sessionId),
+      ...(agentId ? { agent_id: String(agentId) } : {}),
+      ...(p.name ? { name: String(p.name) } : {}),
+      ...(discardUnmerged !== undefined ? { discard_unmerged: Boolean(discardUnmerged) } : {}),
+    });
+  }
+
+  async swarmCreateThread(userId, sessionId, payload, options) {
+    const entry = await this._swarmSession(userId, sessionId, options);
+    const p = payload || {};
+    return entry.client.request(METHODS.SWARM_THREAD_CREATE, {
+      session_id: String(sessionId),
+      title: String(p.title ?? ''),
+      ...(p.description !== undefined ? { description: String(p.description) } : {}),
+    });
+  }
+
+  async swarmUpdateThread(userId, sessionId, payload, options) {
+    const entry = await this._swarmSession(userId, sessionId, options);
+    const p = payload || {};
+    const threadId = p.threadId ?? p.thread_id;
+    return entry.client.request(METHODS.SWARM_THREAD_UPDATE, {
+      session_id: String(sessionId),
+      thread_id: String(threadId || ''),
+      ...(p.title !== undefined ? { title: String(p.title) } : {}),
+      ...(p.description !== undefined ? { description: String(p.description) } : {}),
+      ...(p.status !== undefined ? { status: p.status } : {}),
+    });
+  }
+
+  async swarmCreateTask(userId, sessionId, payload, options) {
+    const entry = await this._swarmSession(userId, sessionId, options);
+    const p = payload || {};
+    const threadId = p.threadId ?? p.thread_id;
+    const acceptanceCriteria = p.acceptanceCriteria ?? p.acceptance_criteria;
+    const dependsOn = p.dependsOn ?? p.depends_on;
+    const filesOwned = p.filesOwned ?? p.files_owned;
+    return entry.client.request(METHODS.SWARM_TASK_CREATE, {
+      session_id: String(sessionId),
+      thread_id: String(threadId || ''),
+      title: String(p.title ?? ''),
+      ...(p.description !== undefined ? { description: String(p.description) } : {}),
+      ...(acceptanceCriteria !== undefined ? { acceptance_criteria: String(acceptanceCriteria) } : {}),
+      ...(p.assignee ? { assignee: String(p.assignee) } : {}),
+      ...(p.reviewer ? { reviewer: String(p.reviewer) } : {}),
+      ...(Array.isArray(dependsOn) && dependsOn.length ? { depends_on: dependsOn.map(String) } : {}),
+      ...(Array.isArray(filesOwned) && filesOwned.length ? { files_owned: filesOwned.map(String) } : {}),
+    });
+  }
+
+  async swarmUpdateTask(userId, sessionId, payload, options) {
+    const entry = await this._swarmSession(userId, sessionId, options);
+    const p = payload || {};
+    const taskId = p.taskId ?? p.task_id;
+    const expectedVersion = p.expectedVersion ?? p.expected_version;
+    const artifactRefs = p.artifactRefs ?? p.artifact_refs;
+    return entry.client.request(METHODS.SWARM_TASK_UPDATE, {
+      session_id: String(sessionId),
+      task_id: String(taskId || ''),
+      ...(p.status !== undefined ? { status: p.status } : {}),
+      ...(p.assignee !== undefined && p.assignee !== null && p.assignee !== '' ? { assignee: String(p.assignee) } : {}),
+      ...(p.reviewer !== undefined && p.reviewer !== null && p.reviewer !== '' ? { reviewer: String(p.reviewer) } : {}),
+      ...(expectedVersion !== undefined && expectedVersion !== null ? { expected_version: Number(expectedVersion) } : {}),
+      ...(Array.isArray(artifactRefs) && artifactRefs.length ? { artifact_refs: artifactRefs.map(String) } : {}),
+    });
+  }
+
+  async swarmLand(userId, sessionId, payload, options) {
+    const entry = await this._swarmSession(userId, sessionId, options);
+    const p = payload || {};
+    const agentId = p.agentId ?? p.agent_id;
+    const taskId = p.taskId ?? p.task_id;
+    const verifyCommand = p.verifyCommand ?? p.verify_command;
+    return entry.client.request(METHODS.SWARM_MERGE_LAND, {
+      session_id: String(sessionId),
+      agent_id: String(agentId || ''),
+      ...(taskId ? { task_id: String(taskId) } : {}),
+      ...(verifyCommand !== undefined && verifyCommand !== null ? { verify_command: String(verifyCommand) } : {}),
+    });
+  }
+
+  async swarmMergeStatus(userId, sessionId, options) {
+    const entry = await this._swarmSession(userId, sessionId, options);
+    return entry.client.request(METHODS.SWARM_MERGE_STATUS, {
+      session_id: String(sessionId),
+    });
+  }
+
+  async swarmPrompt(userId, sessionId, text, images = [], options) {
+    const entry = await this._swarmSession(userId, sessionId, options);
+    const agentId = options && (options.agentId ?? options.agent_id);
+    return entry.client.request(METHODS.SESSION_PROMPT, {
+      session_id: String(sessionId),
+      text: String(text ?? ''),
+      ...(agentId ? { agent_id: String(agentId) } : {}),
+      ...(Array.isArray(images) && images.length ? { images } : {}),
+    });
+  }
+
+  /**
+   * Subscribe to live EventFrames and daemon-close events for a swarm session.
+   */
+  subscribeSwarm(userId, sessionId, onFrame, onClose) {
+    const sid = String(sessionId || '');
+    const entry = this.knownSessions.get(sid);
+    if (!entry || entry.userId !== userId || entry.client.closed) {
+      throw Object.assign(new Error('Session swarm introuvable.'), { status: 404 });
+    }
+    const offEvent = typeof entry.client.onEvent === 'function'
+      ? entry.client.onEvent((frame) => {
+          if (frame && String(frame.session_id) === sid && typeof onFrame === 'function') onFrame(frame);
+        })
+      : typeof entry.client.onSession === 'function'
+        ? entry.client.onSession(sid, (frame) => {
+            if (frame && String(frame.session_id) === sid && typeof onFrame === 'function') onFrame(frame);
+          })
+        : () => {};
+    const offClose = typeof entry.client.onClose === 'function' && typeof onClose === 'function'
+      ? entry.client.onClose((err) => onClose(err))
+      : () => {};
+    let unsubscribed = false;
+    return () => {
+      if (unsubscribed) return;
+      unsubscribed = true;
+      try { offEvent(); } catch {}
+      try { offClose(); } catch {}
+    };
   }
 
   async close() {

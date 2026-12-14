@@ -69,13 +69,36 @@ impl Tool for AgentControlTool {
                 ));
             }
             if self.action == "agent_cancel" {
-                let ids = session.tree.lock().await.subtree(&args.agent_id);
-                let tokens = session.agent_cancels.lock().await;
-                for id in ids {
-                    if let Some(token) = tokens.get(&id) {
-                        token.cancel();
+                let cancelled_ids = {
+                    let mut tree = session.tree.lock().await;
+                    let ids = tree.subtree(&args.agent_id);
+                    let tokens = session.agent_cancels.lock().await;
+                    for id in &ids {
+                        if let Some(token) = tokens.get(id) {
+                            token.cancel();
+                        }
                     }
+                    drop(tokens);
+                    tree.cancel_subtree(&args.agent_id)
+                };
+                for agent_id in cancelled_ids {
+                    session
+                        .events
+                        .emit(zaalis_protocol::Event::AgentCancelled { agent_id });
                 }
+                session.state_notify.notify_waiters();
+                let updated = session
+                    .tree
+                    .lock()
+                    .await
+                    .get(&args.agent_id)
+                    .map(|n| n.state.clone())
+                    .unwrap_or(node.state);
+                let report = session.reports.lock().await.get(&args.agent_id).cloned();
+                return Ok(ToolResult {
+                    summary: format!("Sous-agent {} annulé", args.agent_id),
+                    value: json!({"agent_id":args.agent_id,"state":updated,"report":report,"cancel_requested":true}),
+                });
             }
             if self.action != "agent_wait"
                 || node.state.is_terminal()
@@ -84,10 +107,15 @@ impl Tool for AgentControlTool {
                 let report = session.reports.lock().await.get(&args.agent_id).cloned();
                 return Ok(ToolResult {
                     summary: format!("État du sous-agent {}", args.agent_id),
-                    value: json!({"agent_id":args.agent_id,"state":node.state,"report":report,"cancel_requested":self.action=="agent_cancel"}),
+                    value: json!({"agent_id":args.agent_id,"state":node.state,"report":report,"cancel_requested":false}),
                 });
             }
-            tokio::select! { _=cancel.cancelled()=>return Err(ZaalisError::cancelled()), _=tokio::time::sleep(Duration::from_millis(100))=>{} }
+            let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+            tokio::select! {
+                _ = cancel.cancelled() => return Err(ZaalisError::cancelled()),
+                _ = session.state_notify.notified() => {}
+                _ = tokio::time::sleep(remaining) => {}
+            }
         }
     }
 }

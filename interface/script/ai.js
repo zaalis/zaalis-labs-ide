@@ -1750,7 +1750,7 @@ async function sendRustAgentTeam(task, taskDraft, activeAgents, labels) {
     const byId = new Map();
     let interrupted = false;
     const data = await readAgentEventStream(response, (event) => {
-        handleRustInteractiveEvent(event).catch(() => {});
+        handleRustInteractiveEvent(event).catch((err) => { console.error('[Swarm/Team interactive event]', err); });
         timeline.onEvent(event);
         window.ZaalisWorkspace?.onAgentEvent(event);
         if (event.type === 'rust_event' && event.event) {

@@ -19,6 +19,7 @@ pub async fn serve_stdio(daemon: Arc<Daemon>) -> Result<()> {
     let mut lines = BufReader::new(tokio::io::stdin()).lines();
     let mut output = tokio::io::stdout();
     let mut events = daemon.subscribe();
+    let mut last_frame: Option<(zaalis_core::SessionId, u64)> = None;
     loop {
         tokio::select! {
             line = lines.next_line() => {
@@ -32,12 +33,30 @@ pub async fn serve_stdio(daemon: Arc<Daemon>) -> Result<()> {
             }
             frame = events.recv() => match frame {
                 Ok(frame) => {
+                    last_frame = Some((frame.session_id.clone(), frame.seq));
                     let message = RpcMessage::Notification(event_notification(frame));
                     output.write_all(message.to_line().as_bytes()).await?;
                     output.write_all(b"\n").await?;
                     output.flush().await?;
                 }
-                Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
+                Err(tokio::sync::broadcast::error::RecvError::Lagged(skipped)) => {
+                    if let Some((ref session_id, seq)) = last_frame {
+                        let lagged = zaalis_protocol::EventFrame::new(
+                            session_id.clone(),
+                            seq,
+                            zaalis_core::now_ms(),
+                            zaalis_protocol::Event::StreamLagged {
+                                skipped,
+                                resume_from_seq: seq,
+                            },
+                        );
+                        let message = RpcMessage::Notification(event_notification(lagged));
+                        output.write_all(message.to_line().as_bytes()).await?;
+                        output.write_all(b"\n").await?;
+                        output.flush().await?;
+                    }
+                    continue;
+                }
                 Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
             }
         }
@@ -99,6 +118,7 @@ async fn serve_socket(
         .map_err(|error| ZaalisError::io(format!("WebSocket: {error}")))?;
     let (mut sink, mut source) = websocket.split();
     let mut events = daemon.subscribe();
+    let mut last_frame: Option<(zaalis_core::SessionId, u64)> = None;
     loop {
         tokio::select! {
             message = source.next() => match message {
@@ -114,8 +134,25 @@ async fn serve_socket(
                 _ => {}
             },
             frame = events.recv() => match frame {
-                Ok(frame) => sink.send(Message::Text(RpcMessage::Notification(event_notification(frame)).to_line().into())).await.map_err(ws_error)?,
-                Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
+                Ok(frame) => {
+                    last_frame = Some((frame.session_id.clone(), frame.seq));
+                    sink.send(Message::Text(RpcMessage::Notification(event_notification(frame)).to_line().into())).await.map_err(ws_error)?;
+                }
+                Err(tokio::sync::broadcast::error::RecvError::Lagged(skipped)) => {
+                    if let Some((ref session_id, seq)) = last_frame {
+                        let lagged = zaalis_protocol::EventFrame::new(
+                            session_id.clone(),
+                            seq,
+                            zaalis_core::now_ms(),
+                            zaalis_protocol::Event::StreamLagged {
+                                skipped,
+                                resume_from_seq: seq,
+                            },
+                        );
+                        sink.send(Message::Text(RpcMessage::Notification(event_notification(lagged)).to_line().into())).await.map_err(ws_error)?;
+                    }
+                    continue;
+                }
                 Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
             }
         }

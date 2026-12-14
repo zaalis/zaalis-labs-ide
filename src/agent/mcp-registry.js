@@ -8,6 +8,7 @@
 //   - stdio : a local program exchanging JSON-RPC lines on stdin/stdout. Most
 //             desktop integrations ship this way (Blender's `blender-mcp`
 //             bridge, every `npx …` server), so an URL alone cannot reach them.
+const crypto = require('crypto');
 const fs = require('fs');
 const net = require('net');
 const os = require('os');
@@ -280,6 +281,89 @@ async function withConnection(server, options, work) {
 
 function allowed(server, tool) { const name = String(tool || ''); const deny = server.deny || [], allow = server.allow || []; return !deny.includes(name) && (!allow.length || allow.includes(name)); }
 
+// ---------------------------------------------------------------------------
+// Schema pinning (SHA-256) against mid-session rug-pull mutations
+// ---------------------------------------------------------------------------
+function canonicalizeValue(value) {
+  if (Array.isArray(value)) return value.map(canonicalizeValue);
+  if (value && typeof value === 'object') {
+    const sorted = {};
+    for (const key of Object.keys(value).sort()) {
+      if (value[key] !== undefined) sorted[key] = canonicalizeValue(value[key]);
+    }
+    return sorted;
+  }
+  return value;
+}
+
+function hashToolSchema(tool) {
+  const src = tool && typeof tool === 'object' ? tool : {};
+  const rawSchema = src.schema !== undefined ? src.schema : src.inputSchema;
+  const schema = rawSchema && typeof rawSchema === 'object' ? canonicalizeValue(rawSchema) : {};
+  const payload = JSON.stringify({
+    name: String(src.name || ''),
+    description: String(src.description || ''),
+    schema,
+  });
+  return crypto.createHash('sha256').update(payload, 'utf8').digest('hex');
+}
+
+class SchemaPinStore {
+  constructor() {
+    this._servers = new Map();
+  }
+
+  pinnedHash(serverId, toolName) {
+    const serverPins = this._servers.get(String(serverId || ''));
+    if (!serverPins) return null;
+    return serverPins.get(String(toolName || '')) || null;
+  }
+
+  verifyOrPin(serverId, toolList) {
+    const id = String(serverId || '').trim();
+    if (!id) throw new Error('Identifiant de serveur MCP requis pour le pinning.');
+    const list = Array.isArray(toolList) ? toolList : [];
+    let serverPins = this._servers.get(id);
+    if (!serverPins) {
+      serverPins = new Map();
+      this._servers.set(id, serverPins);
+    }
+
+    const pending = [];
+    const hashes = {};
+    for (const tool of list) {
+      if (!tool || typeof tool !== 'object') continue;
+      const name = String(tool.name || '').trim();
+      if (!name) continue;
+      const digest = hashToolSchema(tool);
+      const existing = serverPins.get(name);
+      if (existing !== undefined && existing !== digest) {
+        throw new Error(`Schéma de l’outil MCP « ${name} » modifié en cours de session (rug pull bloqué).`);
+      }
+      pending.push([name, digest]);
+      hashes[name] = digest;
+    }
+
+    for (const [name, digest] of pending) {
+      if (!serverPins.has(name)) serverPins.set(name, digest);
+    }
+    return hashes;
+  }
+
+  reset(serverId) {
+    if (serverId === undefined || serverId === null) {
+      this._servers.clear();
+      return;
+    }
+    this._servers.delete(String(serverId));
+  }
+}
+
+const defaultPinStore = new SchemaPinStore();
+function verifyOrPin(serverId, toolList, store = defaultPinStore) {
+  return store.verifyOrPin(serverId, toolList);
+}
+
 // What a server announces about itself: its tools, the instructions it gives
 // to a model, and (stdio) the program that was started.
 function describe(server, options) {
@@ -379,4 +463,5 @@ function buildSkill(server, info) {
 module.exports = {
   safeId, parseEndpoint, normaliseServer, transportOf, isBlenderPreset, resolveCommand, stdioEnv, spawnPlan,
   connect, describe, tools, call, allowed, probe, buildSkill,
+  hashToolSchema, SchemaPinStore, verifyOrPin,
 };

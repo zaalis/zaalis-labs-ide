@@ -476,6 +476,31 @@ fn find_blender_executable(roots: impl IntoIterator<Item = PathBuf>) -> Option<P
     candidates.into_iter().max_by(|left, right| left.0.cmp(&right.0)).map(|(_, path)| path)
 }
 
+fn worktree_slot_env(root: &Path) -> Option<(u16, u16)> {
+    let text = root.to_string_lossy();
+    let is_isolated = root.components().any(|c| {
+        let s = c.as_os_str().to_string_lossy();
+        s == ".zaalis-worktrees"
+            || s == ".zaalis-snapshots"
+            || s.starts_with("swarm-")
+            || s.starts_with("wt-")
+    }) || text.contains(".zaalis-worktrees");
+    if !is_isolated {
+        return None;
+    }
+    let key = root
+        .file_name()
+        .map(|n| n.to_string_lossy())
+        .unwrap_or_else(|| text.as_ref().into());
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for byte in key.as_bytes() {
+        hash ^= u64::from(*byte);
+        hash = hash.wrapping_mul(0x0100_0000_01b3);
+    }
+    let slot = ((hash % 64) as u16) + 1;
+    Some((slot, slot * 100))
+}
+
 fn spawn_shell(
     root: &Path,
     command: &str,
@@ -492,6 +517,10 @@ fn spawn_shell(
         .kill_on_drop(true);
     for (name, value) in development_environment() {
         process.env(name, value);
+    }
+    if let Some((slot, offset)) = worktree_slot_env(root) {
+        process.env("ZAALIS_WORKTREE_SLOT", slot.to_string());
+        process.env("ZAALIS_PORT_OFFSET", offset.to_string());
     }
     // After the development copy, so an inherited HTTP_PROXY can never override the
     // one the policy is enforcing.

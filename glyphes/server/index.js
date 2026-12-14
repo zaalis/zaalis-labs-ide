@@ -253,7 +253,13 @@ async function api(req, res, url) {
   if (p === '/api/link/start' && m === 'POST') return linkStart(req, res);
   if (p === '/api/link/poll' && m === 'POST') return linkPoll(req, res);
   if (p === '/api/push/key') return send(res, 200, { key: push.publicKey() });
-  if (p === '/api/config') return send(res, 200, { google: !!process.env.GOOGLE_CLIENT_ID, push: push.available, dictation: !!process.env.WHISPER_BIN && fs.existsSync(process.env.WHISPER_BIN || '-'), variants: VARIANTS });
+  if (p === '/api/config') return send(res, 200, {
+    google: !!process.env.GOOGLE_CLIENT_ID,
+    push: push.available,
+    dictation: !!process.env.WHISPER_BIN && fs.existsSync(process.env.WHISPER_BIN || '-'),
+    variants: VARIANTS,
+    mapsBrowserKey: process.env.GLYPHES_MAPS_BROWSER_KEY || undefined,
+  });
 
   const user = requireUser(req);
   const uid = user.id;
@@ -329,16 +335,25 @@ async function api(req, res, url) {
     if (sub === 'messages' && m === 'POST') { const b = await readJson(req); return send(res, 201, { message: agent.userMessage(uid, gid, b.text, b.files, b.reply) }); }
     if (sub === 'read' && m === 'POST') { if (g.unread) agent.setGlyph(uid, gid, { unread: 0 }); return send(res, 200, { ok: true }); }
     if (sub === 'pause' && m === 'POST') { agent.setGlyph(uid, gid, { status: 'paused' }); return send(res, 200, { ok: true }); }
-    if (sub === 'resume' && m === 'POST') { agent.setGlyph(uid, gid, { status: 'idle' }); return send(res, 200, { ok: true }); }
+    if (sub === 'resume' && m === 'POST') { agent.setGlyph(uid, gid, { status: 'idle' }); agent.wake(uid, gid); return send(res, 200, { ok: true }); }
     if (sub === 'clear' && m === 'POST') {
       agent.cancelPending(uid, gid);
       db.run('DELETE FROM messages WHERE glyph_id = ? AND user_id = ?', gid, uid);
       agent.setGlyph(uid, gid, { status: 'idle', task_label: '', unread: 0 });
       return send(res, 200, { ok: true });
     }
-    if (sub === 'jobs' && m === 'GET') return send(res, 200, { jobs: db.all("SELECT id, kind, payload, due_at, repeat FROM jobs WHERE glyph_id = ? AND status = 'scheduled' ORDER BY due_at", gid).map(j => ({ id: j.id, kind: j.kind, ...db.json(j.payload, {}), at: j.due_at, repeat: j.repeat })) });
+    if (sub === 'jobs' && m === 'GET') {
+      const jobs = db.all("SELECT id, kind, payload, due_at, repeat FROM jobs WHERE glyph_id = ? AND status = 'scheduled' ORDER BY due_at", gid)
+        .map(j => ({ id: j.id, kind: j.kind, ...db.json(j.payload, {}), at: j.due_at, repeat: j.repeat }));
+      const rules = db.all("SELECT id, 'inbox' AS kind, query, instruction FROM inbox_rules WHERE glyph_id = ? AND user_id = ?", gid, uid);
+      return send(res, 200, { jobs: jobs.concat(rules) });
+    }
   }
   if ((match = p.match(/^\/api\/jobs\/(j_[\w-]+)$/)) && m === 'DELETE') { db.run("UPDATE jobs SET status = 'cancelled' WHERE id = ? AND user_id = ?", match[1], uid); return send(res, 200, { ok: true }); }
+  if ((match = p.match(/^\/api\/jobs\/(inbox_[\w-]+)$/)) && m === 'DELETE') {
+    db.run('DELETE FROM inbox_rules WHERE id = ? AND user_id = ?', match[1], uid);
+    return send(res, 200, { ok: true });
+  }
   if (p === '/api/actions' && m === 'GET') return send(res, 200, { actions: db.all("SELECT * FROM actions WHERE user_id = ? AND status = 'pending' ORDER BY created_at", uid).map(agent.publicAction) });
   if ((match = p.match(/^\/api\/actions\/(a_[\w-]+)$/)) && m === 'POST') { const b = await readJson(req); return send(res, 200, { action: await agent.decide(uid, match[1], b.approve === true) }); }
   // files
@@ -392,11 +407,18 @@ function serveStatic(req, res, url) {
   fs.createReadStream(file).pipe(res);
 }
 
-const CSP = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https://*.googleusercontent.com; media-src 'self' blob:; connect-src 'self'; worker-src 'self'; manifest-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'";
+const CSP = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https://*.googleusercontent.com; media-src 'self' blob:; connect-src 'self'; frame-src https://www.google.com; worker-src 'self'; manifest-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'";
 const server = http.createServer(async (req, res) => {
-  res.setHeader('Content-Security-Policy', CSP);
+  const mapsEnabled = Boolean(process.env.GLYPHES_MAPS_BROWSER_KEY);
+  res.setHeader('Content-Security-Policy', mapsEnabled ? CSP
+    .replace("script-src 'self'", "script-src 'self' https://maps.googleapis.com https://maps.gstatic.com")
+    .replace("img-src 'self'", "img-src 'self' https://*.googleapis.com https://*.gstatic.com https://*.google.com https://*.ggpht.com")
+    .replace("connect-src 'self'", "connect-src 'self' https://*.googleapis.com https://*.gstatic.com https://*.google.com")
+    .replace("style-src 'self'", "style-src 'self' https://fonts.googleapis.com")
+    .replace("media-src 'self'", "font-src 'self' https://fonts.gstatic.com; media-src 'self'")
+    .replace("worker-src 'self'", "worker-src 'self' blob:") : CSP);
   res.setHeader('X-Content-Type-Options', 'nosniff');
-  res.setHeader('Referrer-Policy', 'same-origin');
+  res.setHeader('Referrer-Policy', mapsEnabled ? 'strict-origin-when-cross-origin' : 'same-origin');
   res.setHeader('Permissions-Policy', 'camera=(self), microphone=(self), geolocation=(self)');
   if (SECURE) res.setHeader('Strict-Transport-Security', 'max-age=31536000');
   const url = new URL(req.url, process.env.PUBLIC_URL);
@@ -419,9 +441,9 @@ const server = http.createServer(async (req, res) => {
 
 if (require.main === module) {
   server.listen(PORT, HOST, () => console.log(`[glyphes] ${process.env.PUBLIC_URL} (écoute ${HOST}:${PORT}, web ${WEB_DIR})`));
-  scheduler.start();
-  // Runs interrupted by a restart: put their Glyphs back to rest.
   db.run("UPDATE glyphs SET status = 'idle' WHERE status = 'working'");
+  agent.recover();
+  scheduler.start();
   for (const sig of ['SIGTERM', 'SIGINT']) process.on(sig, () => { scheduler.stop(); server.close(() => process.exit(0)); setTimeout(() => process.exit(0), 3000).unref(); });
 }
 module.exports = { server, createSession, upsertUser, createGlyph };

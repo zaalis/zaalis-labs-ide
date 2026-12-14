@@ -17,7 +17,7 @@ function reply(messages) {
     const text = typeof last.content === 'string' ? last.content : JSON.stringify(last.content);
     if (last.role === 'tool') {
         if (/awaiting_confirmation/.test(text)) return { content: 'Je t’ai tout préparé : il ne manque que ta confirmation.' };
-        if (/"shown":true/.test(text)) return { content: 'Voilà l’itinéraire le plus rapide. Bonne route !' };
+        if (/"shown":true/.test(text)) return { content: 'Voici le trajet dans Google Maps.' };
         if (/"scheduled":true/.test(text)) return { content: 'C’est noté, je te préviens à l’heure.' };
         if (/"sent":true/.test(text)) return { content: 'Et je reste dispo si tu veux autre chose.' };
         if (/"asked":true/.test(text)) return { content: '' };
@@ -30,6 +30,7 @@ function reply(messages) {
     if (/Plus tard/.test(text)) return { content: 'Pas de souci, dis-moi quand tu seras prêt 🙂' };
     if (/Réponse à ta question/.test(text)) return { content: 'Parfait, je commence par ça !' };
     if (/Note système/.test(text)) return { content: /confirmé/.test(text) ? 'Parfait, c’est fait ✅' : 'Très bien, je n’envoie rien.' };
+    if (/Berre/i.test(text)) return tc('maps_route', { origin: 'Aix-en-Provence', destination: 'Berre-l’Étang', mode: 'transit', line: '15' });
     if (/chemin|itin|aller/i.test(text)) return tc('maps_route', { destination: 'Tour Eiffel, Paris', mode: 'driving' });
     if (/séance|sport|rappel/i.test(text)) return tc('schedule_message', { at: new Date(Date.now() + 3600000).toISOString(), text: 'C’est l’heure de ta séance de sport 💪' });
     if (/mail/i.test(text)) return tc('gmail_send', { to: 'marie@example.com', subject: 'Point de demain', body: 'Bonjour Marie,\n\nOn garde 10 h pour le point de demain ?\n\nBonne soirée,\nBryan' });

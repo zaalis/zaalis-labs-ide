@@ -12,6 +12,7 @@
 const google = require('./google');
 const web = require('./web');
 const db = require('./db');
+const maps = require('./maps');
 
 const str = (description, extra = {}) => ({ type: 'string', description, ...extra });
 const TOOLS = [
@@ -96,18 +97,42 @@ const TOOLS = [
     parameters: { title: str('Titre'), url: str('Adresse https://…'), subtitle: str('Une ligne d’explication') }, required: ['title', 'url'],
     run: (u, a, ctx) => { if (!/^https:\/\//.test(a.url || '')) throw new Error('Lien https requis.'); ctx.card({ kind: 'web', title: a.title, subtitle: a.subtitle || hostOf(a.url), url: a.url }); return { shown: true }; } },
   { name: 'maps_route', plugin: 'maps', kind: 'read', label: 'Itinéraire',
-    description: 'Prépare l’itinéraire le plus rapide dans Google Maps depuis la position actuelle de l’utilisateur (si partagée) et l’affiche en fenêtre centrée.',
-    parameters: { destination: str('Adresse ou lieu'), mode: str('driving, walking, bicycling ou transit', { enum: ['driving', 'walking', 'bicycling', 'transit'] }) }, required: ['destination'],
-    run: (u, a, ctx) => {
+    description: 'Interroge Google Maps pour un trajet et affiche un aperçu. Pour les horaires, fournis les arrêts ou villes, le mode transit, une heure de départ et, si demandée, la ligne.',
+    parameters: {
+      origin: str('Départ demandé, si précisé'),
+      destination: str('Adresse, ville ou arrêt de destination'),
+      mode: str('Mode de transport', { enum: Object.keys(maps.MODES) }),
+      departureAt: str('Départ souhaité en ISO 8601 avec fuseau horaire, pour les transports en commun'),
+      line: str('Numéro ou nom court de la ligne en transports, par exemple 15'),
+    }, required: ['destination'],
+    run: async (u, a, ctx) => {
+      const destination = String(a.destination || '').trim();
+      if (!destination) throw new Error('Destination manquante.');
+      const line = String(a.line || '').trim();
+      const mode = line || a.departureAt ? 'transit' : a.mode || 'driving';
+      if (!Object.hasOwn(maps.MODES, mode)) throw new Error('Mode de transport invalide.');
+      let departureAt;
+      if (a.departureAt) {
+        const date = new Date(a.departureAt);
+        if (!/(?:Z|[+-]\d{2}:\d{2})$/.test(a.departureAt) || !Number.isFinite(date.getTime())) {
+          throw new Error('Indique une heure de départ avec son fuseau horaire.');
+        }
+        departureAt = date.toISOString();
+      }
       const loc = db.get('SELECT * FROM locations WHERE user_id = ?', u);
       const fresh = loc && Date.now() - loc.at < 30 * 60000;
+      const origin = String(a.origin || '').trim() || (fresh ? `${loc.lat},${loc.lng}` : '');
       const url = new URL('https://www.google.com/maps/dir/');
       url.searchParams.set('api', '1');
-      if (fresh) url.searchParams.set('origin', `${loc.lat},${loc.lng}`);
-      url.searchParams.set('destination', a.destination);
-      url.searchParams.set('travelmode', a.mode || 'driving');
-      ctx.card({ kind: 'maps', title: a.destination, subtitle: `Itinéraire ${({ driving: 'en voiture', walking: 'à pied', bicycling: 'à vélo', transit: 'en transports' })[a.mode || 'driving']} · depuis ta position`, url: url.toString() });
-      return { shown: true, origin: fresh ? 'position partagée' : 'position du téléphone dans Google Maps', url: url.toString() };
+      if (origin) url.searchParams.set('origin', origin);
+      url.searchParams.set('destination', destination);
+      url.searchParams.set('travelmode', mode);
+      const result = await maps.directions({ origin, destination, mode, departureAt, line });
+      // Google Maps URLs do not carry a departure time or select a specific line.
+      const subtitle = departureAt || line ? 'Aperçu du trajet · règle l’heure et vérifie la ligne dans Google Maps'
+        : origin ? `Itinéraire ${maps.MODES[mode][1]}` : 'Destination · indique le départ dans Google Maps';
+      ctx.card({ kind: 'maps', title: destination, subtitle, url: url.toString() });
+      return { ...result, shown: true };
     } },
   { name: 'maps_search', plugin: 'maps', kind: 'read', label: 'Recherche Maps', description: 'Ouvre une recherche de lieux dans Google Maps (autour de l’utilisateur si sa position est partagée).',
     parameters: { query: str('Ce qu’il faut chercher') }, required: ['query'],
@@ -148,6 +173,28 @@ const TOOLS = [
     description: 'Programme une mission que le Glyphe exécutera seul à une date donnée, éventuellement répétée (ex. trier les mails chaque matin à 8 h).',
     parameters: { at: str('Date ISO 8601 avec fuseau'), instruction: str('Ce qu’il faudra faire'), repeat: str('Répétition', { enum: ['none', 'daily', 'weekdays', 'weekly', 'monthly'] }) }, required: ['at', 'instruction'],
     run: (u, a, ctx) => ctx.schedule('run', a.at, { instruction: a.instruction }, a.repeat) },
+  { name: 'watch_inbox', plugin: 'gmail', kind: 'write', confirm: true, label: 'Mission Gmail',
+    description: 'Crée une mission déclenchée par les nouveaux e-mails correspondants. Utilise uniquement si l’utilisateur demande explicitement une surveillance future. Une confirmation est toujours requise.',
+    parameters: { query: str('Filtre Gmail précis, par exemple from:factures@example.org'), instruction: str('Mission demandée par l’utilisateur') },
+    required: ['query', 'instruction'],
+    card: a => ({ title: 'Activer cette mission Gmail ?', fields: [
+      { label: 'Filtre', value: String(a.query).slice(0, 240) }, { label: 'Mission', value: String(a.instruction).slice(0, 2000) },
+    ] }),
+    run: (u, a, ctx) => {
+      const query = String(a.query).trim();
+      const instruction = String(a.instruction).trim();
+      if (!query || /[{}\r\n]/.test(query) || query.length > 240 || !instruction || instruction.length > 2000) {
+        throw new Error('Filtre Gmail ou instruction invalide.');
+      }
+      const existing = db.get('SELECT id FROM inbox_rules WHERE glyph_id = ? AND query = ? AND instruction = ?', ctx.glyph.id, query, instruction);
+      if (existing) return { id: existing.id, active: true };
+      if (db.get('SELECT COUNT(*) n FROM inbox_rules WHERE user_id = ?', u).n >= 10) throw new Error('Limite de 10 missions Gmail actives.');
+      const id = db.newId('inbox');
+      const now = db.now();
+      db.run('INSERT INTO inbox_rules (id,user_id,glyph_id,query,instruction,cursor,next_check) VALUES (?,?,?,?,?,?,?)',
+        id, u, ctx.glyph.id, query, instruction, Math.ceil(now / 1000), now + 120000);
+      return { id, active: true };
+    } },
   { name: 'list_scheduled', plugin: null, kind: 'read', label: '', description: 'Liste les messages et missions programmés de ce Glyphe.', parameters: {},
     run: (u, a, ctx) => db.all("SELECT id, kind, payload, due_at, repeat FROM jobs WHERE user_id = ? AND glyph_id = ? AND status = 'scheduled' ORDER BY due_at", u, ctx.glyph.id)
       .map(j => ({ id: j.id, kind: j.kind, ...db.json(j.payload, {}), at: new Date(j.due_at).toISOString(), repeat: j.repeat || 'none' })) },
@@ -174,7 +221,7 @@ function schema(tool) {
 }
 // The single decision point. `mode` is the Glyph's mode.
 function needsConfirmation(tool, mode) {
-  if (tool.kind === 'irreversible') return true;
+  if (tool.confirm || tool.kind === 'irreversible') return true;
   if (tool.kind === 'write') return mode !== 'autonomous';
   return false;
 }

@@ -24,12 +24,17 @@ pub mod ids;
 pub mod model;
 pub mod permission;
 pub mod segment;
+pub mod swarm;
 
 pub use agent::{
-    AgentNode, AgentState, AgentTree, Budget, BudgetLimit, RoleSpec, TreeError, Usage, Workspace,
+    AgentNode, AgentState, AgentTree, Budget, BudgetLimit, ContextOrigin, RoleSpec, SwarmRole,
+    TreeError, Usage, Workspace, WorkspaceMode,
 };
 pub use error::{ErrorCode, Result, ZaalisError};
-pub use ids::{AgentId, CheckpointId, RequestId, SegmentId, SessionId, ToolCallId};
+pub use ids::{
+    AgentId, BoardPostId, CheckpointId, RequestId, RosterName, SegmentId, SessionId, TaskId,
+    ThreadId, ToolCallId,
+};
 pub use model::{
     BindingOrigin, InheritFromParent, ModelBinding, ModelCapabilities, ModelPolicy, ProviderId,
     ReasoningLevel, ReasoningMode,
@@ -39,6 +44,10 @@ pub use permission::{
     PermissionRule, PermissionSet,
 };
 pub use segment::{Segment, SegmentKind, SegmentState};
+pub use swarm::{
+    ArtifactRef, BoardPost, MentionTarget, PostKind, SwarmGoal, SwarmSnapshot, SwarmTask,
+    SwarmTaskGraph, SwarmThread, TaskStatus, ThreadStatus,
+};
 
 /// Milliseconds since the Unix epoch.
 ///

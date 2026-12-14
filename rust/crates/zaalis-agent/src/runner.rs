@@ -134,6 +134,42 @@ fn tool_category(name: &str) -> ToolCategory {
     }
 }
 
+fn is_parallel_safe_tool(name: &str) -> bool {
+    matches!(
+        name,
+        "read"
+            | "list"
+            | "tree"
+            | "glob"
+            | "grep"
+            | "code_search"
+            | "git_status"
+            | "git_diff"
+            | "checkpoint_list"
+            | "web_search"
+            | "web_fetch"
+            | "deep_search"
+            | "image_search"
+            | "fetch_asset"
+            | "video_info"
+            | "agent_status"
+            | "tool_search"
+            | "tool_describe"
+    )
+}
+
+fn effective_tool_name(call: &ProviderToolInvocation) -> String {
+    if call.name == "tool_call" {
+        call.arguments
+            .get("name")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or("tool_call")
+            .to_owned()
+    } else {
+        call.name.clone()
+    }
+}
+
 #[derive(Debug)]
 pub(crate) struct AgentRun {
     pub report: AgentReport,
@@ -164,7 +200,17 @@ pub(crate) async fn run_agent(
     let mut file_mutations = 0_u32;
     let mut verified_since_mutation = true;
     let mut completion_nudged = false;
-    let mut planning = session.config.mode == SessionRunMode::Plan;
+    let mut planning = node.plan_mode
+        || node.permissions.mode == PermissionMode::Plan
+        || session.config.mode == SessionRunMode::Plan;
+    if planning && !node.plan_mode {
+        node.plan_mode = true;
+        if node.permissions.mode != PermissionMode::Plan && node.saved_permission_mode.is_none() {
+            node.saved_permission_mode = Some(node.permissions.mode);
+        }
+        node.permissions.mode = PermissionMode::Plan;
+        session.update_runtime_limits(&node).await;
+    }
     let mut plan_revision = 0_u32;
     let mut partial_reason = None;
     let mut tool_repairs = 0_u32;
@@ -194,14 +240,29 @@ pub(crate) async fn run_agent(
     .await?;
 
     loop {
-        let requested_plan = session.plan_mode.load(std::sync::atomic::Ordering::SeqCst);
+        let requested_plan = session
+            .tree
+            .lock()
+            .await
+            .get(&node.id)
+            .is_some_and(|shared| shared.plan_mode);
         if requested_plan != planning {
             planning = requested_plan;
-            node.permissions.mode = if planning {
-                PermissionMode::Plan
+            if planning {
+                if node.permissions.mode != PermissionMode::Plan
+                    && node.saved_permission_mode.is_none()
+                {
+                    node.saved_permission_mode = Some(node.permissions.mode);
+                }
+                node.plan_mode = true;
+                node.permissions.mode = PermissionMode::Plan;
             } else {
-                PermissionMode::Supervised
-            };
+                node.plan_mode = false;
+                node.permissions.mode = node
+                    .saved_permission_mode
+                    .take()
+                    .unwrap_or(PermissionMode::Supervised);
+            }
             session.update_runtime_limits(&node).await;
         }
         if cancel.is_cancelled() {
@@ -445,77 +506,175 @@ pub(crate) async fn run_agent(
         if !calls.is_empty() {
             // Images returned during this round, by the tool that returned them.
             let mut round_images: Vec<(String, Vec<zaalis_providers::ImagePart>)> = Vec::new();
-            for call in calls {
-                // A provider can return many calls in one round. Checking only
-                // at the next inference lets that batch overrun the tool limit.
-                if partial_reason.is_none() && node.budget.max_tool_calls.is_some_and(|limit| usage.tool_calls >= limit)
-                    && !request_budget(&session, &mut node, &mut usage, zaalis_core::BudgetLimit::ToolCalls, &cancel).await?
+            let no_hooks = session
+                .config
+                .extensions
+                .as_ref()
+                .is_none_or(|ext| ext.hooks.is_empty());
+            let all_parallel_safe = calls.len() > 1
+                && no_hooks
+                && calls
+                    .iter()
+                    .all(|call| is_parallel_safe_tool(&effective_tool_name(call)));
+            let within_budget = node
+                .budget
+                .max_tool_calls
+                .is_none_or(|limit| usage.tool_calls.saturating_add(calls.len() as u32) <= limit);
+
+            if all_parallel_safe && within_budget && partial_reason.is_none() {
+                let mut prepared = Vec::with_capacity(calls.len());
+                for call in calls {
+                    usage.tool_calls = usage.tool_calls.saturating_add(1);
+                    let effective_name = effective_tool_name(&call);
+                    tools_used.push(effective_name.clone());
+                    let segment = begin_tool_segment(&session, &node, &mut timeline, &call);
+                    prepared.push((call, effective_name, segment));
+                }
+                let node_ref = &node;
+                let executions = futures_util::future::try_join_all(prepared.iter().map(
+                    |(call, _, _)| {
+                        invoke_tool_dispatch(&session, node_ref, call.clone(), cancel.clone())
+                    },
+                ))
+                .await?;
+                for ((call, effective_name, segment), execution) in
+                    prepared.into_iter().zip(executions)
                 {
-                    partial_reason = Some("budget tool_calls non prolongé".into());
-                }
-                if let Some(reason) = &partial_reason {
-                    let outcome = ToolOutcome::Denied { summary: "Outil non exécuté".into(), reason: reason.clone() };
-                    history.push(Message::Tool { call_id: call.id, name: call.name,
-                        content: serde_json::to_string(&outcome)?, is_error: true });
-                    session.checkpoint_history(&node.id, &history).await;
-                    continue;
-                }
-                usage.tool_calls = usage.tool_calls.saturating_add(1);
-                let effective_name = if call.name == "tool_call" {
-                    call.arguments.get("name").and_then(serde_json::Value::as_str).unwrap_or("tool_call").to_owned()
-                } else { call.name.clone() };
-                tools_used.push(effective_name.clone());
-                let execution =
-                    execute_tool(&session, &node, &mut timeline, call.clone(), cancel.clone())
-                        .await?;
-                let mut outcome = execution.outcome;
-                let mut images = execution.images;
-                if !images.is_empty() && !capabilities.vision {
-                    // Say so instead of dropping the picture silently: the
-                    // model then relies on the textual part of the result.
-                    set_result_field(
-                        &mut outcome,
-                        "images_not_sent",
-                        serde_json::Value::String(format!(
-                            "{} image(s) non transmise(s) : le modèle choisi ne lit pas les images. Utilise les données textuelles de ce résultat, ou signale à l’utilisateur qu’un modèle avec vision est nécessaire.",
-                            images.len()
-                        )),
+                    let mut outcome = execution.outcome;
+                    let mut images = execution.images;
+                    finish_tool_segment(
+                        &session,
+                        segment,
+                        ToolCallId::from_raw(call.id.clone()),
+                        &outcome,
                     );
-                    images.clear();
-                }
-                collect_web_usage(&effective_name, &outcome, &mut usage);
-                // Only a write, edit or patch changes files; a read result
-                // also lists paths and must not be reported as a change.
-                if matches!(tool_category(&effective_name), ToolCategory::Mutate) {
-                    collect_changed_files(&outcome, &mut files_changed);
-                }
-                let is_error = !outcome.is_ok();
-                if !is_error {
-                    match tool_category(&effective_name) {
-                        ToolCategory::Mutate => {
-                            file_mutations = file_mutations.saturating_add(1);
-                            verified_since_mutation = false;
+                    if !images.is_empty() && !capabilities.vision {
+                        set_result_field(
+                            &mut outcome,
+                            "images_not_sent",
+                            serde_json::Value::String(format!(
+                                "{} image(s) non transmise(s) : le modèle choisi ne lit pas les images. Utilise les données textuelles de ce résultat, ou signale à l’utilisateur qu’un modèle avec vision est nécessaire.",
+                                images.len()
+                            )),
+                        );
+                        images.clear();
+                    }
+                    collect_web_usage(&effective_name, &outcome, &mut usage);
+                    if matches!(tool_category(&effective_name), ToolCategory::Mutate) {
+                        collect_changed_files(&outcome, &mut files_changed);
+                    }
+                    let is_error = !outcome.is_ok();
+                    if !is_error {
+                        match tool_category(&effective_name) {
+                            ToolCategory::Mutate => {
+                                file_mutations = file_mutations.saturating_add(1);
+                                verified_since_mutation = false;
+                            }
+                            ToolCategory::Verify => verified_since_mutation = true,
+                            ToolCategory::Other => {}
                         }
-                        ToolCategory::Verify => verified_since_mutation = true,
-                        ToolCategory::Other => {}
+                    }
+                    history.push(Message::Tool {
+                        call_id: call.id,
+                        name: call.name,
+                        content: serde_json::to_string(&outcome)?,
+                        is_error,
+                    });
+                    if !images.is_empty() {
+                        round_images.push((effective_name, images));
                     }
                 }
-                let call_name = effective_name;
-                history.push(Message::Tool {
-                    call_id: call.id,
-                    name: call.name,
-                    content: serde_json::to_string(&outcome)?,
-                    is_error,
-                });
                 session.checkpoint_history(&node.id, &history).await;
-                if !images.is_empty() {
-                    // A newer desktop capture makes the previous one stale.
-                    if call_name == "computer" {
-                        round_images.retain(|(tool, _)| tool != "computer");
-                    }
-                    round_images.push((call_name, images));
-                }
                 session.update_usage(&node.id, usage).await;
+            } else {
+                for call in calls {
+                    // A provider can return many calls in one round. Checking only
+                    // at the next inference lets that batch overrun the tool limit.
+                    if partial_reason.is_none()
+                        && node
+                            .budget
+                            .max_tool_calls
+                            .is_some_and(|limit| usage.tool_calls >= limit)
+                        && !request_budget(
+                            &session,
+                            &mut node,
+                            &mut usage,
+                            zaalis_core::BudgetLimit::ToolCalls,
+                            &cancel,
+                        )
+                        .await?
+                    {
+                        partial_reason = Some("budget tool_calls non prolongé".into());
+                    }
+                    if let Some(reason) = &partial_reason {
+                        let outcome = ToolOutcome::Denied {
+                            summary: "Outil non exécuté".into(),
+                            reason: reason.clone(),
+                        };
+                        history.push(Message::Tool {
+                            call_id: call.id,
+                            name: call.name,
+                            content: serde_json::to_string(&outcome)?,
+                            is_error: true,
+                        });
+                        session.checkpoint_history(&node.id, &history).await;
+                        continue;
+                    }
+                    usage.tool_calls = usage.tool_calls.saturating_add(1);
+                    let effective_name = effective_tool_name(&call);
+                    tools_used.push(effective_name.clone());
+                    let execution =
+                        execute_tool(&session, &node, &mut timeline, call.clone(), cancel.clone())
+                            .await?;
+                    let mut outcome = execution.outcome;
+                    let mut images = execution.images;
+                    if !images.is_empty() && !capabilities.vision {
+                        // Say so instead of dropping the picture silently: the
+                        // model then relies on the textual part of the result.
+                        set_result_field(
+                            &mut outcome,
+                            "images_not_sent",
+                            serde_json::Value::String(format!(
+                                "{} image(s) non transmise(s) : le modèle choisi ne lit pas les images. Utilise les données textuelles de ce résultat, ou signale à l’utilisateur qu’un modèle avec vision est nécessaire.",
+                                images.len()
+                            )),
+                        );
+                        images.clear();
+                    }
+                    collect_web_usage(&effective_name, &outcome, &mut usage);
+                    // Only a write, edit or patch changes files; a read result
+                    // also lists paths and must not be reported as a change.
+                    if matches!(tool_category(&effective_name), ToolCategory::Mutate) {
+                        collect_changed_files(&outcome, &mut files_changed);
+                    }
+                    let is_error = !outcome.is_ok();
+                    if !is_error {
+                        match tool_category(&effective_name) {
+                            ToolCategory::Mutate => {
+                                file_mutations = file_mutations.saturating_add(1);
+                                verified_since_mutation = false;
+                            }
+                            ToolCategory::Verify => verified_since_mutation = true,
+                            ToolCategory::Other => {}
+                        }
+                    }
+                    let call_name = effective_name;
+                    history.push(Message::Tool {
+                        call_id: call.id,
+                        name: call.name,
+                        content: serde_json::to_string(&outcome)?,
+                        is_error,
+                    });
+                    session.checkpoint_history(&node.id, &history).await;
+                    if !images.is_empty() {
+                        // A newer desktop capture makes the previous one stale.
+                        if call_name == "computer" {
+                            round_images.retain(|(tool, _)| tool != "computer");
+                        }
+                        round_images.push((call_name, images));
+                    }
+                    session.update_usage(&node.id, usage).await;
+                }
             }
             if let Some(message) = tool_images_message(round_images) {
                 // Images are vision attachments, never text in a tool result.
@@ -541,10 +700,11 @@ pub(crate) async fn run_agent(
             match request_plan(&session, &node, plan_revision, text, &cancel).await? {
                 PlanAnswer::Approve => {
                     planning = false;
-                    session
-                        .plan_mode
-                        .store(false, std::sync::atomic::Ordering::SeqCst);
-                    node.permissions.mode = PermissionMode::Supervised;
+                    node.plan_mode = false;
+                    node.permissions.mode = node
+                        .saved_permission_mode
+                        .take()
+                        .unwrap_or(PermissionMode::Supervised);
                     session.update_runtime_limits(&node).await;
                     history.push(Message::user(
                         "Plan approuvé. Passe maintenant à l'implémentation et vérifie le résultat.",
@@ -644,15 +804,14 @@ async fn execute_tool(
     Ok(outcome)
 }
 
-async fn execute_tool_raw(
+fn begin_tool_segment(
     session: &Arc<SessionInner>,
     node: &AgentNode,
     timeline: &mut Timeline,
-    call: ProviderToolInvocation,
-    cancel: CancellationToken,
-) -> Result<ToolExecution> {
+    call: &ProviderToolInvocation,
+) -> Segment {
     let call_id = ToolCallId::from_raw(call.id.clone());
-    let mut segment = Segment::new(
+    let segment = Segment::new(
         node.id.clone(),
         SegmentKind::ToolCall {
             call_id: call_id.clone(),
@@ -672,6 +831,92 @@ async fn execute_tool_raw(
         input: call.arguments.clone(),
         title: call.name.to_string(),
     });
+    if session.swarm.is_some() {
+        let activity = format_tool_activity(&call.name, &call.arguments);
+        if let Some(shared) = session.tree.try_lock().ok().and_then(|mut t| {
+            t.get_mut(&node.id).map(|n| {
+                n.last_activity_ms = now_ms();
+                n.current_activity = Some(activity.clone());
+            })
+        }) {
+            let _ = shared;
+        }
+        session.events.emit(Event::AgentActivityUpdated {
+            agent_id: node.id.clone(),
+            activity,
+        });
+    }
+    segment
+}
+
+fn format_tool_activity(tool: &str, args: &serde_json::Value) -> String {
+    if let Some(path) = args.get("path").and_then(serde_json::Value::as_str) {
+        return format!("{tool} {path}");
+    }
+    if let Some(cmd) = args.get("command").and_then(serde_json::Value::as_str) {
+        let short: String = cmd.chars().take(48).collect();
+        return format!("{tool} `{short}`");
+    }
+    tool.to_owned()
+}
+
+fn finish_tool_segment(
+    session: &Arc<SessionInner>,
+    mut segment: Segment,
+    call_id: ToolCallId,
+    outcome: &ToolOutcome,
+) {
+    session.events.emit(Event::ToolCompleted {
+        call_id,
+        outcome: outcome.clone(),
+    });
+    segment.complete(now_ms());
+    let duration_ms = segment.duration_ms();
+    session.events.emit(Event::SegmentCompleted {
+        segment_id: segment.id,
+        duration_ms,
+    });
+}
+
+async fn invoke_tool_dispatch(
+    session: &Arc<SessionInner>,
+    node: &AgentNode,
+    call: ProviderToolInvocation,
+    cancel: CancellationToken,
+) -> Result<ToolExecution> {
+    if let Some(allowed_servers) = &node.role.allowed_mcp_servers {
+        let target_server = if call.name == "mcp" {
+            call.arguments.get("server").and_then(serde_json::Value::as_str)
+        } else if call.name == "tool_call"
+            && call.arguments.get("name").and_then(serde_json::Value::as_str) == Some("mcp")
+        {
+            call.arguments
+                .get("arguments")
+                .and_then(|v| v.get("server"))
+                .and_then(serde_json::Value::as_str)
+        } else {
+            None
+        };
+        let is_mcp_call = call.name == "mcp"
+            || (call.name == "tool_call"
+                && call.arguments.get("name").and_then(serde_json::Value::as_str) == Some("mcp"));
+        if is_mcp_call
+            && !target_server.is_some_and(|srv| allowed_servers.iter().any(|a| a == srv))
+        {
+            let srv = target_server.unwrap_or("<aucun>");
+            return Ok(ToolExecution {
+                outcome: ToolOutcome::Denied {
+                    summary: format!("Serveur MCP `{srv}` non autorisé pour ce rôle"),
+                    reason: format!(
+                        "Le rôle `{}` est restreint aux serveurs MCP : {:?}",
+                        node.role.name, allowed_servers
+                    ),
+                },
+                images: Vec::new(),
+            });
+        }
+    }
+    let call_id = ToolCallId::from_raw(call.id.clone());
     let context = ToolContext {
         agent_id: node.id.clone(),
         permissions: node.permissions.clone(),
@@ -681,7 +926,7 @@ async fn execute_tool_raw(
         .tools
         .invoke(
             ToolInvocation {
-                call_id: call_id.clone(),
+                call_id,
                 name: call.name,
                 input: call.arguments,
             },
@@ -731,17 +976,21 @@ async fn execute_tool_raw(
     };
     let mut outcome = outcome_from_dispatch(dispatch)?;
     let images = detach_tool_images(&mut outcome);
-    session.events.emit(Event::ToolCompleted {
-        call_id,
-        outcome: outcome.clone(),
-    });
-    segment.complete(now_ms());
-    let duration_ms = segment.duration_ms();
-    session.events.emit(Event::SegmentCompleted {
-        segment_id: segment.id,
-        duration_ms,
-    });
     Ok(ToolExecution { outcome, images })
+}
+
+async fn execute_tool_raw(
+    session: &Arc<SessionInner>,
+    node: &AgentNode,
+    timeline: &mut Timeline,
+    call: ProviderToolInvocation,
+    cancel: CancellationToken,
+) -> Result<ToolExecution> {
+    let call_id = ToolCallId::from_raw(call.id.clone());
+    let segment = begin_tool_segment(session, node, timeline, &call);
+    let execution = invoke_tool_dispatch(session, node, call, cancel).await?;
+    finish_tool_segment(session, segment, call_id, &execution.outcome);
+    Ok(execution)
 }
 
 /// Takes the images out of a tool result so they reach the model as vision

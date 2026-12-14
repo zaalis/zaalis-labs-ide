@@ -16,6 +16,7 @@ mod progress;
 mod runner;
 mod session;
 mod spawn;
+mod swarm;
 mod telemetry;
 mod envelope;
 
@@ -23,6 +24,7 @@ pub use event_bus::EventBus;
 pub use guardian::ModelReviewer;
 pub use interaction::{BudgetAnswer, InteractionHub, PlanAnswer};
 pub use session::{AgentSession, AgentSessionSnapshot, SessionConfig, SessionRunMode};
+pub use swarm::{gc_orphan_worktrees, SwarmConfig, SwarmHandle};
 
 #[cfg(test)]
 mod tests {
@@ -1653,5 +1655,106 @@ mod tests {
         let requests = provider.requests.lock().expect("requests");
         assert!(requests[0].tools.iter().any(|tool| tool.name == "deep_search"));
         assert!(!requests[0].system.contains("CONTEXTE RÉDUIT"));
+    }
+
+    #[tokio::test]
+    async fn turn_after_cancel_succeeds_without_poisoning_token() {
+        let provider = Arc::new(ScriptedProvider::new(
+            ProviderId::Mistral,
+            vec![vec![
+                TurnEvent::TextDelta {
+                    text: "Reprise réussie".into(),
+                },
+                TurnEvent::Completed {
+                    reason: StopReason::EndTurn,
+                },
+            ]],
+        ));
+        let f = fixture(SessionRunMode::Chat, vec![provider]);
+        f.session
+            .add_root(node(
+                &f.session,
+                ProviderId::Mistral,
+                PermissionMode::ReadOnly,
+            ))
+            .await
+            .unwrap();
+        f.session.cancel().await;
+        let usage = f.session.run_turn("Nouveau tour après annulation").await.unwrap();
+        assert_eq!(usage.rounds, 1);
+    }
+
+    #[tokio::test]
+    async fn readonly_agent_entering_and_exiting_plan_mode_keeps_readonly() {
+        let provider = Arc::new(ScriptedProvider::new(
+            ProviderId::Mistral,
+            vec![
+                vec![
+                    TurnEvent::ToolCallCompleted {
+                        call: ProviderToolCall {
+                            id: "p1".into(),
+                            name: "enter_plan_mode".into(),
+                            arguments: serde_json::json!({}),
+                        },
+                    },
+                    TurnEvent::Completed {
+                        reason: StopReason::ToolUse,
+                    },
+                ],
+                vec![
+                    TurnEvent::TextDelta {
+                        text: "Plan lecture seule".into(),
+                    },
+                    TurnEvent::Completed {
+                        reason: StopReason::EndTurn,
+                    },
+                ],
+                vec![
+                    TurnEvent::TextDelta {
+                        text: "Toujours lecture seule".into(),
+                    },
+                    TurnEvent::Completed {
+                        reason: StopReason::EndTurn,
+                    },
+                ],
+            ],
+        ));
+        let f = fixture(SessionRunMode::Chat, vec![provider]);
+        let agent = f
+            .session
+            .add_root(node(
+                &f.session,
+                ProviderId::Mistral,
+                PermissionMode::ReadOnly,
+            ))
+            .await
+            .unwrap();
+        let mut events = f.session.subscribe();
+        let running = {
+            let session = f.session.clone();
+            tokio::spawn(async move { session.run_turn("Planifie").await })
+        };
+        let frame = next_matching(&mut events, |event| matches!(event, Event::PlanReady { .. })).await;
+        let Event::PlanReady { request_id, .. } = frame.event else {
+            unreachable!()
+        };
+        f.session.decide_plan(&request_id, PlanAnswer::Approve).unwrap();
+        running.await.unwrap().unwrap();
+        let tree = f.session.tree().await;
+        assert_eq!(tree.get(&agent).unwrap().permissions.mode, PermissionMode::ReadOnly);
+    }
+
+    #[tokio::test]
+    async fn turn_error_still_emits_session_error_and_turn_completed() {
+        let f = fixture(SessionRunMode::Chat, vec![]);
+        let mut events = f.session.subscribe();
+        let result = f.session.run_turn("").await;
+        assert!(result.is_err());
+        let mut kinds = Vec::new();
+        while let Ok(frame) = events.try_recv() {
+            kinds.push(frame.event.kind());
+        }
+        assert!(kinds.contains(&"session_error"), "{kinds:?}");
+        assert_eq!(kinds.last(), Some(&"turn_completed"));
     }
 }

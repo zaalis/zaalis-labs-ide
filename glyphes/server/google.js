@@ -145,6 +145,11 @@ async function gmailSearch(userId, { query = 'in:inbox', max = 10 }) {
   }
   return out;
 }
+async function gmailListIds(userId, query, pageToken) {
+  const params = new URLSearchParams({ q: query, maxResults: '25' });
+  if (pageToken) params.set('pageToken', pageToken);
+  return api(userId, 'gmail', 'GET', `${GMAIL}/messages?${params}`);
+}
 async function gmailRead(userId, { id }) {
   const msg = await api(userId, 'gmail', 'GET', `${GMAIL}/messages/${encodeURIComponent(id)}?format=full`);
   return { id: msg.id, threadId: msg.threadId, from: header(msg, 'From'), to: header(msg, 'To'), cc: header(msg, 'Cc'), subject: header(msg, 'Subject'), date: header(msg, 'Date'), messageId: header(msg, 'Message-ID'), body: bodyText(msg.payload).slice(0, 12000) };
@@ -277,7 +282,7 @@ async function notesTrash(userId, { id }) { await api(userId, 'notes', 'PATCH', 
 
 module.exports = {
   PLUGINS, authUrl, exchangeCode, saveTokens, grantedScopes, pluginStatus, accessToken, revoke,
-  gmailSearch, gmailRead, gmailSend, gmailDraft, gmailModify, gmailTrash, gmailLabels, gmailCreateLabel,
+  gmailSearch, gmailListIds, gmailRead, gmailSend, gmailDraft, gmailModify, gmailTrash, gmailLabels, gmailCreateLabel,
   calendarList, calendarCreate, calendarUpdate, calendarDelete,
   taskLists, tasksList, tasksCreate, tasksComplete, tasksDelete,
   notesList, notesRead, notesCreate, notesUpdate, notesTrash,

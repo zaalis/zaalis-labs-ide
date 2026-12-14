@@ -8,7 +8,7 @@
   --ease: cubic-bezier(.32,.72,0,1); --spring: cubic-bezier(.34,1.36,.64,1);
   --font: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI Variable Text", "Segoe UI", Inter, system-ui, sans-serif;
   --sat: env(safe-area-inset-top, 0px); --sab: env(safe-area-inset-bottom, 0px); --sal: env(safe-area-inset-left, 0px); --sar: env(safe-area-inset-right, 0px);
-  --vh: 100%; color-scheme: dark;
+  --vh: 100dvh; color-scheme: dark;
 }
 :root[data-theme="black"] { --bg: #000; --bg-2: #0c0c0f; --bg-3: #16161b; --bar: rgba(0,0,0,.62); --card: #0f0f13; --bubble: #232329; }
 :root[data-theme="light"] {
@@ -56,7 +56,8 @@ svg { width: 22px; height: 22px; fill: none; stroke: currentColor; stroke-width:
 .icon-btn:active { transform: scale(.92); }
 
 /* ------------------------------------------------------------ login */
-.login { flex: 1; flex-direction: column; align-items: center; justify-content: center; gap: 14px; padding: calc(32px + var(--sat)) 28px calc(32px + var(--sab)); text-align: center; }
+.login { flex: 1; min-width: 0; flex-direction: column; align-items: center; justify-content: safe center; gap: 14px; padding: calc(32px + var(--sat)) 28px calc(32px + var(--sab)); text-align: center; overflow-y: auto; }
+.login > * { flex-shrink: 0; }
 .login-glyph { width: 168px; height: 168px; margin-bottom: 8px; }
 .login-glyph svg, .brand-glyph svg, .top-glyph-icon svg, .row-glyph svg { width: 100%; height: 100%; overflow: visible; }
 .login-title { display: flex; align-items: center; gap: 10px; margin: 0; font-size: 34px; letter-spacing: -.8px; }
@@ -109,7 +110,6 @@ svg { width: 22px; height: 22px; fill: none; stroke: currentColor; stroke-width:
 .menu-btn { justify-self: start; }
 .menu-dot { position: absolute; top: 8px; right: 8px; width: 9px; height: 9px; border-radius: 50%; background: var(--warn); box-shadow: 0 0 0 2px var(--bg); }
 .plug-btn { justify-self: end; }
-.plug-count { position: absolute; bottom: 5px; right: 4px; font-size: 10px; font-weight: 700; color: var(--text-2); }
 .top-glyph { justify-self: center; display: flex; align-items: center; gap: 9px; padding: 4px 12px 4px 6px; border-radius: 14px; max-width: 100%; transition: background .2s, transform .2s var(--ease); }
 .top-glyph:hover { background: var(--line); }
 .top-glyph:active { transform: scale(.96); }
@@ -135,7 +135,7 @@ svg { width: 22px; height: 22px; fill: none; stroke: currentColor; stroke-width:
 .msg.glyph .who { width: 28px; height: 28px; flex: none; margin-top: 2px; }
 .msg.glyph .who svg { width: 100%; height: 100%; overflow: visible; }
 .msg.glyph.cont .who { visibility: hidden; height: 0; }
-.msg.glyph .text { max-width: min(88%, 640px); padding: 3px 2px; word-wrap: break-word; }
+.msg.glyph .text { min-width: 0; max-width: min(88%, 640px); padding: 3px 2px; overflow-wrap: anywhere; }
 .msg.glyph .text p { margin: 0 0 .55em; } .msg.glyph .text p:last-child { margin: 0; }
 .msg.glyph .text ul, .msg.glyph .text ol { margin: .2em 0 .55em; padding-left: 1.3em; }
 .msg.glyph .text code { font: 14px ui-monospace, "SF Mono", Consolas, monospace; background: var(--bg-3); padding: 1px 5px; border-radius: 6px; }
@@ -155,13 +155,15 @@ svg { width: 22px; height: 22px; fill: none; stroke: currentColor; stroke-width:
 /* Link card: a centred window the Glyph "writes" for a place or a page */
 .link-card { align-self: center; width: min(92%, 420px); margin: 8px 0; border-radius: 22px; background: var(--card); border: 1px solid var(--line); box-shadow: var(--shadow); overflow: hidden; animation: pop .55s var(--spring) both; }
 @keyframes pop { from { opacity: 0; transform: scale(.9) translateY(10px); } }
-.link-card .lc-map { height: 118px; background:
-  radial-gradient(circle at 70% 40%, color-mix(in srgb, var(--accent) 38%, transparent) 0 7px, transparent 8px),
-  repeating-linear-gradient(28deg, transparent 0 22px, var(--line-2) 22px 24px),
-  repeating-linear-gradient(118deg, transparent 0 30px, var(--line) 30px 33px), var(--bg-3); position: relative; }
-.link-card .lc-map::after { content: ''; position: absolute; left: 22%; top: 62%; width: 50%; height: 3px; border-radius: 3px; background: var(--accent); transform: rotate(-17deg); transform-origin: left; box-shadow: 0 0 12px var(--accent); }
+.link-card .lc-map { display: block; width: 100%; height: 252px; border: 0; background: var(--bg-3); }
+.lc-map-status { display: grid; place-items: center; height: 100%; margin: 0; padding: 16px; text-align: center; color: var(--text-2); }
+.lc-origin { display: grid; gap: 8px; padding: 14px 16px; }
+.lc-origin label { display: grid; gap: 6px; font-size: 14px; }
+.lc-origin input, .lc-origin button { min-height: 44px; padding: 8px 12px; border: 1px solid var(--line); border-radius: 12px; color: var(--text); background: var(--bg-3); font: inherit; }
+.lc-origin input { min-width: 0; font-size: 16px; }
 .link-card .lc-web { height: 6px; background: linear-gradient(90deg, var(--accent), var(--accent-2)); }
 .link-card .lc-body { padding: 14px 16px 16px; }
+.link-card .lc-body { overflow-wrap: anywhere; }
 .link-card strong { display: block; font-size: 16px; }
 .link-card small { display: block; color: var(--text-2); margin: 2px 0 12px; font-size: 13.5px; }
 .link-card a { display: flex; align-items: center; justify-content: center; gap: 8px; min-height: 44px; border-radius: 14px; background: var(--accent); color: #fff; text-decoration: none; font-weight: 600; font-size: 15px; }
@@ -176,7 +178,7 @@ svg { width: 22px; height: 22px; fill: none; stroke: currentColor; stroke-width:
 /* The dock is a flex child at the bottom: the thread stops exactly above it, so no message passes under a band. */
 .dock { position: relative; flex: none; z-index: 12; background: var(--bg); padding: 8px 22px max(14px, calc(var(--sab) - 6px)); }
 .dock > * { max-width: 760px; margin-left: auto; margin-right: auto; }
-.confirm { margin-bottom: 8px; border-radius: 22px; background: var(--card); border: 1px solid var(--line-2); box-shadow: var(--shadow); padding: 14px; animation: confirm-in .5s var(--spring) both; }
+.confirm { max-height: min(45vh, calc(var(--vh) - 140px)); overflow-y: auto; overscroll-behavior: contain; margin-bottom: 8px; border-radius: 22px; background: var(--card); border: 1px solid var(--line-2); box-shadow: var(--shadow); padding: 14px; animation: confirm-in .5s var(--spring) both; }
 @keyframes confirm-in { from { opacity: 0; transform: translateY(24px) scale(.96); } }
 .confirm.leaving { animation: confirm-out .28s var(--ease) both; }
 @keyframes confirm-out { to { opacity: 0; transform: translateY(16px) scale(.97); } }
@@ -204,9 +206,9 @@ svg { width: 22px; height: 22px; fill: none; stroke: currentColor; stroke-width:
 .composer { display: flex; align-items: flex-end; gap: 8px; }
 .plus-btn { width: 36px; height: 36px; border-radius: 50%; background: var(--bg-3); flex: none; margin-right: 6px; transition: transform .35s var(--spring), background .2s; }
 .plus-btn[aria-expanded="true"] { --pre: rotate(45deg); }
-.field { flex: 1; display: flex; align-items: flex-end; min-height: 44px; border-radius: 24px; background: var(--bg-2); border: 1px solid var(--line-2); padding: 3px 4px; transition: border-color .2s; }
+.field { flex: 1; min-width: 0; display: flex; align-items: flex-end; min-height: 44px; border-radius: 24px; background: var(--bg-2); border: 1px solid var(--line-2); padding: 3px 4px; transition: border-color .2s; }
 .field textarea:focus, .field textarea:focus-visible { outline: none; }
-textarea { flex: 1; resize: none; border: 0; outline: 0; background: transparent; color: var(--text); font: inherit; font-size: 16.5px; line-height: 1.4; padding: 8px 0; max-height: 150px; }
+textarea { flex: 1; min-width: 0; resize: none; border: 0; outline: 0; background: transparent; color: var(--text); font: inherit; font-size: 16.5px; line-height: 1.4; padding: 8px 0; max-height: clamp(36px, 20vh, 150px); }
 textarea::placeholder { color: var(--text-3); }
 .mic-btn { width: 36px; height: 36px; border-radius: 50%; flex: none; }
 .mic-btn.rec { background: var(--danger); color: #fff; animation: pulse 1.2s ease-in-out infinite; }
@@ -278,7 +280,7 @@ button.item:active { background: var(--line); }
 
 /* ------------------------------------------------------------ desktop / IDE: sidebar + centred chat + centred sheets */
 @media (min-width: 900px) {
-  .drawer { position: relative; transform: none; width: 300px; flex: none; z-index: 2; background: var(--bg-2); backdrop-filter: none; -webkit-backdrop-filter: none; }
+  .app .drawer { position: relative; transform: none; width: 300px; flex: none; z-index: 2; background: var(--bg-2); backdrop-filter: none; -webkit-backdrop-filter: none; }
   .scrim, .menu-btn { display: none; }
   .topbar { grid-template-columns: 52px 1fr 52px; }
   .sheet { left: 50%; right: auto; bottom: auto; top: 50%; width: min(560px, 92vw); max-height: min(82vh, 760px); border-radius: 24px; transform: translate(-50%, -46%) scale(.96); opacity: 0; pointer-events: none; transition: transform .45s var(--spring), opacity .25s; }
@@ -329,7 +331,13 @@ button.item:active { background: var(--line); }
   border: 0; box-shadow: var(--glass-shadow);
 }
 .app .drawer, .app .sheet { background: var(--glass-strong); }
-.app .drawer { position: fixed; border-right: 0; }
+.app .drawer { border-right: 0; }
+@media (max-width: 899px) { .app .drawer { position: fixed; } }
+@media (max-width: 420px) {
+  .dock { padding-inline: 10px; }
+  .composer { gap: 6px; }
+  .app .plus-btn { margin-right: 0; }
+}
 .app .sheet { position: fixed; }
 .app .plus-menu, .app .pop { position: absolute; }
 .app .pop { position: fixed; }

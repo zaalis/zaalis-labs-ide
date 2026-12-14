@@ -200,13 +200,46 @@ async fn run_child(
     let objective = child.objective.clone();
     let workspace = child.workspace.clone();
     let run = run_agent(Arc::clone(&session), child, history, child_cancel).await;
-    session.agent_cancels.lock().await.remove(&agent_id);
     let report = match &run {
         Ok(run) => Ok(run.report.clone()),
         Err(error) => Err(ZaalisError::new(error.code, error.message.clone())),
     };
     session.finish_agent(&agent_id, run).await;
+    session.agent_cancels.lock().await.remove(&agent_id);
     ChildOutcome { agent_id, label, objective, workspace, report }
+}
+
+async fn rollback_prepared(
+    session: &Arc<SessionInner>,
+    prepared: Vec<(AgentNode, Vec<Message>, CancellationToken)>,
+) {
+    for (child, _, child_cancel) in prepared {
+        child_cancel.cancel();
+        session
+            .finish_agent(&child.id, Err(ZaalisError::cancelled()))
+            .await;
+        session.agent_cancels.lock().await.remove(&child.id);
+        cleanup_isolated_workspace(&session.config.workspace, child.workspace.as_ref());
+    }
+}
+
+pub(crate) fn cleanup_isolated_workspace(
+    root_workspace: &Workspace,
+    workspace: Option<&AgentWorkspace>,
+) {
+    match workspace {
+        Some(AgentWorkspace::Worktree { path, .. }) => {
+            if let Ok(repo) = GitRepository::open(root_workspace.root()) {
+                if let Some(name) = Path::new(path).file_name().and_then(|v| v.to_str()) {
+                    let _ = repo.remove_worktree(name);
+                }
+            }
+        }
+        Some(AgentWorkspace::Snapshot { path }) => {
+            let _ = std::fs::remove_dir_all(path);
+        }
+        _ => {}
+    }
 }
 
 /// Launch a prepared child without waiting. It owns `permit` for its lifetime.
@@ -281,7 +314,7 @@ impl Tool for NativeSpawnTool {
     ) -> Result<ToolResult> {
         let args: SpawnInput = serde_json::from_value(input)?;
         let session = self.session.upgrade().ok_or_else(ZaalisError::cancelled)?;
-        if cancel.is_cancelled() || session.cancel.is_cancelled() {
+        if cancel.is_cancelled() || session.is_cancelled() {
             return Err(ZaalisError::cancelled());
         }
         // Background work owns a concurrency slot for its full lifetime. Failing
@@ -432,14 +465,29 @@ async fn run_all(
     inputs: Vec<SpawnInput>,
     cancel: &CancellationToken,
 ) -> Result<Vec<ChildOutcome>> {
+    use futures_util::stream::{self, StreamExt};
+
     let mut prepared = Vec::with_capacity(inputs.len());
     for input in inputs {
-        prepared.push(prepare_child(session, parent, input, cancel).await?);
+        match prepare_child(session, parent, input, cancel).await {
+            Ok(item) => prepared.push(item),
+            Err(error) => {
+                rollback_prepared(session, prepared).await;
+                return Err(error);
+            }
+        }
     }
-    Ok(futures_util::future::join_all(prepared.into_iter().map(
-        |(child, history, child_cancel)| run_child(Arc::clone(session), child, history, child_cancel),
-    ))
-    .await)
+    let limit = session.config.max_concurrency.max(1);
+    let mut indexed: Vec<(usize, ChildOutcome)> = stream::iter(prepared.into_iter().enumerate())
+        .map(|(index, (child, history, child_cancel))| {
+            let session = Arc::clone(session);
+            async move { (index, run_child(session, child, history, child_cancel).await) }
+        })
+        .buffer_unordered(limit)
+        .collect()
+        .await;
+    indexed.sort_by_key(|(index, _)| *index);
+    Ok(indexed.into_iter().map(|(_, outcome)| outcome).collect())
 }
 
 #[async_trait]
@@ -488,24 +536,32 @@ impl Tool for NativeBatchSpawnTool {
         let args: BatchInput = serde_json::from_value(input)?;
         args.validate()?;
         let session = self.session.upgrade().ok_or_else(ZaalisError::cancelled)?;
-        if cancel.is_cancelled() || session.cancel.is_cancelled() {
+        if cancel.is_cancelled() || session.is_cancelled() {
             return Err(ZaalisError::cancelled());
         }
         let BatchInput { tasks, review, background } = args;
 
         if background {
-            // Every slot is taken before any child exists, so a batch either
-            // starts whole or not at all.
+            // Every slot is taken before any child starts, and partial prepare failures
+            // roll back cleanly so a batch either starts whole or not at all.
             let mut permits = Vec::with_capacity(tasks.len());
             for _ in 0..tasks.len() {
                 permits.push(Arc::clone(&session.concurrency).try_acquire_owned().map_err(|_| {
                     ZaalisError::invalid("limite de sous-agents simultanés atteinte pour ce lot")
                 })?);
             }
+            let mut prepared = Vec::with_capacity(tasks.len());
+            for task in tasks {
+                match prepare_child(&session, &context.agent_id, task, &cancel).await {
+                    Ok(item) => prepared.push(item),
+                    Err(error) => {
+                        rollback_prepared(&session, prepared).await;
+                        return Err(error);
+                    }
+                }
+            }
             let mut launched = Vec::new();
-            for (task, permit) in tasks.into_iter().zip(permits) {
-                let (child, history, child_cancel) =
-                    prepare_child(&session, &context.agent_id, task, &cancel).await?;
+            for ((child, history, child_cancel), permit) in prepared.into_iter().zip(permits) {
                 launched.push(json!({"agent_id":child.id,"label":child.role.label,"workspace":child.workspace}));
                 run_in_background(Arc::clone(&session), child, history, child_cancel, permit);
             }

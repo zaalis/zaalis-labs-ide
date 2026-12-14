@@ -96,6 +96,97 @@ define_id!(
     CheckpointId,
     "ckpt"
 );
+define_id!(
+    /// One post on the shared swarm board.
+    BoardPostId,
+    "post"
+);
+define_id!(
+    /// One work thread on the swarm board.
+    ThreadId,
+    "thr"
+);
+define_id!(
+    /// One task tracked inside a swarm thread.
+    TaskId,
+    "tsk"
+);
+
+/// Normalized roster handle for a swarm participant.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct RosterName(String);
+
+impl RosterName {
+    /// Parse and validate a roster name.
+    ///
+    /// Trims surrounding whitespace, strips an optional leading `@`, and
+    /// requires 1..=24 ASCII characters starting with `a-z` or `0-9` followed
+    /// by `a-z`, `0-9`, `-`, or `_`. `"all"` is rejected.
+    pub fn parse(raw: &str) -> crate::Result<Self> {
+        let trimmed = raw.trim();
+        let normalized = trimmed.strip_prefix('@').unwrap_or(trimmed);
+        if normalized.is_empty() || normalized.len() > 24 {
+            return Err(crate::ZaalisError::invalid(
+                "roster name must be between 1 and 24 characters",
+            ));
+        }
+        if normalized == "all" {
+            return Err(crate::ZaalisError::invalid(
+                "roster name \"all\" is reserved",
+            ));
+        }
+        let mut bytes = normalized.bytes();
+        let first = bytes.next().unwrap_or_default();
+        if !(first.is_ascii_lowercase() || first.is_ascii_digit()) {
+            return Err(crate::ZaalisError::invalid(
+                "roster name must start with ASCII lowercase letter or digit",
+            ));
+        }
+        if !bytes
+            .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-' || byte == b'_')
+        {
+            return Err(crate::ZaalisError::invalid(
+                "roster name may only contain ASCII lowercase letters, digits, '-' or '_'",
+            ));
+        }
+        Ok(Self(normalized.to_owned()))
+    }
+
+    pub fn coordinator() -> Self {
+        Self("coordinator".to_owned())
+    }
+
+    pub fn monitor() -> Self {
+        Self("monitor".to_owned())
+    }
+
+    pub fn is_reserved_worker_name(&self) -> bool {
+        self.0 == "coordinator" || self.0.starts_with("coordinator-") || self.0 == "all"
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl fmt::Display for RosterName {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl From<&str> for RosterName {
+    fn from(value: &str) -> Self {
+        Self(value.to_owned())
+    }
+}
+
+impl From<String> for RosterName {
+    fn from(value: String) -> Self {
+        Self(value)
+    }
+}
 
 #[cfg(test)]
 mod tests {

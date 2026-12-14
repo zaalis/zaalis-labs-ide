@@ -44,6 +44,21 @@ CREATE TABLE IF NOT EXISTS actions (
   irreversible INTEGER NOT NULL DEFAULT 0, status TEXT NOT NULL, result TEXT,
   call_id TEXT, run_id TEXT, created_at INTEGER NOT NULL, decided_at INTEGER);
 CREATE INDEX IF NOT EXISTS actions_user ON actions(user_id, status);
+CREATE TABLE IF NOT EXISTS missions (
+  id TEXT PRIMARY KEY, user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  glyph_id TEXT NOT NULL REFERENCES glyphs(id) ON DELETE CASCADE, reason TEXT NOT NULL,
+  status TEXT NOT NULL DEFAULT 'queued', checkpoint TEXT NOT NULL DEFAULT '{}',
+  created_at INTEGER NOT NULL);
+CREATE INDEX IF NOT EXISTS missions_glyph ON missions(glyph_id, status, created_at);
+CREATE TABLE IF NOT EXISTS inbox_rules (
+  id TEXT PRIMARY KEY, user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  glyph_id TEXT NOT NULL REFERENCES glyphs(id) ON DELETE CASCADE,
+  query TEXT NOT NULL, instruction TEXT NOT NULL, cursor INTEGER NOT NULL,
+  next_check INTEGER NOT NULL, page_token TEXT, scan_until INTEGER);
+CREATE INDEX IF NOT EXISTS inbox_due ON inbox_rules(next_check);
+CREATE TABLE IF NOT EXISTS inbox_seen (
+  rule_id TEXT NOT NULL REFERENCES inbox_rules(id) ON DELETE CASCADE,
+  message_id TEXT NOT NULL, seen_at INTEGER NOT NULL, PRIMARY KEY(rule_id, message_id));
 CREATE TABLE IF NOT EXISTS jobs (
   id TEXT PRIMARY KEY, user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
   glyph_id TEXT NOT NULL REFERENCES glyphs(id) ON DELETE CASCADE, kind TEXT NOT NULL,
@@ -73,6 +88,9 @@ function open(dataDir) {
   fs.mkdirSync(dataDir, { recursive: true });
   db = new DatabaseSync(path.join(dataDir, 'glyphes.db'));
   db.exec(SCHEMA);
+  if (!db.prepare('PRAGMA table_info(actions)').all().some(column => column.name === 'run_id')) {
+    db.exec('ALTER TABLE actions ADD COLUMN run_id TEXT');
+  }
   return db;
 }
 const q = (sql) => db.prepare(sql);

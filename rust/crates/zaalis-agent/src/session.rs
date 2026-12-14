@@ -27,6 +27,7 @@ pub enum SessionRunMode {
     Chat,
     Team,
     Plan,
+    Swarm,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -56,6 +57,8 @@ pub struct SessionConfig {
     pub max_concurrency: usize,
     pub usage_store: Option<Arc<zaalis_store::Store>>,
     pub extensions: Option<Arc<zaalis_extensions::ExtensionRuntime>>,
+    pub checkpoints: Option<zaalis_checkpoint::CheckpointStore>,
+    pub swarm_config: crate::swarm::SwarmConfig,
 }
 
 impl SessionConfig {
@@ -72,6 +75,8 @@ impl SessionConfig {
             max_concurrency: 8,
             usage_store: None,
             extensions: None,
+            checkpoints: None,
+            swarm_config: crate::swarm::SwarmConfig::default(),
         }
     }
 }
@@ -86,13 +91,16 @@ pub(crate) struct SessionInner {
     pub tools: Arc<ToolRuntime>,
     pub interactions: Arc<InteractionHub>,
     pub events: Arc<EventBus>,
-    pub cancel: CancellationToken,
+    turn_cancel: std::sync::Mutex<CancellationToken>,
+    pub(crate) shutdown_cancel: CancellationToken,
     pub concurrency: Arc<Semaphore>,
     pub agent_cancels: Mutex<HashMap<AgentId, CancellationToken>>,
     pub background_wakeup: tokio::sync::Notify,
+    pub state_notify: tokio::sync::Notify,
     pub hook_agents: Mutex<HashSet<AgentId>>,
     pub plan_mode: AtomicBool,
     pub envelope: Mutex<crate::envelope::Envelope>,
+    pub swarm: Option<Arc<crate::swarm::SwarmRuntime>>,
     hook_session_started: AtomicBool,
     hook_stopped: AtomicBool,
     hook_session_ended: AtomicBool,
@@ -113,6 +121,8 @@ impl AgentSession {
         let events = Arc::new(EventBus::new(config.session_id.clone(), 4_096));
         let max_concurrency = config.max_concurrency.max(1);
         let initial_plan = config.mode == SessionRunMode::Plan;
+        let is_swarm = config.mode == SessionRunMode::Swarm;
+        let swarm = is_swarm.then(|| Arc::new(crate::swarm::SwarmRuntime::new(config.swarm_config.clone())));
         let inner = Arc::new(SessionInner {
             config,
             tree: Mutex::new(AgentTree::new()),
@@ -122,13 +132,16 @@ impl AgentSession {
             tools,
             interactions: Arc::new(InteractionHub::default()),
             events,
-            cancel: CancellationToken::new(),
+            turn_cancel: std::sync::Mutex::new(CancellationToken::new()),
+            shutdown_cancel: CancellationToken::new(),
             concurrency: Arc::new(Semaphore::new(max_concurrency)),
             agent_cancels: Mutex::new(HashMap::new()),
             background_wakeup: tokio::sync::Notify::new(),
+            state_notify: tokio::sync::Notify::new(),
             hook_agents: Mutex::new(HashSet::new()),
             plan_mode: AtomicBool::new(initial_plan),
             envelope: Mutex::new(crate::envelope::Envelope::default()),
+            swarm,
             hook_session_started: AtomicBool::new(false),
             hook_stopped: AtomicBool::new(false),
             hook_session_ended: AtomicBool::new(false),
@@ -158,7 +171,18 @@ impl AgentSession {
             .tools
             .register(NativePlanTool::new(Arc::downgrade(&inner), false))
             .expect("register exit_plan_mode tool");
+        if is_swarm {
+            crate::swarm::register_swarm_tools(&inner.tools, Arc::downgrade(&inner))
+                .expect("register swarm tools");
+        }
         Self { inner }
+    }
+
+    pub fn swarm(&self) -> Option<crate::swarm::SwarmHandle> {
+        self.inner
+            .swarm
+            .as_ref()
+            .map(|swarm| crate::swarm::SwarmHandle::new(Arc::clone(swarm), Arc::clone(&self.inner)))
     }
 
     pub fn id(&self) -> &SessionId {
@@ -202,11 +226,27 @@ impl AgentSession {
         {
             return Err(ZaalisError::invalid("snapshot avec identités incohérentes"));
         }
-        let interrupted: Vec<_> = snapshot.tree.iter().filter(|node| !node.state.is_terminal()).map(|node| node.id.clone()).collect();
+        let interrupted: Vec<_> = snapshot
+            .tree
+            .iter()
+            .filter(|node| !node.state.is_terminal())
+            .map(|node| node.id.clone())
+            .collect();
         for id in interrupted {
             if let Some(node) = snapshot.tree.get_mut(&id) {
-                node.state = AgentState::Failed { error: "Exécution interrompue par l'arrêt du moteur. La conversation et les résultats sauvegardés sont disponibles pour reprise.".into() };
-                node.finished_at_ms = Some(now_ms());
+                if self.inner.swarm.is_some()
+                    && matches!(
+                        node.state,
+                        AgentState::Sleeping | AgentState::Stopped | AgentState::Running | AgentState::Pending
+                    )
+                {
+                    node.state = AgentState::Stopped;
+                } else {
+                    node.state = AgentState::Failed {
+                        error: "Exécution interrompue par l'arrêt du moteur. La conversation et les résultats sauvegardés sont disponibles pour reprise.".into(),
+                    };
+                    node.finished_at_ms = Some(now_ms());
+                }
             }
         }
         for history in snapshot.histories.values_mut() { crate::context::repair_interrupted_tools(history); }
@@ -217,12 +257,20 @@ impl AgentSession {
         self.inner
             .plan_mode
             .store(snapshot.plan_mode, Ordering::SeqCst);
+        if let (Some(ref swarm), Some(ref store)) = (&self.inner.swarm, &self.inner.config.usage_store) {
+            swarm.restore_from_store(&self.inner, store).await?;
+        }
         Ok(())
     }
 
     pub fn resume_event_sequence(&self, seq: u64) { self.inner.events.resume_sequence(seq); }
 
-    pub async fn add_root(&self, node: AgentNode) -> Result<AgentId> {
+    pub async fn add_root(&self, mut node: AgentNode) -> Result<AgentId> {
+        if self.inner.config.mode == SessionRunMode::Plan
+            || node.permissions.mode == zaalis_core::PermissionMode::Plan
+        {
+            node.plan_mode = true;
+        }
         let agent = node.clone();
         let id = self
             .inner
@@ -279,6 +327,8 @@ impl AgentSession {
         if !matches!(
             node.state,
             AgentState::Pending
+                | AgentState::Sleeping
+                | AgentState::Stopped
                 | AgentState::Done
                 | AgentState::Failed { .. }
                 | AgentState::Cancelled
@@ -369,12 +419,56 @@ impl AgentSession {
         target: Option<AgentId>,
     ) -> Result<Usage> {
         let _turn = self.inner.turn_lock.lock().await;
+        let turn_cancel = self.inner.refresh_turn_cancel();
+        let result = self
+            .run_turn_inner(prompt, images, target, turn_cancel)
+            .await;
+        match &result {
+            Ok(usage) => {
+                self.inner.events.emit(Event::TurnCompleted {
+                    usage: *usage,
+                    summary: None,
+                });
+            }
+            Err(error) => {
+                self.inner.events.emit(Event::SessionError {
+                    code: error.code.as_str().to_owned(),
+                    message: error.message.clone(),
+                });
+                let usage = self.inner.tree.lock().await.total_usage();
+                self.inner.events.emit(Event::TurnCompleted {
+                    usage,
+                    summary: Some(error.message.clone()),
+                });
+            }
+        }
+        result
+    }
+
+    async fn run_turn_inner(
+        &self,
+        prompt: String,
+        images: Vec<zaalis_providers::ImagePart>,
+        target: Option<AgentId>,
+        turn_cancel: CancellationToken,
+    ) -> Result<Usage> {
         if prompt.trim().is_empty() {
             return Err(ZaalisError::invalid("prompt vide"));
         }
         self.inner.events.emit(Event::TurnStarted {
             prompt: prompt.clone(),
         });
+        if let Some(ref swarm) = self.inner.swarm {
+            {
+                let mut e = self.inner.envelope.lock().await;
+                e.spent = 0;
+                e.reserved = 0;
+            }
+            swarm
+                .start_or_prompt_turn(&self.inner, prompt, images, target, &turn_cancel)
+                .await?;
+            return Ok(self.inner.tree.lock().await.total_usage());
+        }
         self.prepare_turn(&prompt, images, target).await?;
         // The shared envelope bounds the branches of ONE turn. Seeding it with the
         // whole conversation's usage made every turn fail with budget_exceeded
@@ -446,7 +540,7 @@ impl AgentSession {
                     )));
                 }
                 let inner = Arc::clone(&self.inner);
-                let cancel = self.inner.cancel.child_token();
+                let cancel = turn_cancel.child_token();
                 self.inner
                     .agent_cancels
                     .lock()
@@ -466,7 +560,7 @@ impl AgentSession {
                 if !self.inner.agent_cancels.lock().await.is_empty() {
                     tokio::select! {
                         _ = self.inner.background_wakeup.notified() => {},
-                        _ = self.inner.cancel.cancelled() => return Err(ZaalisError::cancelled()),
+                        _ = turn_cancel.cancelled() => return Err(ZaalisError::cancelled()),
                     }
                     continue;
                 }
@@ -485,12 +579,7 @@ impl AgentSession {
             self.inner.agent_cancels.lock().await.remove(&id);
         }
 
-        let usage = self.inner.tree.lock().await.total_usage();
-        self.inner.events.emit(Event::TurnCompleted {
-            usage,
-            summary: None,
-        });
-        Ok(usage)
+        Ok(self.inner.tree.lock().await.total_usage())
     }
 
     pub fn decide_permission(
@@ -533,7 +622,7 @@ impl AgentSession {
                 .await;
             }
         }
-        self.inner.cancel.cancel();
+        self.inner.current_cancel().cancel();
         self.inner.interactions.cancel_all();
         let changed = {
             let mut tree = self.inner.tree.lock().await;
@@ -546,6 +635,7 @@ impl AgentSession {
         for agent_id in changed {
             self.inner.events.emit(Event::AgentCancelled { agent_id });
         }
+        self.inner.state_notify.notify_waiters();
     }
 
     pub async fn end(&self) -> Result<()> {
@@ -589,7 +679,14 @@ impl AgentSession {
                 agent_id: agent_id.clone(),
             });
         }
+        self.inner.state_notify.notify_waiters();
         Ok(changed)
+    }
+
+    pub async fn close(&self) -> Result<()> {
+        self.inner.shutdown_cancel.cancel();
+        self.cancel().await;
+        self.end().await
     }
 
     async fn prepare_turn(
@@ -654,6 +751,23 @@ impl AgentSession {
 }
 
 impl SessionInner {
+    pub(crate) fn current_cancel(&self) -> CancellationToken {
+        self.turn_cancel
+            .lock()
+            .expect("turn_cancel lock poisoned")
+            .clone()
+    }
+
+    pub(crate) fn refresh_turn_cancel(&self) -> CancellationToken {
+        let token = self.shutdown_cancel.child_token();
+        *self.turn_cancel.lock().expect("turn_cancel lock poisoned") = token.clone();
+        token
+    }
+
+    pub(crate) fn is_cancelled(&self) -> bool {
+        self.shutdown_cancel.is_cancelled() || self.current_cancel().is_cancelled()
+    }
+
     pub(crate) async fn checkpoint_history(&self, id: &AgentId, history: &[Message]) {
         self.histories.lock().await.insert(id.clone(), history.to_vec());
     }
@@ -700,6 +814,7 @@ impl SessionInner {
                 });
             }
         }
+        self.state_notify.notify_waiters();
     }
     pub async fn set_state(&self, agent_id: &AgentId, state: AgentState) {
         if let Some(node) = self.tree.lock().await.get_mut(agent_id) {
@@ -709,6 +824,7 @@ impl SessionInner {
             agent_id: agent_id.clone(),
             state,
         });
+        self.state_notify.notify_waiters();
     }
 
     pub async fn update_usage(&self, agent_id: &AgentId, usage: Usage) {
@@ -730,6 +846,8 @@ impl SessionInner {
         if let Some(shared) = self.tree.lock().await.get_mut(&node.id) {
             shared.permissions = node.permissions.clone();
             shared.budget = node.budget;
+            shared.plan_mode = node.plan_mode;
+            shared.saved_permission_mode = node.saved_permission_mode;
         }
     }
 }

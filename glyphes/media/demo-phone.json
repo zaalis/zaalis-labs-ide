@@ -1,0 +1,36 @@
+{
+  "clock": "23:30",
+  "size": [
+    390,
+    844
+  ],
+  "safe": {
+    "top": 47,
+    "bottom": 34,
+    "left": 0,
+    "right": 0
+  },
+  "dpr": 3,
+  "frames": 2660,
+  "marks": {
+    "mails:type": 1.35,
+    "mails:sent": 4.4,
+    "mails:answer": 6.65,
+    "reply:type": 9.8,
+    "reply:sent": 13.317,
+    "reply:card": 14.467,
+    "reply:ok": 17.117,
+    "reply:done": 18.25,
+    "agenda:type": 20.6,
+    "agenda:sent": 23.017,
+    "agenda:card": 24.183,
+    "agenda:ok": 26.633,
+    "agenda:done": 27.783,
+    "drawer:open": 29.833,
+    "jade:open": 32.683,
+    "veille:type": 34.733,
+    "veille:sent": 39.433,
+    "veille:done": 41.733,
+    "end": 44.333
+  }
+}

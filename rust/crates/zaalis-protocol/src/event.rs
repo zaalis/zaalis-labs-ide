@@ -11,8 +11,9 @@
 
 use serde::{Deserialize, Serialize};
 use zaalis_core::{
-    AgentId, AgentNode, AgentState, CheckpointId, ProviderId, RequestId, Segment, SegmentId,
-    SessionId, ToolCallId, Usage,
+    AgentId, AgentNode, AgentState, BoardPost, CheckpointId, ModelBinding, ProviderId, RequestId,
+    RosterName, Segment, SegmentId, SessionId, SwarmGoal, SwarmTask, SwarmThread, ToolCallId,
+    Usage,
 };
 
 /// One event, stamped with its position in the session stream.
@@ -208,6 +209,43 @@ pub enum Event {
     },
     /// Something went wrong outside any single agent.
     SessionError { code: String, message: String },
+    /// Broadcast receiver lagged and skipped frames; client should resync from `resume_from_seq`.
+    StreamLagged { skipped: u64, resume_from_seq: u64 },
+
+    // ── Swarm ────────────────────────────────────────────────────────────
+    SwarmGoalUpdated { goal: SwarmGoal },
+    BoardPosted { post: BoardPost },
+    ThreadUpdated { thread: SwarmThread },
+    TaskUpdated { task: SwarmTask },
+    AgentActivityUpdated {
+        agent_id: AgentId,
+        activity: String,
+    },
+    AgentModelSwitched {
+        agent_id: AgentId,
+        previous: ModelBinding,
+        current: ModelBinding,
+        reason: String,
+    },
+    WatchdogTriggered {
+        target: RosterName,
+        idle_ms: u64,
+        reason: String,
+    },
+    MergeQueued {
+        agent_id: AgentId,
+        branch: String,
+        position: u32,
+    },
+    MergeCompleted {
+        agent_id: AgentId,
+        files: u32,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        commit: Option<String>,
+        ok: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        error: Option<String>,
+    },
 }
 
 impl Event {
@@ -221,7 +259,11 @@ impl Event {
             | Event::AgentCancelled { agent_id }
             | Event::PermissionRequested { agent_id, .. }
             | Event::ClarificationRequested { agent_id, .. }
-            | Event::DiffAvailable { agent_id, .. } => Some(agent_id.clone()),
+            | Event::DiffAvailable { agent_id, .. }
+            | Event::AgentActivityUpdated { agent_id, .. }
+            | Event::AgentModelSwitched { agent_id, .. }
+            | Event::MergeQueued { agent_id, .. }
+            | Event::MergeCompleted { agent_id, .. } => Some(agent_id.clone()),
             Event::SegmentStarted { segment } => Some(segment.agent_id.clone()),
             Event::BudgetExhausted { agent_id, .. }
             | Event::UsageUpdated { agent_id, .. }
@@ -259,6 +301,16 @@ impl Event {
             Event::UsageUpdated { .. } => "usage_updated",
             Event::ProviderError { .. } => "provider_error",
             Event::SessionError { .. } => "session_error",
+            Event::StreamLagged { .. } => "stream_lagged",
+            Event::SwarmGoalUpdated { .. } => "swarm_goal_updated",
+            Event::BoardPosted { .. } => "board_posted",
+            Event::ThreadUpdated { .. } => "thread_updated",
+            Event::TaskUpdated { .. } => "task_updated",
+            Event::AgentActivityUpdated { .. } => "agent_activity_updated",
+            Event::AgentModelSwitched { .. } => "agent_model_switched",
+            Event::WatchdogTriggered { .. } => "watchdog_triggered",
+            Event::MergeQueued { .. } => "merge_queued",
+            Event::MergeCompleted { .. } => "merge_completed",
         }
     }
 }
@@ -579,6 +631,87 @@ mod tests {
             Event::SessionError {
                 code: "internal".into(),
                 message: "boom".into(),
+            },
+            Event::StreamLagged {
+                skipped: 3,
+                resume_from_seq: 42,
+            },
+            Event::SwarmGoalUpdated {
+                goal: SwarmGoal {
+                    title: "Swarm".into(),
+                    objective: "Implement".into(),
+                    updated_at_ms: 1,
+                },
+            },
+            Event::BoardPosted {
+                post: BoardPost {
+                    id: zaalis_core::BoardPostId::from_raw("post_1"),
+                    seq: 1,
+                    author: RosterName::coordinator(),
+                    kind: zaalis_core::PostKind::Brief,
+                    mentions: vec![zaalis_core::MentionTarget::All],
+                    thread_id: None,
+                    task_id: None,
+                    body: "Go".into(),
+                    artifacts: Vec::new(),
+                    ts_ms: 1,
+                },
+            },
+            Event::ThreadUpdated {
+                thread: SwarmThread {
+                    id: zaalis_core::ThreadId::from_raw("thr_1"),
+                    title: "Core".into(),
+                    description: "Core work".into(),
+                    status: zaalis_core::ThreadStatus::Moving,
+                    task_ids: Vec::new(),
+                    created_at_ms: 1,
+                    updated_at_ms: 1,
+                },
+            },
+            Event::TaskUpdated {
+                task: SwarmTask {
+                    id: zaalis_core::TaskId::from_raw("tsk_1"),
+                    thread_id: zaalis_core::ThreadId::from_raw("thr_1"),
+                    title: "Task".into(),
+                    description: "Do".into(),
+                    acceptance_criteria: "Tests".into(),
+                    assignee: None,
+                    reviewer: None,
+                    status: zaalis_core::TaskStatus::Open,
+                    depends_on: Vec::new(),
+                    files_owned: Vec::new(),
+                    artifact_refs: Vec::new(),
+                    version: 1,
+                    created_at_ms: 1,
+                    updated_at_ms: 1,
+                },
+            },
+            Event::AgentActivityUpdated {
+                agent_id: AgentId::from_raw("agt_a"),
+                activity: "Read lib.rs".into(),
+            },
+            Event::AgentModelSwitched {
+                agent_id: AgentId::from_raw("agt_a"),
+                previous: ModelBinding::new(ProviderId::Mistral, None),
+                current: ModelBinding::new(ProviderId::Claude, None),
+                reason: "quota".into(),
+            },
+            Event::WatchdogTriggered {
+                target: RosterName::coordinator(),
+                idle_ms: 90_000,
+                reason: "stall".into(),
+            },
+            Event::MergeQueued {
+                agent_id: AgentId::from_raw("agt_a"),
+                branch: "zaalis/swarm/a".into(),
+                position: 1,
+            },
+            Event::MergeCompleted {
+                agent_id: AgentId::from_raw("agt_a"),
+                files: 2,
+                commit: None,
+                ok: true,
+                error: None,
             },
         ];
 
