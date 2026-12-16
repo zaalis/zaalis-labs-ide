@@ -284,3 +284,101 @@ Les ~430 ms viennent surtout du démarrage d'un PowerShell pour `release_inputs`
 - L'effet d'une consigne sur un vrai modèle : le pilote du test est scripté.
 - Les sous-agents ne reçoivent pas les consignes. C'est voulu, mais ce n'est pas testé en équipe Rust de bout en bout.
 - Linux et macOS : pas de crochets de reprise en main. Le reste (file, interruption) ne dépend pas de la plateforme, et les tests e2e passent par le faux bureau HTTP.
+
+## Lot 3 — moteur natif Windows `zaalis-computerd` (2026-12-16)
+
+### Ce qui a changé
+
+- Nouvelle crate `rust/crates/zaalis-computerd`. C'est un processus permanent qui reçoit et renvoie du JSON par lignes sur stdin/stdout : `{"id","action"}` → `{"id","result"}`, et `{"cancel":id}` pour un arrêt. `unsafe` n'est permis que dans cette crate (`#![allow(unsafe_code)]`) ; le reste du workspace garde `deny`.
+  - Il reprend le script du pont PowerShell (`BRIDGE_SCRIPT`), avec les mêmes champs, les mêmes erreurs et les mêmes délais entre gestes : status, request_permissions, cursor_position, move, click, double_click, triple_click, drag, scroll, type, key, hold_key, mouse_down, mouse_up, release_inputs, observe, inspect, wait, batch, et `after`.
+  - Entrées : `SendInput`, dont la réponse est vérifiée (« input-blocked: SendInput a insere X/Y evenements »). Frappe en unités UTF-16 avec `KEYEVENTF_UNICODE`, par paquets de 64. Drapeau « étendu » pour les flèches. `VkKeyScanW` pour les caractères.
+  - Protections reprises telles quelles :
+    - champ mot de passe, détecté par `ES_PASSWORD` et par `IsPassword` d'UIA → `password-field` pour `type`, et pour les touches qui écrivent ou collent ;
+    - cible sensible (`guard`) : élément sous le point ou élément qui a le focus, plus 3 parents → `sensitive-target` ;
+    - fenêtre administrateur (niveaux d'intégrité) → `input-blocked-elevated` ;
+    - lot interrompu si une autre application passe au premier plan → `foreground-changed`.
+  - Perception :
+    - écrans par `EnumDisplayMonitors` (principal d'abord) ;
+    - processus en `PER_MONITOR_AWARE_V2` : coordonnées en pixels physiques sur chaque écran ;
+    - capture GDI `BitBlt`, réduction par moyenne de zone, PNG maison (flate2) ;
+    - signature 64×36, identique à celle du pont ;
+    - OCR `Windows.Media.Ocr`, moteur créé une seule fois ;
+    - arbre UIA par une requête de cache (`ElementFromHandleBuildCache`, parcours en largeur, mêmes limites : 220 éléments, 5000 nœuds, 2,5 s) ;
+    - `open_windows`.
+  - Chaque requête a son propre thread COM (MTA) : un `cancel` coupe un `hold_key`, un `drag` ou un `wait` en cours de route, et relâche ce qui était tenu.
+- `src/runtime/windows-computerd.js` (nouveau) : client du moteur.
+  - Il est lancé à la première action et ne retient pas Node quand il est inactif.
+  - Un arrêt envoie `cancel`. Un délai dépassé renvoie une erreur `timeout`. Un plantage répond `computerd-exited` à toutes les requêtes en cours, puis le moteur redémarre à la requête suivante.
+  - Après 3 plantages en 60 s, PowerShell prend le relais.
+- `src/runtime/windows-computer.js` : `call()` passe par le moteur natif pour les actions qu'il porte. Le reste (lancement d'application, presse-papiers, menus, halo) reste sur PowerShell, comme un lot qui contient l'une de ces actions.
+  - Après un plantage, une lecture est redemandée à PowerShell.
+  - Un geste ne l'est pas, car il a peut-être déjà eu lieu : le modèle reçoit « inspect before retrying ».
+- Retour à PowerShell :
+  - réglage **Paramètres › Utiliser l'ancien moteur PowerShell** (`computerPowerShellEngine`), transmis par `AutomationManager.start({engine})` à chaque action, y compris au `release_inputs` qui suit un arrêt ;
+  - ou la variable `ZAALIS_COMPUTER_ENGINE=powershell`.
+- Empaquetage :
+  - `npm run build:cli` compile `-p zaalis-computerd` ;
+  - `scripts/stage-rust-binaries.ps1` copie `zaalis-computerd.exe` dans `native/dist` ;
+  - `native/installer.iss` l'installe et l'arrête avant une mise à jour (`taskkill`) ;
+  - `native/build_installer.bat` vérifie sa présence ;
+  - `scripts/release/manifest.js` l'inclut.
+- Licences : `docs/third-party/zaalis-computerd.md`. Toutes les dépendances sont sous MIT, Apache-2.0, Unlicense, Zlib ou 0BSD ; aucune GPL, AGPL ni FSL.
+- `scripts/live-agent/test-app.ps1` : un champ masqué « Secret » et un bouton « Supprimer » inoffensif (un compteur), pour les tests de garde.
+- README : une ligne.
+
+### Écarts avec le plan
+
+- **Capture GDI (`BitBlt`) au lieu de Windows Graphics Capture.** C'est ce que fait le pont PowerShell (`CopyFromScreen`) : le résultat est le même, au pixel près, et une capture complète en 4K ne coûte que quelques dizaines de ms. WGC servira au flux continu du lot 6 si c'est nécessaire.
+- **Pas d'abonnement aux événements UIA, ni d'actions par motifs `Invoke` / `SetValue`.** Le plan les marque comme optionnels. Ils ne sont pas faits ici, et aucun nouveau chemin d'action n'est ajouté : seuls les gestes existants, avec leurs gardes.
+- Les noms des éléments viennent du client UIA moderne (COM), et non plus du client .NET. Pour un contrôle WinForms qui déclare un `AccessibleName`, le moteur natif renvoie ce nom, celui que lit le Narrateur : « Libellé Courriel » pour l'étiquette, « Courriel » pour le champ. Le client .NET renvoyait le texte de l'étiquette (« Courriel ») et ne voyait pas les champs. Le moteur natif voit plus de contrôles : par exemple le champ masqué, marqué `password: true`. Une case à cocher WinForms y apparaît comme `CheckBox` au lieu de `Button`. Le pilote du banc (`fieldNear`) cherche donc d'abord un champ qui porte le nom demandé.
+
+### Mesures
+
+| | PowerShell (lot 2) | natif (lot 3) |
+|---|---|---|
+| `cursor_position`, médiane sur 20 | 427 à 445 ms | **0,1 à 0,3 ms** |
+| `inspect` complet (image, OCR, UIA), application de test 4K, médiane sur 7 | 1185 à 1326 ms | **176 à 230 ms** |
+| arrêt d'un `hold_key` Maj jusqu'au relâchement, 5 essais | médiane 499 ms | **médiane 1 ms** |
+| banc, 10 tâches × 3 passages, somme des médianes | 31,7 s | **12,9 s** |
+| banc, tours de modèle | 35 | 35 |
+| banc, réussite | 30/30 | 30/30 |
+
+Rapport : `docs/reports/live-agent-bench/lot3.json`. Par tâche, en médiane : app_validate 2343 → 821 ms, calc_multiply 2334 → 573 ms, app_dialog_batch 3143 → 1600 ms.
+
+Banc sur le secours PowerShell (`ZAALIS_COMPUTER_ENGINE=powershell`, 1 passage) : 8/10 au premier essai. Les deux échecs viennent de la reprise en main du lot 2 : « l'utilisateur a pris la main (il a bougé la souris) ». La vraie souris a bougé pendant l'essai. Relancées seules (2 passages), les deux tâches réussissent 2/2.
+
+### Tests
+
+- `test/computer-contract.test.js` (nouveau, `ZAALIS_DESKTOP_TESTS=1`), écrit avant le moteur, qui fait la même séquence sur les deux moteurs dans l'application de test :
+  - status, move/cursor, inspect, observe, clic, frappe « Zoé ✓ », touche inconnue, Ctrl+Maj+K, champ masqué (`password-field` pour `type` et `key`), clic gardé sur « Supprimer » (`sensitive-target`, le compteur reste à 0), clic non gardé (le compteur passe à 1), `hold_key`, `release_inputs`, `scroll`, `drag`, `mouse_down`/`mouse_up`, `batch` avec `expect_window` et `after`, puis l'état final de l'application ;
+  - les formes des réponses sont comparées entre moteurs. Les cibles sont repérées une fois dans l'arbre natif, puisque le client .NET ne voit pas le champ masqué ;
+  - lot interrompu par une autre fenêtre (`foreground-changed`), sur les deux moteurs ;
+  - vitesse du moteur natif (`cursor_position` < 20 ms, `inspect` < 400 ms).
+  - **3/3 réussis sur ce PC.**
+- `test/windows-computerd.test.js` (nouveau, avec un faux moteur `test/fixtures/fake-computerd.js`) : réponses par numéro, arrêt (`cancel` envoyé, le moteur reste utilisable), délai dépassé, plantage (requêtes en cours, redémarrage, retrait après 3 plantages), choix des actions natives.
+- `test/automation-manager.test.js` (+1) : le choix du moteur accompagne chaque action.
+- Rust : `png` (décodage vérifié), `resample` (2), `keys` (noms, F1 à F24, modificateurs, touches qui écrivent), `uia` (rôles et classes héritées).
+- Tests de bureau existants, qui passent maintenant par le moteur natif par défaut : **4/4 réussis** (lot interrompu, arrêt d'une touche tenue, état stable et `wait_for`, consigne urgente et reprise en main). Lancés en même temps que le contrat, deux tests échouent parce que les fenêtres se disputent le premier plan : il faut `--test-concurrency=1`, et en série c'est 7/7.
+- Suites :
+  - `cargo test --workspace` : 551 réussis, 0 échec, 8 ignorés ;
+  - `npm test` : 308 tests, 296 réussis, 10 ignorés, 2 échecs, décrits dans « Constats ».
+
+### Constats
+
+- `test/conversation-runtime.test.js` échoue aujourd'hui sur ce PC, **et de la même façon sur `main` et sur le commit du lot 2** (vérifié dans des copies temporaires). La compétence « opale » apparaît puis disparaît entre deux tours : l'application Opale ouverte sur ce PC change la liste des compétences, donc la révision, et `RustAgentBridge` repart sur une nouvelle session. Le problème vient de l'environnement, pas du lot 3. Il passait au lot 2, sans doute parce qu'Opale n'était pas ouverte.
+- Second échec : `findAgentd supports the installed side-by-side layout` échoue seulement quand `ZAALIS_AGENTD_PATH` est défini. Il faut le définir pour tester le démon de la branche, car `native/dist/zaalis-agentd.exe` date du 29 novembre. Sans cette variable, le test passe.
+
+### « Validé quand »
+
+- `cursor_position` < 20 ms : **oui**, 0,1 à 0,3 ms.
+- `inspect` < 400 ms : **oui**, 176 à 230 ms sur l'application de test en 4K.
+- Mêmes actions et mêmes réponses : **oui**, pour les 19 actions natives, par le test de contrat. Les deux autres actions (`activate_app`, presse-papiers, menus) passent toujours par PowerShell.
+- PowerShell en secours : **oui**, par le réglage, par la variable, en cas de binaire absent et après des plantages répétés. Le banc complet tourne sur les deux moteurs.
+
+### Non vérifié
+
+- **Mise à l'échelle 150 % et deux écrans** : l'écran de ce PC est unique, en 4K à 100 %. Le code gère plusieurs écrans et le DPI par écran, mais seulement sur ce PC. C'est un essai manuel.
+- **L'installateur** n'a pas été construit : il manque Inno Setup et les autres binaires. Seuls les scripts sont modifiés.
+- Une fenêtre réellement administrateur (`input-blocked-elevated`) : le code est repris du pont, mais pas essayé.
+- Les sessions Windows verrouillées ou le bureau sécurisé (UAC), où `SendInput` est refusé : le contrôle de la réponse est en place, mais pas essayé.
+- Linux et macOS : rien ne change à l'exécution, et le client JS ne démarre le moteur que sous Windows. La crate ne compile son module `win` que sous Windows : `cargo check -p zaalis-computerd --target x86_64-apple-darwin` passe sans avertissement. Linux n'a pas été vérifié : sa cible n'est pas installée ici.

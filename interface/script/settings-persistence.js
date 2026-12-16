@@ -14,7 +14,8 @@
         'gguf-variant-select':['ggufVariant','runtime'],
         'settings-default-folder':['defaultProjectFolder'], 'settings-reopen-toggle':['reopenLastProject','boolean'],
         'settings-autoupdate-toggle':['autoCheckUpdates','boolean'],
-        'settings-computer-confirm-toggle':['computerConfirmSensitive','boolean'],'settings-channel-select':['updateChannel']
+        'settings-computer-confirm-toggle':['computerConfirmSensitive','boolean'],
+        'settings-computer-engine-toggle':['computerPowerShellEngine','boolean'],'settings-channel-select':['updateChannel']
     };
     const confirmed = new Map();
     let queue = Promise.resolve();

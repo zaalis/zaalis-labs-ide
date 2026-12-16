@@ -22,7 +22,7 @@ function files(directory) {
   });
 }
 async function main() {
-  const names = ['zaalis.exe', 'zaalis-server.exe', 'zaalis-agentd.exe', 'zaalis-cli.exe', 'zaalis-terminal.exe'];
+  const names = ['zaalis.exe', 'zaalis-server.exe', 'zaalis-agentd.exe', 'zaalis-computerd.exe', 'zaalis-cli.exe', 'zaalis-terminal.exe'];
   const artifacts = [];
   for (const name of names) {
     const file = path.join(dist, name), stat = fs.statSync(file);
@@ -35,7 +35,7 @@ async function main() {
     if (!fs.existsSync(staged) || await digest(file) !== await digest(staged)) throw new Error(`Staged UI differs: ${relative}`);
     stagedAssets++;
   }
-  for (const [sourceName, artifactName] of [['zaalis.exe', 'zaalis-cli.exe'], ['zaalis-agentd.exe', 'zaalis-agentd.exe']]) {
+  for (const [sourceName, artifactName] of [['zaalis.exe', 'zaalis-cli.exe'], ['zaalis-agentd.exe', 'zaalis-agentd.exe'], ['zaalis-computerd.exe', 'zaalis-computerd.exe']]) {
     if (await digest(path.join(root, 'rust/target/release', sourceName)) !== await digest(path.join(dist, artifactName))) throw new Error(`Staged Rust binary differs: ${artifactName}`);
   }
   const nodeLog = fs.readFileSync(path.resolve(root, process.env.ZAALIS_NODE_TEST_LOG || '.tmp/parity-final-node-tests.log'), 'utf8');

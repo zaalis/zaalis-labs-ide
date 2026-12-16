@@ -4258,7 +4258,8 @@ async function rustAgentHttp(req, res, next) {
     if (body.computerControl === true) {
       if (req.isMobile) return res.status(403).json({ error: 'Action indisponible en mode mobile.' });
       computerSession = await automationManager.start({ userId: req.user.id, permissionMode: body.permissionMode || 'supervised',
-        confirmSensitive: body.config?.computerConfirmSensitive === true });
+        confirmSensitive: body.config?.computerConfirmSensitive === true,
+        engine: body.config?.computerPowerShellEngine === true ? 'powershell' : null });
       // « Arrêter le travail » (overlay, IDE) ends the whole turn: the agent,
       // its sub-agents and the background processes it started, not only the
       // computer tool. The stop completes once the core has the cancellation.

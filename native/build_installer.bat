@@ -15,6 +15,7 @@ if not exist "%ISCC%" goto :noiscc
 if not exist dist\zaalis.exe goto :nobuild
 if not exist dist\zaalis-server.exe goto :nobuild
 if not exist dist\zaalis-agentd.exe goto :norust
+if not exist dist\zaalis-computerd.exe goto :norust
 if not exist dist\zaalis-cli.exe goto :nocli
 if not exist dist\whisper\whisper-cli.exe goto :nowhisper
 if not exist dist\blender\zaalis-bridge-1.0.1.zip goto :noblender
@@ -42,7 +43,7 @@ exit /b 1
 echo ERROR: Rust CLI dist\zaalis-cli.exe missing. Run build_cli.bat first.
 exit /b 1
 :norust
-echo ERROR: dist\zaalis-agentd.exe missing. Run build_server.bat then build_cli.bat first.
+echo ERROR: dist\zaalis-agentd.exe or dist\zaalis-computerd.exe missing. Run build_server.bat then build_cli.bat first.
 exit /b 1
 :nobuild
 echo ERROR: dist\zaalis.exe or dist\zaalis-server.exe missing. Run build_server.bat then build_shell.bat first.

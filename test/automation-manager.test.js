@@ -351,6 +351,20 @@ test('confirmer quand même : en Auto, l’option garde les confirmations', asyn
   assert.equal(careful.snapshot().confirmSensitive, true);
 });
 
+test('moteur du bureau : le choix de l’utilisateur accompagne chaque action', async () => {
+  const seen = [];
+  const manager = new AutomationManager({ actionHandler: async (body, options) => { if (body.action === 'cursor_position') seen.push(options.engine); return { ok: true }; } });
+  const legacy = await manager.start({ userId: 'u', permissionMode: 'auto', engine: 'powershell' });
+  await manager.execute(legacy, { action: 'cursor_position' });
+  await manager.complete(legacy);
+  const plain = await manager.start({ userId: 'u', permissionMode: 'auto' });
+  await manager.execute(plain, { action: 'cursor_position' });
+  await manager.complete(plain);
+  const odd = await manager.start({ userId: 'u', permissionMode: 'auto', engine: 'autre' });
+  await manager.execute(odd, { action: 'cursor_position' });
+  assert.deepEqual(seen, ['powershell', undefined, undefined]);
+});
+
 test('un refus de Windows n’est jamais présenté comme un succès', async () => {
   const { manager, session: s } = await session({
     click: { ok: false, error: 'input-blocked: SendInput a insere 0/2 evenements (erreur Windows 5)' },

@@ -8,6 +8,7 @@
 // are parse errors here, and PowerShell parses the *whole* script before
 // running a single line, so one such token breaks every action, not just the
 // one that contains it.  Keep this script to 5.1 syntax only.
+const computerd = require('./windows-computerd');
 const { execFile, spawn } = require('child_process');
 const crypto = require('crypto');
 const fs = require('fs');
@@ -1345,12 +1346,32 @@ function timeoutFor(action) {
   return Math.min(85000, 25000 + seconds(action) * 1000);
 }
 
-// `options.signal`: a stop kills the PowerShell process at once, which cuts a
-// batch or a held key short (AutomationManager then releases what it held).
-function call(action, overlayConfig, options = {}) {
-  if (process.platform !== 'win32') return Promise.resolve({ ok: false, error: 'unsupported-platform' });
-  if (action && action.action === 'overlay_start') return Promise.resolve(startOverlay(overlayConfig || {}));
-  if (action && action.action === 'overlay_stop') { stopOverlay(); return Promise.resolve({ ok: true }); }
+// The engine for one call: the native one (zaalis-computerd, lot 3) for the
+// actions it carries, unless asked otherwise (options.engine, then
+// ZAALIS_COMPUTER_ENGINE), missing, or crashing too often; else PowerShell.
+function nativeFor(action, options) {
+  const wanted = (options && options.engine) || process.env.ZAALIS_COMPUTER_ENGINE || 'native';
+  return wanted !== 'powershell' && computerd.supports(action) && computerd.available() && computerd.healthy();
+}
+
+// `options.signal`: a stop cuts the action at once (the PowerShell process is
+// killed, or the native engine is told to cancel), which cuts a batch or a
+// held key short (AutomationManager then releases what it held).
+async function call(action, overlayConfig, options = {}) {
+  if (process.platform !== 'win32') return { ok: false, error: 'unsupported-platform' };
+  if (action && action.action === 'overlay_start') return startOverlay(overlayConfig || {});
+  if (action && action.action === 'overlay_stop') { stopOverlay(); return { ok: true }; }
+  if (nativeFor(action, options)) {
+    const result = await computerd.request(action, { signal: options && options.signal, timeout: timeoutFor(action) });
+    // A crash: a read is asked again of PowerShell, a gesture is not (it may
+    // already have happened): the model is told to look again.
+    if (!(result && result.crashed)) return result;
+    if (!computerd.READ_ONLY.has(action.action)) return { ok: false, error: 'computerd-exited: the native desktop engine stopped during this action; inspect before retrying' };
+  }
+  return callPowerShell(action, options);
+}
+
+function callPowerShell(action, options = {}) {
   const signal = options && options.signal;
   if (signal && signal.aborted) return Promise.resolve({ ok: false, error: 'stopped' });
   const payload = Buffer.from(JSON.stringify(action || {}), 'utf8').toString('base64');

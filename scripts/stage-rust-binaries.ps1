@@ -20,6 +20,13 @@ if (-not $CliOnly) {
         throw "Rust daemon missing: $daemonSource"
     }
     Copy-Item -LiteralPath $daemonSource -Destination (Join-Path $distDir 'zaalis-agentd.exe') -Force
+
+    # Native Windows desktop engine (computer tool). PowerShell stays the fallback.
+    $computerSource = Join-Path $releaseDir 'zaalis-computerd.exe'
+    if (-not (Test-Path -LiteralPath $computerSource -PathType Leaf)) {
+        throw "Rust desktop engine missing: $computerSource"
+    }
+    Copy-Item -LiteralPath $computerSource -Destination (Join-Path $distDir 'zaalis-computerd.exe') -Force
 }
 
 Write-Host 'Rust binaries staged in native\dist.'

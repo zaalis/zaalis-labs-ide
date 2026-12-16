@@ -262,9 +262,12 @@ class AutomationManager {
 
   // `session`, when given, lends its abort signal: stopping the task kills the
   // gesture in flight instead of letting it finish.
-  async bridge(body, session = null) {
+  // `engine`: the Windows desktop engine the user chose (Settings), the
+  // native one unless they went back to PowerShell; given alone (no session)
+  // for the clean-up after a stop, which must not inherit the stop's signal.
+  async bridge(body, session = null, engine = session && session.engine) {
     const signal = session ? (session.actionSignal || (session.controller && session.controller.signal)) : undefined;
-    if (this.actionHandler) return this.actionHandler(body, { signal });
+    if (this.actionHandler) return this.actionHandler(body, { signal, ...(engine ? { engine } : {}) });
     if (!this.bridgeUrl || !this.bridgeSecret) return { ok: false, error: 'computer-bridge-unavailable' };
     try {
       const response = await fetch(`${this.bridgeUrl}/action`, { method: 'POST', headers: { 'Content-Type': 'application/json', 'x-zaalis-computer': this.bridgeSecret }, body: JSON.stringify(body), signal });
@@ -276,12 +279,12 @@ class AutomationManager {
 
   // `confirmSensitive`: in Auto/Bypass the user handed over the PC and is not
   // asked again by default; this option keeps the confirmations anyway.
-  async start({ userId, permissionMode, confirmSensitive = false }) {
+  async start({ userId, permissionMode, confirmSensitive = false, engine = null }) {
     const platform = desktopLabel();
     if (this.active && ['running', 'waiting_user', 'paused', 'stopping'].includes(this.active.state)) throw new Error(`Une tâche de contrôle ${platform} est déjà active.`);
     const permissions = await this.status();
     if (!permissions.ok) throw new Error(permissions.error || `Pont ${platform} indisponible.`);
-    const session = { id: crypto.randomUUID(), userId, permissionMode, confirmSensitive: confirmSensitive === true, state: 'running', events: [], lastAction: null, question: null, answer: null, answerResolve: null, lastPerception: null, pendingVerification: null, lastCapture: null,
+    const session = { id: crypto.randomUUID(), userId, permissionMode, confirmSensitive: confirmSensitive === true, engine: engine === 'powershell' || engine === 'native' ? engine : null, state: 'running', events: [], lastAction: null, question: null, answer: null, answerResolve: null, lastPerception: null, pendingVerification: null, lastCapture: null,
       // Stopping aborts this controller (gesture in flight, wait) and calls
       // every stop handler (the agent turn that drives this session).
       controller: new AbortController(), stopHandlers: new Set(), stopping: null,
@@ -348,7 +351,7 @@ class AutomationManager {
       session.controller.abort(reason);
       if (session.answerResolve) { const resolve = session.answerResolve; session.answerResolve = null; resolve({ stopped: true }); }
       await Promise.allSettled([...session.stopHandlers].map((handler) => Promise.resolve().then(() => handler(reason))));
-      if (held) { await this.bridge({ action: 'release_inputs', ...held }); session.pressed.clear(); }
+      if (held) { await this.bridge({ action: 'release_inputs', ...held }, null, session.engine); session.pressed.clear(); }
       await this.bridge({ action: 'overlay_stop' });
     } finally {
       session.state = 'stopped'; this.record(session, 'stopped', reason);
@@ -366,7 +369,7 @@ class AutomationManager {
     const held = this.heldInputs(session);
     session.actionController.abort(reason);
     this.record(session, 'interrupted', reason);
-    if (held) { await this.bridge({ action: 'release_inputs', ...held }); session.pressed.clear(); }
+    if (held) { await this.bridge({ action: 'release_inputs', ...held }, null, session.engine); session.pressed.clear(); }
     return true;
   }
 
@@ -382,7 +385,7 @@ class AutomationManager {
       const held = this.heldInputs(session);
       session.pausedAction = session.actionController;
       session.actionController.abort(reason);
-      if (held) { await this.bridge({ action: 'release_inputs', ...held }); session.pressed.clear(); }
+      if (held) { await this.bridge({ action: 'release_inputs', ...held }, null, session.engine); session.pressed.clear(); }
     }
     return this.snapshot(session);
   }

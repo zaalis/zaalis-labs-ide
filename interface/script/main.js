@@ -193,6 +193,7 @@ function populateSettingsControls() {
     const folder = $('#settings-default-folder'); if (folder) folder.value = c.defaultProjectFolder || '';
     const reopen = $('#settings-reopen-toggle'); if (reopen) reopen.checked = !!c.reopenLastProject;
     const confirmSensitive = $('#settings-computer-confirm-toggle'); if (confirmSensitive) confirmSensitive.checked = !!c.computerConfirmSensitive;
+    const legacyEngine = $('#settings-computer-engine-toggle'); if (legacyEngine) legacyEngine.checked = !!c.computerPowerShellEngine;
     const autoUp = $('#settings-autoupdate-toggle'); if (autoUp) autoUp.checked = c.autoCheckUpdates !== false;
 }
 

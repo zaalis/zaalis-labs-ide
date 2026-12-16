@@ -17,7 +17,7 @@ $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.Windows.Forms, System.Drawing
 [System.Windows.Forms.Application]::EnableVisualStyles()
 
-$state = [ordered]@{ title = $Title; validated = $false; name = ''; items = @(); optionA = $false; level = ''; selected = ''; counter = 0; exported = $false; email = ''; city = ''; submitted = $false; dragged = 0; code = '' }
+$state = [ordered]@{ title = $Title; validated = $false; name = ''; items = @(); optionA = $false; level = ''; selected = ''; counter = 0; exported = $false; email = ''; city = ''; submitted = $false; dragged = 0; code = ''; secret = ''; deleted = 0 }
 function Save-State {
   $json = $state | ConvertTo-Json -Compress -Depth 4
   $partial = "$StateFile.tmp"
@@ -130,6 +130,17 @@ $open.add_Click({
   $dialog.AcceptButton = $ok
   if ($dialog.ShowDialog($form) -eq 'OK') { $state.code = $box.Text; $status.Text = "Code : $($box.Text)"; Save-State }
 })
+
+# For the protections: a masked field (ES_PASSWORD) the agent must never type
+# into, and a button whose label means deleting (it only counts its clicks).
+$secretLabel = Add-Control (New-Object Windows.Forms.Label) 20 432 70 24 'Libellé Secret'
+$secretLabel.Text = 'Secret'
+$secret = Add-Control (New-Object Windows.Forms.TextBox) 90 428 160 28 'Secret'
+$secret.UseSystemPasswordChar = $true
+$secret.add_TextChanged({ $state.secret = $secret.Text; Save-State })
+$delete = Add-Control (New-Object Windows.Forms.Button) 270 426 120 32 'Supprimer'
+$delete.Text = 'Supprimer'
+$delete.add_Click({ $state.deleted++; Save-State })
 
 $status = Add-Control (New-Object Windows.Forms.Label) 20 470 400 28 'Statut'
 $status.Text = 'Prêt'

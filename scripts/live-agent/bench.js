@@ -95,8 +95,13 @@ class Context {
     if (!element) throw new Error(`élément introuvable : ${label} (${role || 'tout rôle'})`);
     return element.center;
   }
-  // The text field to the right of a label, on the same line.
+  // The text field named after its label (the native engine reads the
+  // accessible name the application gives the field), else the field to the
+  // right of the label, on the same line (the .NET client of the PowerShell
+  // engine only sees the label's text).
   fieldNear(label) {
+    const named = this.find(label, 'Edit');
+    if (named) return named.center;
     const tag = this.find(label, 'Text');
     if (!tag) throw new Error(`libellé introuvable : ${label}`);
     const [lx, ly] = tag.center;

@@ -75,6 +75,8 @@ Source: "dist\zaalis.exe";        DestDir: "{app}"; Flags: ignoreversion
 Source: "dist\zaalis-server.exe"; DestDir: "{app}"; Flags: ignoreversion
 ; Core Rust partage par Chat, Agents et le CLI.
 Source: "dist\zaalis-agentd.exe"; DestDir: "{app}"; Flags: ignoreversion
+; Moteur natif du controle du PC (Windows), PowerShell reste le secours.
+Source: "dist\zaalis-computerd.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "dist\pickfolder.exe";    DestDir: "{app}"; Flags: ignoreversion
 Source: "dist\cloudflared.exe";   DestDir: "{app}"; Flags: ignoreversion
 ; node-pty : addon natif du terminal integre. Un .node ne peut pas vivre dans le
@@ -161,6 +163,7 @@ var
 begin
   Exec(ExpandConstant('{cmd}'), '/C taskkill /F /T /IM zaalis.exe >NUL 2>NUL', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
   Exec(ExpandConstant('{cmd}'), '/C taskkill /F /T /IM zaalis-server.exe >NUL 2>NUL', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+  Exec(ExpandConstant('{cmd}'), '/C taskkill /F /T /IM zaalis-computerd.exe >NUL 2>NUL', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
   Result := True;
 end;
 

@@ -13,6 +13,7 @@ members = [
     "crates/zaalis-agent",
     "crates/zaalis-agentd",
     "crates/zaalis-cli",
+    "crates/zaalis-computerd",
     "crates/zaalis-extensions",
     "crates/zaalis-providers",
     "crates/zaalis-protocol",
