@@ -105,6 +105,20 @@ pub(crate) struct SessionInner {
     hook_stopped: AtomicBool,
     hook_session_ended: AtomicBool,
     turn_lock: Mutex<()>,
+    /// Instructions given during the turn (`session.steer`), read by the lead
+    /// agent before its next round.
+    steers: std::sync::Mutex<std::collections::VecDeque<Steer>>,
+    /// The lead agent's model round in progress: an urgent instruction
+    /// cancels it so the model is not left talking over the user.
+    round_interrupt: std::sync::Mutex<Option<CancellationToken>>,
+}
+
+/// An instruction given while a turn runs.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Steer {
+    pub id: Option<String>,
+    pub text: String,
+    pub urgent: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -146,6 +160,8 @@ impl AgentSession {
             hook_stopped: AtomicBool::new(false),
             hook_session_ended: AtomicBool::new(false),
             turn_lock: Mutex::new(()),
+            steers: std::sync::Mutex::new(std::collections::VecDeque::new()),
+            round_interrupt: std::sync::Mutex::new(None),
         });
         inner
             .tools
@@ -419,6 +435,9 @@ impl AgentSession {
         target: Option<AgentId>,
     ) -> Result<Usage> {
         let _turn = self.inner.turn_lock.lock().await;
+        // Instructions left from a turn that ended before reading them were
+        // given back to the client (no `steer_applied`): never replay them.
+        self.inner.steers.lock().expect("steers lock poisoned").clear();
         let turn_cancel = self.inner.refresh_turn_cancel();
         let result = self
             .run_turn_inner(prompt, images, target, turn_cancel)
@@ -601,6 +620,26 @@ impl AgentSession {
         self.inner.interactions.decide_budget(id, answer)
     }
 
+    /// Queues an instruction for the running turn; the lead agent reads it
+    /// after its current tools, before its next model round. An urgent one
+    /// also cuts the model's answer in progress short. Empty text is refused.
+    pub fn steer(&self, id: Option<String>, text: String, urgent: bool) -> Result<()> {
+        let text = text.trim().to_owned();
+        if text.is_empty() {
+            return Err(zaalis_core::ZaalisError::invalid("consigne vide"));
+        }
+        if text.chars().count() > 8_000 {
+            return Err(zaalis_core::ZaalisError::invalid("consigne trop longue (8 000 caractères maximum)"));
+        }
+        self.inner.steers.lock().expect("steers lock poisoned").push_back(Steer { id, text, urgent });
+        if urgent {
+            if let Some(round) = self.inner.round_interrupt.lock().expect("round lock poisoned").as_ref() {
+                round.cancel();
+            }
+        }
+        Ok(())
+    }
+
     pub async fn cancel(&self) {
         let first_stop = !self.inner.hook_stopped.swap(true, Ordering::AcqRel);
         let roots = {
@@ -751,6 +790,25 @@ impl AgentSession {
 }
 
 impl SessionInner {
+    pub(crate) fn take_steers(&self) -> Vec<Steer> {
+        self.steers.lock().expect("steers lock poisoned").drain(..).collect()
+    }
+
+    pub(crate) fn has_steers(&self) -> bool {
+        !self.steers.lock().expect("steers lock poisoned").is_empty()
+    }
+
+    /// An urgent instruction is waiting: the round about to start would be
+    /// cut short anyway (it came between two rounds).
+    pub(crate) fn has_urgent_steer(&self) -> bool {
+        self.steers.lock().expect("steers lock poisoned").iter().any(|steer| steer.urgent)
+    }
+
+    /// The lead agent's round in progress (None between rounds).
+    pub(crate) fn set_round_interrupt(&self, round: Option<CancellationToken>) {
+        *self.round_interrupt.lock().expect("round lock poisoned") = round;
+    }
+
     pub(crate) fn current_cancel(&self) -> CancellationToken {
         self.turn_cancel
             .lock()

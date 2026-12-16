@@ -421,6 +421,7 @@
                         if (count > compactions) { note('divider', 'compress', L('Contexte compacté automatiquement', 'Context automatically compacted')); compactions = count; }
                         break;
                     }
+                    case 'steer_applied': note('ok', 'map', (frame.urgent ? L('Consigne prise en compte tout de suite : ', 'Instruction applied right away: ') : L('Consigne prise en compte : ', 'Instruction applied: ')) + (frame.text || '')); break;
                     case 'provider_error': note('warn', 'alert', (frame.retry_in_ms ? L('Fournisseur indisponible, nouvel essai automatique : ', 'Provider unavailable, retrying automatically: ') : L('Erreur du fournisseur : ', 'Provider error: ')) + (frame.message || '')); break;
                 }
             },

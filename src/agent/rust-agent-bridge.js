@@ -582,6 +582,19 @@ class RustAgentBridge {
     return entry.client.request('process.kill', { session_id: String(sessionId), process_id: String(processId || '') });
   }
 
+  // An instruction for the turn running in this session: the lead agent
+  // reads it after its current tools, before its next round; `urgent` also
+  // cuts the model's answer in progress short.
+  async steer(userId, sessionId, { text, urgent = false, id } = {}) {
+    const session = this.sessions.get(String(sessionId || ''));
+    if (!session || session.userId !== userId) throw Object.assign(new Error('Tache introuvable.'), { status: 404 });
+    const clean = String(text || '').trim();
+    if (!clean) throw Object.assign(new Error('Consigne vide.'), { status: 400 });
+    await session.client.request(METHODS.SESSION_STEER, { session_id: String(sessionId), text: clean.slice(0, 8000), urgent: urgent === true,
+      ...(id ? { id: String(id).slice(0, 80) } : {}) });
+    return { queued: true };
+  }
+
   async cancel(userId, sessionId, agentId) {
     const session = this.sessions.get(String(sessionId || ''));
     if (!session || session.userId !== userId) throw Object.assign(new Error('Tache introuvable.'), { status: 404 });

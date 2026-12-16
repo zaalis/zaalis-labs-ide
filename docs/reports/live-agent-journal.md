@@ -195,3 +195,92 @@ Avec un pilote qui répond en 0 ms, le temps total reste le même : environ 0,6 
   - un changement qui arrive plus de 200 ms après un écran calme peut être manqué : c'est alors l'état du lot 0, et le modèle peut refaire `inspect` ou utiliser `wait_for`.
 - **`wait_for` sous Windows** interroge environ toutes les 0,8 s, à cause du démarrage de PowerShell. Le lot 3 doit réduire ce délai.
 - **Écart avec le plan** : celui-ci parle des « éléments modifiés quand la fenêtre est la même ». Un `inspect` demandé explicitement par le modèle reste complet. Seul l'état qui suit un geste est envoyé en différence, car un `inspect` explicite sert souvent à reprendre ses repères.
+
+## Lot 2 — consignes pendant la tâche et reprise en main (2026-12-16)
+
+### Ce qui a changé
+
+- **Protocole** (`zaalis-protocol`) :
+  - nouvelle méthode `session.steer {session_id, text, urgent, id?}` ;
+  - nouvel événement `steer_applied {agent_id, id, text, urgent}` ;
+  - liaisons JS régénérées.
+- **Cœur** (`zaalis-agent`) :
+  - la session tient une file de consignes, vidée au début de chaque tour, avec au plus 8 000 caractères par consigne ;
+  - `runner.rs` lit la file en haut de chaque tour de modèle de l'agent principal, donc après les résultats d'outils et avant l'appel suivant. Il émet `steer_applied` et ajoute la consigne à l'historique, avec un préfixe qui dit qu'elle prime sur les précédentes. Elle n'est jamais collée au message d'images des outils, qui est retiré au tour suivant ;
+  - chaque tour du modèle a son propre jeton d'annulation, enfant de celui du tour complet. Une consigne urgente l'annule : le flux du modèle s'arrête, ses appels d'outils ne sont pas exécutés, le texte déjà écrit est gardé avec la mention « [interrompu par l'utilisateur] », et le tour suivant commence aussitôt avec la consigne. Une consigne urgente qui arrive entre deux tours annule le tour qui allait commencer ;
+  - une consigne arrivée pendant que l'agent concluait relance un tour au lieu d'être perdue ;
+  - les sous-agents ne lisent pas les consignes : seul l'agent principal les reçoit.
+- **Démon** (`zaalis-agentd`) : `session.steer` est dispatché vers `AgentSession::steer`.
+- **Node** :
+  - `RustAgentBridge.steer(userId, sessionId, …)` vérifie que la session appartient à l'utilisateur ;
+  - route `POST /api/agent-steer` (authentifiée). Une consigne urgente appelle aussi `automationManager.interrupt`, et une consigne rend la main au bureau s'il était en pause.
+- **`AutomationManager`** :
+  - un contrôleur d'abandon par action, combiné avec celui de la session (`AbortSignal.any`) ;
+  - `interrupt()` coupe le geste ou l'attente en cours et relâche ce qu'il tenait, sans arrêter la session ;
+  - nouvel état `paused`, avec `pause()` et `resume()`. La pause coupe le geste en cours. Pendant la pause, un appel `computer` attend la reprise ou l'arrêt, jusqu'à 100 s ; au-delà, il est refusé avec une consigne d'attente ;
+  - nouveaux messages pour le modèle : « interrompue par une nouvelle consigne » et « l'utilisateur a pris la main ».
+- **Reprise en main** : dans la barre Windows (processus WPF existant), des crochets bas niveau souris et clavier, `WH_MOUSE_LL` et `WH_KEYBOARD_LL`, en C# dans le script :
+  - les entrées marquées `LLMHF_INJECTED` ou `LLKHF_INJECTED` (avec leurs variantes à faible intégrité) sont celles de l'agent, et sont ignorées ;
+  - une vraie entrée met en pause : déplacement de plus de 24 px en moins de 300 ms, clic ou molette ;
+  - deux Échap réels en moins de 700 ms arrêtent la tâche ;
+  - rien n'est avalé : chaque événement continue vers Windows ;
+  - la barre affiche « Reprendre » pendant la pause. Après une reprise, les mouvements sont ignorés pendant 3 s, le temps de s'écarter de la barre ;
+  - routes `pause-bridge`, `resume-bridge` et `state-bridge`, protégées par le même secret que `stop-bridge` ; elles ne peuvent ni démarrer ni faire agir une tâche ;
+  - route authentifiée `/api/automation/resume`, pour l'utilisateur propriétaire ;
+  - `ZAALIS_OVERLAY_TAKEOVER=0` désactive les crochets, et `ZAALIS_OVERLAY_TAKEOVER_LOG` écrit un diagnostic.
+- **Interface** :
+  - chaque message en attente a un bouton « Envoyer maintenant » (FR) / « Send now » (EN) pendant un tour en cours, en conversation simple comme en équipe Rust ;
+  - un message avec pièce jointe attend la fin du tour ;
+  - un message que l'agent n'a pas lu revient en tête de la file à la fin du tour ;
+  - la frise affiche « Consigne prise en compte… ».
+- **README** : deux lignes, sur « Envoyer maintenant » et sur la reprise en main.
+
+### Constats
+
+- `SetCursorPos`, utilisé par le pont pour placer le curseur, ne passe pas par les crochets bas niveau. Les clics, la molette et les touches du pont (`SendInput`) y arrivent marqués comme injectés. Vérifié avec une sonde sur ce PC.
+- Le plan parle d'une file lue « après les résultats d'outils ». Une consigne non urgente n'interrompt donc pas une commande `run` déjà lancée. Une consigne urgente coupe le flux du modèle et les gestes ou attentes `computer`, mais pas une commande shell en cours, qui va à son terme ou s'arrête avec « Arrêter ».
+- Un logiciel tiers qui injecte des entrées (prise en main à distance, macros) est vu comme l'agent, et ne met donc pas en pause.
+
+### Mesures
+
+| mesure | résultat |
+|---|---|
+| geste réel coupé (`hold_key` Maj), consigne urgente → touche relâchée, 5 essais | médiane 432 ms (430 à 450) |
+| idem, reprise en main (`pause`) | médiane 437 ms (430 à 453) |
+| consigne urgente → flux du modèle coupé (e2e, vrai `zaalis-agentd`) | < 1,5 s (borne du test) ; tour suivant < 2 s |
+| consigne urgente → attente `wait` de 8 s coupée (e2e) | tour suivant < 2 s |
+| crochets : gestes de l'agent (déplacement, glisser, clic, molette, Échap ×2, frappe) | 12 événements injectés vus, 0 pause, 0 arrêt |
+| banc lot2 | 30/30 ; somme des médianes 31,7 s (lot 1 : 32,7 s) ; même nombre de tours (35) |
+
+Les ~430 ms viennent surtout du démarrage d'un PowerShell pour `release_inputs`. Le geste lui-même est coupé dès l'abandon, car le PowerShell en cours est tué. Le lot 3, avec son processus permanent, doit réduire ce délai.
+
+### Tests
+
+- Rust :
+  - `push_instruction`, qui ne colle pas la consigne au message d'images ;
+  - consigne lue au tour suivant, après le résultat d'outil, avec `steer_applied` ;
+  - consigne urgente qui coupe le flux et ses appels d'outils (le fichier demandé n'est pas écrit) ;
+  - consigne d'un tour précédent abandonnée ;
+  - consigne vide refusée.
+- `test/live-agent-steer.test.js` (nouveau, vrai serveur et vrai `zaalis-agentd`) :
+  - « plus lentement » est pris en compte dans le même tour, sans relancer la tâche ;
+  - une consigne urgente coupe le modèle ;
+  - une consigne urgente coupe un `wait` du bureau sans arrêter la session ;
+  - une session inconnue est refusée.
+- `test/automation-manager.test.js` (+3) : interruption, pause puis reprise, arrêt pendant une pause.
+- `test/pending-queue.test.js` (+2) : consigne lue ou rendue à la file, envoi refusé.
+- `test/live-agent-desktop.test.js` (+1) : consigne urgente puis reprise en main sur un vrai `hold_key`. **4/4 réussis sur ce PC.**
+- Vérification visuelle de l'interface (serveur de démonstration) : les boutons s'affichent en FR et en EN, et sont désactivés pour un message avec pièce jointe.
+- Suites : `npm test` 298 tests (292 réussis, 0 échec, 6 ignorés : Blender ×2, bureau ×3, Opale) ; `cargo test --workspace` 546 réussis, 0 échec, 8 ignorés.
+
+### « Validé quand »
+
+- « plus lentement » est pris en compte sans relancer la tâche : **oui**, de bout en bout, avec un pilote scripté. Le message arrive après le résultat d'outil, dans le même tour, avec un seul message de tâche.
+- Toute action cesse dès qu'on touche la souris : **vérifié côté agent seulement**. Les gestes de l'agent ne déclenchent pas la pause, et `pause()` coupe un vrai geste en environ 0,44 s. **Un vrai mouvement de souris de l'utilisateur n'a pas été testé** : on ne peut pas le simuler, puisque toute entrée simulée est marquée comme injectée. C'est un essai manuel.
+
+### Non vérifié
+
+- La reprise en main avec la vraie souris et le double Échap réel : essais manuels.
+- L'effet d'une consigne sur un vrai modèle : le pilote du test est scripté.
+- Les sous-agents ne reçoivent pas les consignes. C'est voulu, mais ce n'est pas testé en équipe Rust de bout en bout.
+- Linux et macOS : pas de crochets de reprise en main. Le reste (file, interruption) ne dépend pas de la plateforme, et les tests e2e passent par le faux bureau HTTP.

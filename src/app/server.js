@@ -996,6 +996,18 @@ app.post('/api/automation/stop-bridge', async (req, res) => {
   try { return res.json(await automationManager.stop()); }
   catch (error) { return res.status(500).json({ error: error.message || String(error) }); }
 });
+// Reprise en main (lot 2) : les crochets de l'overlay ont vu bouger la vraie
+// souris (pause), et son bouton « Reprendre » rend la main. Même secret que
+// stop-bridge : il permet aussi de mettre en pause et de reprendre la tâche que
+// l'utilisateur a lui-même lancée, jamais d'en démarrer une ni d'agir.
+for (const [route, act] of [['state-bridge', async (session) => ({ state: session ? session.state : 'idle' })], ['pause-bridge', (session) => automationManager.pause(session, 'Reprise en main : la souris a bougé.')], ['resume-bridge', (session) => automationManager.resume(session)]]) {
+  app.post(`/api/automation/${route}`, async (req, res) => {
+    const header = String(req.headers['x-zaalis-computer'] || '');
+    if (!COMPUTER_STOP_SECRET || !header || !safeEqual(header, COMPUTER_STOP_SECRET)) return res.status(403).json({ error: 'Forbidden' });
+    try { return res.json(await act(automationManager.active)); }
+    catch (error) { return res.status(500).json({ error: error.message || String(error) }); }
+  });
+}
 
 // ---------------------------------------------------------------------------
 // AUTH GUARD — every other /api/* route requires a valid session
@@ -2133,6 +2145,30 @@ app.post('/api/mcp/test', async (req, res) => {
 });
 app.get('/api/automation/status', (req, res) => res.json(automationManager.snapshot()));
 app.post('/api/automation/stop', async (req, res) => res.json(await automationManager.stop()));
+app.post('/api/automation/resume', async (req, res) => {
+  const session = automationManager.active;
+  if (!automationManager.owns(session, req.user.id)) return res.status(404).json({ error: 'Aucune tâche en pause.' });
+  res.json(await automationManager.resume(session));
+});
+// « Envoyer maintenant » : an instruction for the agent turn running in this
+// session, read before its next round. Urgent ones also cut the model's
+// answer and the desktop gesture or wait in progress (keys released).
+app.post('/api/agent-steer', async (req, res) => {
+  try {
+    const body = req.body || {};
+    const result = await rustAgentBridge.steer(req.user.id, body.sessionId, { text: body.text, urgent: body.urgent === true, id: body.id });
+    let interrupted = false;
+    const desktop = automationManager.active;
+    if (automationManager.owns(desktop, req.user.id)) {
+      // A new instruction hands the desktop back after a takeover.
+      if (desktop.state === 'paused') await automationManager.resume(desktop);
+      if (body.urgent === true) interrupted = await automationManager.interrupt(desktop);
+    }
+    res.json({ ...result, interrupted });
+  } catch (error) {
+    res.status(error.status || 500).json({ error: error.message || String(error) });
+  }
+});
 app.post('/api/agent-runs/:id/cancel', async (req, res) => {
   try {
     res.json(await rustAgentBridge.cancel(req.user.id, req.params.id));

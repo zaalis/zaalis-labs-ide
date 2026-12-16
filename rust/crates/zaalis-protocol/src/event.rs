@@ -193,6 +193,15 @@ pub enum Event {
         /// Roll-up across every agent in the session.
         session_total: Usage,
     },
+    /// The lead agent received an instruction given during the turn
+    /// (`session.steer`), as a user message before its next round.
+    SteerApplied {
+        agent_id: AgentId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        id: Option<String>,
+        text: String,
+        urgent: bool,
+    },
     /// Timing of one model round, to measure a turn: the wait for the model
     /// (and for its first token), the time spent in the tools that round
     /// called, and the images those tools handed to the next request.
@@ -278,6 +287,7 @@ impl Event {
             | Event::AgentActivityUpdated { agent_id, .. }
             | Event::AgentModelSwitched { agent_id, .. }
             | Event::RoundTimed { agent_id, .. }
+            | Event::SteerApplied { agent_id, .. }
             | Event::MergeQueued { agent_id, .. }
             | Event::MergeCompleted { agent_id, .. } => Some(agent_id.clone()),
             Event::SegmentStarted { segment } => Some(segment.agent_id.clone()),
@@ -316,6 +326,7 @@ impl Event {
             Event::CheckpointCreated { .. } => "checkpoint_created",
             Event::UsageUpdated { .. } => "usage_updated",
             Event::RoundTimed { .. } => "round_timed",
+            Event::SteerApplied { .. } => "steer_applied",
             Event::ProviderError { .. } => "provider_error",
             Event::SessionError { .. } => "session_error",
             Event::StreamLagged { .. } => "stream_lagged",
@@ -645,6 +656,12 @@ mod tests {
                 agent_id: None,
                 usage: Usage::default(),
                 session_total: Usage::default(),
+            },
+            Event::SteerApplied {
+                agent_id: AgentId::new(),
+                id: Some("s1".into()),
+                text: "plus lentement".into(),
+                urgent: false,
             },
             Event::RoundTimed {
                 agent_id: AgentId::new(),

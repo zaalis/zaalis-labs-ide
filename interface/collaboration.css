@@ -23,6 +23,8 @@
 .collab-inline { display:flex; gap:8px; align-items:end; flex-wrap:wrap; }
 .draft-queue { max-height:220px; overflow:auto; padding:8px; }
 .draft-queue-row { display:grid; grid-template-columns:minmax(0,1fr) auto auto auto; gap:4px; margin-top:8px; }
+.draft-queue-row:has(.draft-queue-now) { grid-template-columns:minmax(0,1fr) auto auto auto auto; }
+.draft-queue-now { font-weight:600; }
 .draft-queue-row textarea { min-height:42px; resize:vertical; width:100%; box-sizing:border-box; }
 .draft-queue-row small { grid-column:1/-1; }
 .draft-queue button:disabled { opacity:.35; cursor:default; }

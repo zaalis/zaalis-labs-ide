@@ -840,6 +840,23 @@ const pendingChatQueue = new window.ZaalisPendingQueue('chat-input');
 const pendingAgentQueue = new window.ZaalisPendingQueue('agents-input');
 pendingChatQueue.onSend = () => { if (!chatAbort && pendingChatQueue.length) sendChat(pendingChatQueue.take()); };
 pendingAgentQueue.onSend = () => { if (!agentTaskRunning && pendingAgentQueue.length) sendAgentTask(pendingAgentQueue.take()); };
+// « Envoyer maintenant » : a pending message joins the running turn.
+async function steerLiveTurn(draft, id, sessionId) {
+    const res = await fetch('/api/agent-steer', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ sessionId, text: draft.message, urgent: true, id }) });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || data.error) throw new Error(data.error || `HTTP ${res.status}`);
+}
+pendingChatQueue.onSteer = steerLiveTurn;
+pendingAgentQueue.onSteer = steerLiveTurn;
+// The core's frames name the session of the running turn, and which
+// instructions it read.
+function noteLiveTurn(queue, event) {
+    const frame = event && event.type === 'rust_event' ? event.event : null;
+    if (!frame) return;
+    if (frame.session_id && !queue.live) queue.attach(String(frame.session_id));
+    if (frame.type === 'steer_applied' && frame.id) queue.applied(String(frame.id));
+}
 let agentTaskRunning = false;
 let agentAbort = null;
 const SEND_ICON = '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="22" y1="2" x2="11" y2="13"/><polygon points="22 2 15 22 11 13 2 9 22 2"/></svg>';
@@ -947,6 +964,7 @@ async function sendChat(input) {
             sessionId: activeConversation?.sessionId,
             onEvent: (event) => {
                 if (event && event.type === 'context_measured') recordContextMeasure(event.tokens);
+                noteLiveTurn(pendingChatQueue, event);
                 timeline.onEvent(event);
                 window.ZaalisWorkspace?.onAgentEvent(event);
             }
@@ -1004,6 +1022,7 @@ async function sendChat(input) {
         }
     } finally {
         chatAbort = null;
+        pendingChatQueue.detach();
         setChatBusy(false);
     }
 
@@ -1751,6 +1770,7 @@ async function sendRustAgentTeam(task, taskDraft, activeAgents, labels) {
     let interrupted = false;
     const data = await readAgentEventStream(response, (event) => {
         handleRustInteractiveEvent(event).catch((err) => { console.error('[Swarm/Team interactive event]', err); });
+        noteLiveTurn(pendingAgentQueue, event);
         timeline.onEvent(event);
         window.ZaalisWorkspace?.onAgentEvent(event);
         if (event.type === 'rust_event' && event.event) {
@@ -2027,6 +2047,7 @@ As the Project Lead, synthesize their work, make final decisions, and formulate 
     } finally {
         const wasAborted = agentAbort?.signal.aborted;
         agentAbort = null; agentTaskRunning = false;
+        pendingAgentQueue.detach();
         sendButton.innerHTML = SEND_ICON; sendButton.classList.remove('stop');
         sendButton.setAttribute('aria-label', 'Envoyer la tâche');
         $('#agents-log').setAttribute('aria-busy', 'false');

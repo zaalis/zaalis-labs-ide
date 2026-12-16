@@ -48,7 +48,7 @@ pub use method::{
     AgentAddParams, AgentRemoveParams, AgentResult, AgentSpec, AgentUpdateParams,
     BudgetExtendParams, CheckpointRestoreParams, ClientMethod, HealthResult, HistoryMessage,
     ImageAttachment, ModelsListResult, PermissionDecideParams, PlanDecisionParams,
-    ProviderCapabilitiesInfo, ProviderInfo, SandboxCapabilitiesInfo, SessionCancelParams,
+    ProviderCapabilitiesInfo, ProviderInfo, SandboxCapabilitiesInfo, SessionCancelParams, SessionSteerParams,
     SessionCreateParams, SessionCreateResult, SessionEventParams, SessionInspectResult,
     SessionMode, SessionPromptParams, SessionResumeParams, SessionUsageResult,
     SwarmMemberAddParams, SwarmMemberKillParams, SwarmMemberModelParams, SwarmMergeEntry,

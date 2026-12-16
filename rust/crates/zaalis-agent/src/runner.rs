@@ -268,6 +268,21 @@ pub(crate) async fn run_agent(
         if cancel.is_cancelled() {
             return Err(ZaalisError::cancelled());
         }
+        // Instructions the user gave during the turn: after the results of
+        // the last tools, before this round. Only the lead agent takes them.
+        let steers = if node.parent_id.is_none() { session.take_steers() } else { Vec::new() };
+        if !steers.is_empty() {
+            for steer in steers {
+                session.events.emit(Event::SteerApplied {
+                    agent_id: node.id.clone(),
+                    id: steer.id.clone(),
+                    text: steer.text.clone(),
+                    urgent: steer.urgent,
+                });
+                push_instruction(&mut history, format!("{STEER_PREFIX}{}", steer.text));
+            }
+            session.checkpoint_history(&node.id, &history).await;
+        }
         usage.wall_time_ms = started.elapsed().as_millis() as u64;
         if let Some(limit) = usage.exceeded(&node.budget) {
             if !request_budget(&session, &mut node, &mut usage, limit, &cancel).await? {
@@ -361,8 +376,26 @@ pub(crate) async fn run_agent(
         session.update_usage(&node.id, usage).await;
         let model_started = Instant::now();
         let mut telemetry = crate::telemetry::ProviderCall::new(session.config.usage_store.clone(), session.config.session_id.to_string(), node.model.provider.to_string(), node.model.model.clone().unwrap_or_default());
-        let mut stream = match session.providers.stream_turn(request, cancel.clone()).await {
+        // The lead agent's round can be cut short by an urgent instruction
+        // (its own token, under the turn's); a stop still cancels it all.
+        let round_cancel = cancel.child_token();
+        let steerable = node.parent_id.is_none();
+        if steerable {
+            session.set_round_interrupt(Some(round_cancel.clone()));
+            if session.has_urgent_steer() {
+                round_cancel.cancel();
+            }
+        }
+        let mut stream = match session.providers.stream_turn(request, round_cancel.clone()).await {
             Ok(stream) => stream,
+            Err(_) if steerable && round_cancel.is_cancelled() && !cancel.is_cancelled() => {
+                // Interrupted before the model said anything: the next round
+                // starts with the instruction.
+                session.set_round_interrupt(None);
+                reservation.settle(None).await;
+                telemetry.complete();
+                continue;
+            }
             Err(error) if error.is_retryable() && round_retries < MAX_ROUND_RETRIES => {
                 reservation.settle(None).await;
                 telemetry.complete();
@@ -448,6 +481,27 @@ pub(crate) async fn run_agent(
         reservation.settle(usage_reported.then_some(round_usage)).await;
         telemetry.complete();
         let model_ms = model_started.elapsed().as_millis() as u64;
+        if steerable {
+            session.set_round_interrupt(None);
+        }
+        if steerable && round_cancel.is_cancelled() && !cancel.is_cancelled() {
+            // An urgent instruction cut the answer short. None of its tool
+            // calls ran: they are dropped, what was already said is kept, and
+            // the next round starts with the instruction.
+            close_stream_segments(&session, &mut timeline);
+            round_usage.rounds = 0;
+            usage.merge(&round_usage);
+            session.update_usage(&node.id, usage).await;
+            if !text.trim().is_empty() {
+                history.push(Message::Assistant {
+                    text: format!("{text}\n[interrompu par l'utilisateur]"),
+                    reasoning: None,
+                    tool_calls: Vec::new(),
+                    provider_state: None,
+                });
+            }
+            continue;
+        }
         if let Some(error) = retry_after {
             close_stream_segments(&session, &mut timeline);
             round_retries += 1;
@@ -791,6 +845,11 @@ pub(crate) async fn run_agent(
             ));
             continue;
         }
+        // An instruction arrived while the agent was concluding: it is
+        // answered in this turn rather than lost.
+        if node.parent_id.is_none() && session.has_steers() {
+            continue;
+        }
         break;
     }
 
@@ -815,6 +874,24 @@ pub(crate) async fn run_agent(
         },
         history,
     })
+}
+
+/// How an instruction given during the turn reaches the model.
+const STEER_PREFIX: &str = "[Nouvelle consigne de l'utilisateur pendant la tâche : elle prime sur les précédentes en cas de conflit. Prends-la en compte maintenant, sans recommencer ce qui est déjà fait.]\n";
+
+/// Adds a user instruction to the history, merged into a plain user message
+/// that ends it (two user messages in a row are refused by some providers);
+/// never into the message carrying the last tools' images, which is dropped
+/// at the next round.
+fn push_instruction(history: &mut Vec<Message>, text: String) {
+    if let Some(Message::User { text: last, images }) = history.last_mut() {
+        if images.is_empty() {
+            last.push_str("\n\n");
+            last.push_str(&text);
+            return;
+        }
+    }
+    history.push(Message::user(text));
 }
 
 /// Reports how one round spent its time (see `Event::RoundTimed`).
@@ -1610,6 +1687,20 @@ mod tests {
         assert!(!is_tool_images_message(&Message::user(
             "[Images renvoyées par les outils, sans image]"
         )));
+    }
+
+    #[test]
+    fn an_instruction_joins_a_plain_user_message_but_never_the_tool_images() {
+        let mut history = vec![Message::user("Fais la tâche.")];
+        push_instruction(&mut history, "plus lentement".into());
+        assert_eq!(history.len(), 1);
+        assert!(matches!(&history[0], Message::User { text, .. } if text == "Fais la tâche.\n\nplus lentement"));
+        let images = vec![zaalis_providers::ImagePart { mime: "image/png".into(), data: "aaaa".into() }];
+        history.push(Message::User { text: COMPUTER_CAPTURE_PROMPT.into(), images });
+        push_instruction(&mut history, "stop".into());
+        assert_eq!(history.len(), 3);
+        assert!(is_tool_images_message(&history[1]));
+        assert!(matches!(&history[2], Message::User { text, images } if text == "stop" && images.is_empty()));
     }
 
     #[test]

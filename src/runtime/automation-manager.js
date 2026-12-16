@@ -14,6 +14,9 @@ const CHANGING = new Set(['click', 'double_click', 'triple_click', 'drag', 'scro
 // shows the result) nor another batch.
 const BATCHABLE = new Set(['move', 'click', 'double_click', 'triple_click', 'drag', 'mouse_down', 'mouse_up', 'scroll', 'type', 'key', 'hold_key', 'clipboard_read', 'clipboard_write', 'cursor_position', 'wait', 'activate_app']);
 const MAX_BATCH_STEPS = 20;
+// While the user has taken over, a computer call waits for them to hand back
+// at most this long: under the core's 120 s limit for one tool call.
+const PAUSE_WAIT_MS = 100_000;
 // Gestures whose answer carries the state of the screen once it is calm
 // (bridges that support it: `after`), so the model needs no second call to
 // see their effect.
@@ -260,7 +263,7 @@ class AutomationManager {
   // `session`, when given, lends its abort signal: stopping the task kills the
   // gesture in flight instead of letting it finish.
   async bridge(body, session = null) {
-    const signal = session && session.controller ? session.controller.signal : undefined;
+    const signal = session ? (session.actionSignal || (session.controller && session.controller.signal)) : undefined;
     if (this.actionHandler) return this.actionHandler(body, { signal });
     if (!this.bridgeUrl || !this.bridgeSecret) return { ok: false, error: 'computer-bridge-unavailable' };
     try {
@@ -275,7 +278,7 @@ class AutomationManager {
   // asked again by default; this option keeps the confirmations anyway.
   async start({ userId, permissionMode, confirmSensitive = false }) {
     const platform = desktopLabel();
-    if (this.active && ['running', 'waiting_user', 'stopping'].includes(this.active.state)) throw new Error(`Une tâche de contrôle ${platform} est déjà active.`);
+    if (this.active && ['running', 'waiting_user', 'paused', 'stopping'].includes(this.active.state)) throw new Error(`Une tâche de contrôle ${platform} est déjà active.`);
     const permissions = await this.status();
     if (!permissions.ok) throw new Error(permissions.error || `Pont ${platform} indisponible.`);
     const session = { id: crypto.randomUUID(), userId, permissionMode, confirmSensitive: confirmSensitive === true, state: 'running', events: [], lastAction: null, question: null, answer: null, answerResolve: null, lastPerception: null, pendingVerification: null, lastCapture: null,
@@ -353,6 +356,67 @@ class AutomationManager {
     }
     return this.snapshot(session);
   }
+
+  // An urgent instruction from the user (lot 2): cuts the gesture or wait in
+  // progress and releases what it held, without ending the session; the
+  // agent reads the instruction before its next round.
+  async interrupt(session = this.active, reason = 'Nouvelle consigne de l’utilisateur.') {
+    if (!session || !this.owns(session, session.userId) || !['running', 'waiting_user'].includes(session.state)) return false;
+    if (!session.actionController || session.actionController.signal.aborted) return false;
+    const held = this.heldInputs(session);
+    session.actionController.abort(reason);
+    this.record(session, 'interrupted', reason);
+    if (held) { await this.bridge({ action: 'release_inputs', ...held }); session.pressed.clear(); }
+    return true;
+  }
+
+  // The user took over (moved the real mouse, lot 2): the gesture in progress
+  // is cut and what it held released; later calls wait until the user hands
+  // back (resume) or stops.
+  async pause(session = this.active, reason = 'L’utilisateur a repris la main.') {
+    if (!session || !this.owns(session, session.userId) || session.state !== 'running') return this.snapshot(session);
+    session.state = 'paused';
+    this.record(session, 'paused', reason);
+    session.resumed = new Promise((resolve) => { session.resumeResolve = resolve; });
+    if (session.actionController && !session.actionController.signal.aborted) {
+      const held = this.heldInputs(session);
+      session.pausedAction = session.actionController;
+      session.actionController.abort(reason);
+      if (held) { await this.bridge({ action: 'release_inputs', ...held }); session.pressed.clear(); }
+    }
+    return this.snapshot(session);
+  }
+
+  async resume(session = this.active) {
+    if (!session || !this.owns(session, session.userId) || session.state !== 'paused') return this.snapshot(session);
+    session.state = 'running';
+    this.record(session, 'resumed', 'L’utilisateur a rendu la main.');
+    const resolve = session.resumeResolve;
+    session.resumeResolve = null;
+    if (resolve) resolve();
+    return this.snapshot(session);
+  }
+
+  // 'resumed', 'stopped' or 'timeout'.
+  waitWhilePaused(session) {
+    if (session.state !== 'paused') return Promise.resolve('resumed');
+    const signal = session.controller.signal;
+    return new Promise((resolve) => {
+      const timer = setTimeout(() => finish('timeout'), PAUSE_WAIT_MS);
+      function finish(outcome) { clearTimeout(timer); signal.removeEventListener('abort', onAbort); resolve(outcome); }
+      function onAbort() { finish('stopped'); }
+      signal.addEventListener('abort', onAbort, { once: true });
+      session.resumed.then(() => finish('resumed'));
+    });
+  }
+
+  pausedResult(cut) {
+    return cut
+      ? { name: 'computer', blocked: true, summary: 'computer en pause', text: 'computer: action interrompue, l’utilisateur a pris la main (il a bougé la souris) ; les touches et boutons tenus ont été relâchés. N’agis plus sur l’écran : le prochain appel attendra qu’il rende la main, puis inspecte avant de continuer.' }
+      : { name: 'computer', blocked: true, summary: 'computer en pause', text: 'computer: l’utilisateur a repris la main et ne l’a pas encore rendue. N’agis pas sur l’écran : attends (wait) puis réessaie, ou demande-lui avec request_user_input.' };
+  }
+
+  interruptedResult() { return { name: 'computer', blocked: true, summary: 'computer interrompu', text: 'computer: action interrompue par une nouvelle consigne de l’utilisateur ; les touches et boutons tenus ont été relâchés. Lis la consigne avant de continuer, puis fais inspect pour voir où en est l’écran.' }; }
 
   // What a call refused or cut short by a stop tells the model.
   stoppedResult() { return { name: 'computer', blocked: true, summary: 'computer arrêté', text: 'computer: tâche arrêtée par l’utilisateur ; aucune autre action ne sera exécutée.' }; }
@@ -459,13 +523,33 @@ class AutomationManager {
   async execute(session, input) {
     // Once a stop has begun nothing reaches the desktop any more.
     if (!this.owns(session, session.userId) || ['stopping', 'stopped', 'completed', 'failed'].includes(session.state)) return this.stoppedResult();
+    // The user has the mouse: wait until they hand back (or stop).
+    if (session.state === 'paused') {
+      const outcome = await this.waitWhilePaused(session);
+      if (outcome === 'stopped' || session.state === 'stopping' || session.state === 'stopped') {
+        if (session.stopping) await session.stopping;
+        return this.stoppedResult();
+      }
+      if (outcome !== 'resumed') return this.pausedResult(false);
+    }
     const started = Date.now();
-    const result = await this.executeAction(session, input);
+    // One controller per action: an urgent instruction aborts it alone,
+    // a stop aborts the session's (and so every action).
+    const actionController = new AbortController();
+    session.actionController = actionController;
+    session.actionSignal = AbortSignal.any([session.controller.signal, actionController.signal]);
+    let result;
+    try { result = await this.executeAction(session, input); }
+    finally { if (session.actionController === actionController) { session.actionController = null; session.actionSignal = null; } }
     if (session.state === 'stopping' || session.state === 'stopped') {
       // The answer reaches the agent only once its turn is cancelled, so the
       // runtime cannot start another tool in between.
       if (session.stopping) await session.stopping;
       return this.stoppedResult();
+    }
+    if (actionController.signal.aborted) {
+      if (session.pausedAction === actionController) { session.pausedAction = null; return this.pausedResult(true); }
+      return this.interruptedResult();
     }
     session.timings.push({ action: text(input && input.action, 40), ms: Date.now() - started, ok: !result.error && !result.blocked,
       imageBytes: (result.images || []).reduce((sum, image) => sum + Math.floor(String(image.data || '').length * 3 / 4), 0) });
@@ -503,8 +587,9 @@ class AutomationManager {
     this.record(session, 'action', `computer ${action.action}`, action);
     if (action.action === 'wait') {
       // Lets an application load or an animation finish without an extra
-      // capture; nothing reaches the desktop. A stop ends the wait at once.
-      const signal = session.controller.signal;
+      // capture; nothing reaches the desktop. A stop (or an urgent
+      // instruction) ends the wait at once.
+      const signal = session.actionSignal || session.controller.signal;
       await new Promise((resolve) => {
         const timer = setTimeout(done, Math.round(action.seconds * 1000));
         function done() { clearTimeout(timer); signal.removeEventListener('abort', done); resolve(); }
@@ -571,7 +656,7 @@ class AutomationManager {
   async waitFor(session, action) {
     const started = Date.now();
     const deadline = started + action.timeout * 1000;
-    const signal = session.controller.signal;
+    const signal = session.actionSignal || session.controller.signal;
     const request = this.lookSpec(session);
     for (;;) {
       session.inflight = action;
@@ -771,7 +856,7 @@ class AutomationManager {
 
   async complete(session) {
     // A stop under way finishes on its own: completing now would race it.
-    if (!session || !this.owns(session, session.userId) || !['running', 'waiting_user'].includes(session.state)) return;
+    if (!session || !this.owns(session, session.userId) || !['running', 'waiting_user', 'paused'].includes(session.state)) return;
     session.state = 'completed'; this.record(session, 'completed', 'Tâche terminée'); await this.bridge({ action: 'overlay_stop' });
   }
 }

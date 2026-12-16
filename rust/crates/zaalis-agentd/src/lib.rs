@@ -145,6 +145,15 @@ impl Daemon {
             ClientMethod::SessionResume => self.resume(params(request)?).await,
             ClientMethod::SessionPrompt => self.prompt(params(request)?).await,
             ClientMethod::SessionCancel => self.cancel(params(request)?).await,
+            ClientMethod::SessionSteer => {
+                let input: zaalis_protocol::SessionSteerParams = params(request)?;
+                self.managed(&input.session_id)
+                    .await?
+                    .runtime
+                    .steer(input.id, input.text, input.urgent)
+                    .map_err(RpcError::from)?;
+                Ok((json!({"queued":true}), Vec::new()))
+            }
             ClientMethod::SessionClose => self.close(params(request)?).await,
             ClientMethod::SessionUsage => self.usage(params(request)?).await,
             ClientMethod::SessionInspect => self.inspect(params(request)?).await,

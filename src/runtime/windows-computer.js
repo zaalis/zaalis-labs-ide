@@ -38,6 +38,118 @@ public static class ZaalisOverlayNative {
   [DllImport("shcore.dll")] public static extern int SetProcessDpiAwareness(int value);
   [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
 }
+
+// Reprise en main (lot 2). Crochets bas niveau souris et clavier : Windows
+// marque chaque entree synthetique (SendInput du pont, LLMHF_INJECTED ou
+// LLKHF_INJECTED), ce qui separe les gestes de l'agent de ceux de
+// l'utilisateur. Le pont place le curseur par SetCursorPos, qui ne passe pas
+// par ces crochets. Un mouvement net de la vraie souris (ou un clic, ou la
+// molette) met la tache en pause ; deux Echap en moins de 700 ms l'arretent.
+// Rien n'est jamais avale : chaque evenement continue vers Windows.
+public static class ZaalisTakeover {
+  delegate IntPtr HookProc(int code, IntPtr wParam, IntPtr lParam);
+  [StructLayout(LayoutKind.Sequential)] struct MouseHook { public int x; public int y; public uint data; public uint flags; public uint time; public IntPtr extra; }
+  [StructLayout(LayoutKind.Sequential)] struct KeyHook { public uint vk; public uint scan; public uint flags; public uint time; public IntPtr extra; }
+  [DllImport("user32.dll", SetLastError=true)] static extern IntPtr SetWindowsHookEx(int id, HookProc proc, IntPtr module, uint thread);
+  [DllImport("user32.dll")] static extern IntPtr CallNextHookEx(IntPtr hook, int code, IntPtr wParam, IntPtr lParam);
+  [DllImport("user32.dll")] static extern bool UnhookWindowsHookEx(IntPtr hook);
+  [DllImport("kernel32.dll")] static extern IntPtr GetModuleHandle(string name);
+  static HookProc mouseProc, keyProc; static IntPtr mouseHook, keyHook;
+  static string baseUri, secret, logPath;
+  public static volatile int Paused = 0;
+  // Diagnostic (ZAALIS_OVERLAY_TAKEOVER_LOG) : evenements vus, injectes ou non.
+  static long seenInjected = 0, seenUser = 0;
+  static long graceUntil = 0, lastPausePost = 0, lastEscape = 0, windowStart = 0;
+  static int anchorX, anchorY; static bool escapeDown = false;
+  const int MoveThreshold = 24;
+
+  public static void Start(string port, string key, string log) {
+    baseUri = "http://127.0.0.1:" + port + "/api/automation/"; secret = key; logPath = log;
+    mouseProc = OnMouse; keyProc = OnKey;
+    IntPtr module = GetModuleHandle(null);
+    mouseHook = SetWindowsHookEx(14, mouseProc, module, 0);
+    keyHook = SetWindowsHookEx(13, keyProc, module, 0);
+    System.Threading.ThreadPool.QueueUserWorkItem(delegate { Watch(); });
+  }
+  public static void Stop() { if (mouseHook != IntPtr.Zero) UnhookWindowsHookEx(mouseHook); if (keyHook != IntPtr.Zero) UnhookWindowsHookEx(keyHook); }
+  static long Now() { return Environment.TickCount & 0x7fffffff; }
+
+  static IntPtr OnMouse(int code, IntPtr wParam, IntPtr lParam) {
+    try {
+      if (code >= 0) {
+        MouseHook m = (MouseHook)Marshal.PtrToStructure(lParam, typeof(MouseHook));
+        int message = (int)wParam;
+        if ((m.flags & 3) == 0) seenUser++; else seenInjected++;
+        if ((m.flags & 3) == 0 && Paused == 0 && Now() >= graceUntil) {
+          long now = Now();
+          if (message == 0x200) {
+            if (now - windowStart > 300) { windowStart = now; anchorX = m.x; anchorY = m.y; }
+            else if (Math.Abs(m.x - anchorX) + Math.Abs(m.y - anchorY) >= MoveThreshold) RequestPause();
+          } else if (message == 0x201 || message == 0x204 || message == 0x207 || message == 0x20A || message == 0x20B || message == 0x20E) RequestPause();
+        }
+      }
+    } catch {}
+    return CallNextHookEx(mouseHook, code, wParam, lParam);
+  }
+
+  static IntPtr OnKey(int code, IntPtr wParam, IntPtr lParam) {
+    try {
+      if (code >= 0) {
+        KeyHook k = (KeyHook)Marshal.PtrToStructure(lParam, typeof(KeyHook));
+        int message = (int)wParam;
+        if ((k.flags & 0x12) == 0) seenUser++; else seenInjected++;
+        if (k.vk == 0x1B && (k.flags & 0x12) == 0) {
+          if (message == 0x100 || message == 0x104) {
+            if (!escapeDown) {
+              escapeDown = true;
+              long now = Now();
+              if (lastEscape != 0 && now - lastEscape <= 700) { lastEscape = 0; Post("stop-bridge"); }
+              else lastEscape = now;
+            }
+          } else escapeDown = false;
+        }
+      }
+    } catch {}
+    return CallNextHookEx(keyHook, code, wParam, lParam);
+  }
+
+  static void RequestPause() {
+    long now = Now();
+    if (now - lastPausePost < 1000) return;
+    lastPausePost = now;
+    System.Threading.ThreadPool.QueueUserWorkItem(delegate {
+      string answer = Post("pause-bridge");
+      if (answer != null && answer.Contains("\"state\":\"paused\"")) Paused = 1;
+    });
+  }
+
+  // Bouton Reprendre de la barre.
+  public static void Resume() {
+    graceUntil = Now() + 3000;
+    System.Threading.ThreadPool.QueueUserWorkItem(delegate { string answer = Post("resume-bridge"); if (answer != null && !answer.Contains("\"state\":\"paused\"")) Paused = 0; });
+  }
+
+  // Pendant la pause, suit l'etat : une reprise ou un arret venus de l'IDE.
+  static void Watch() {
+    while (true) {
+      System.Threading.Thread.Sleep(1000);
+      if (!string.IsNullOrEmpty(logPath)) { try { System.IO.File.WriteAllText(logPath, "hooks=" + (mouseHook != IntPtr.Zero) + "," + (keyHook != IntPtr.Zero) + " injected=" + seenInjected + " user=" + seenUser + " paused=" + Paused); } catch {} }
+      if (Paused == 0) continue;
+      string answer = Post("state-bridge");
+      if (answer != null && !answer.Contains("\"state\":\"paused\"")) { Paused = 0; graceUntil = Now() + 1500; }
+    }
+  }
+
+  public static string Post(string route) {
+    try {
+      System.Net.HttpWebRequest request = (System.Net.HttpWebRequest)System.Net.WebRequest.Create(baseUri + route);
+      request.Method = "POST"; request.Timeout = 5000; request.ContentLength = 0; request.Proxy = null;
+      request.Headers.Add("x-zaalis-computer", secret);
+      using (System.Net.WebResponse response = request.GetResponse())
+      using (System.IO.StreamReader reader = new System.IO.StreamReader(response.GetResponseStream())) return reader.ReadToEnd();
+    } catch { return null; }
+  }
+}
 '@
 # Un powershell.exe lance depuis un service est DPI-unaware : sur un ecran 4K a
 # 150%, la fenetre ne couvrirait qu'une partie du bureau. On declare donc la
@@ -163,7 +275,15 @@ $overlays += $window
       <Ellipse Grid.Column="0" Width="9" Height="9" Fill="#B36CFF" VerticalAlignment="Center">
         <Ellipse.Style><Style TargetType="Ellipse"><Style.Triggers><EventTrigger RoutedEvent="Loaded"><BeginStoryboard><Storyboard AutoReverse="True" RepeatBehavior="Forever"><DoubleAnimation Storyboard.TargetProperty="Opacity" To="0.45" Duration="0:0:0.8"/></Storyboard></BeginStoryboard></EventTrigger></Style.Triggers></Style></Ellipse.Style>
       </Ellipse>
-      <TextBlock Grid.Column="1" Margin="12,0,12,0" VerticalAlignment="Center" Foreground="#F4ECFF" FontSize="12" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" Text="L'IA travaille sur ce PC"/>
+      <TextBlock x:Name="Label" Grid.Column="1" Margin="12,0,12,0" VerticalAlignment="Center" Foreground="#F4ECFF" FontSize="12" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" Text="L'IA travaille sur ce PC"/>
+      <Button x:Name="Resume" Grid.Column="1" Visibility="Collapsed" Margin="10,0,10,0" VerticalAlignment="Center" HorizontalAlignment="Left" Foreground="White" FontSize="12" FontWeight="Bold" BorderThickness="0" Padding="12,8,12,8" Cursor="Hand" Content="Reprendre" ToolTip="Vous avez la main : l'IA attend. Reprendre lui rend la main.">
+        <Button.Template>
+          <ControlTemplate TargetType="Button">
+            <Border x:Name="Chip" CornerRadius="11" Background="#6D3FD1"><ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center" Margin="{TemplateBinding Padding}"/></Border>
+            <ControlTemplate.Triggers><Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Chip" Property="Background" Value="#8653F0"/></Trigger></ControlTemplate.Triggers>
+          </ControlTemplate>
+        </Button.Template>
+      </Button>
       <Button x:Name="Stop" Grid.Column="2" VerticalAlignment="Center" Foreground="White" FontSize="12" FontWeight="Bold" BorderThickness="0" Padding="12,8,12,8" Cursor="Hand" Content="Arr&#234;ter le travail">
         <Button.Template>
           <ControlTemplate TargetType="Button">
@@ -200,10 +320,24 @@ $dock.FindName('Stop').add_Click({
   } catch {}
   $app.Shutdown()
 })
+# Reprise en main : les crochets tournent sur ce thread (sa boucle de messages
+# WPF les sert) ; la barre montre Reprendre tant que l'utilisateur a la main.
+$label = $dock.FindName('Label')
+$resume = $dock.FindName('Resume')
+$resume.add_Click({ [ZaalisTakeover]::Resume() })
+$takeoverTimer = New-Object Windows.Threading.DispatcherTimer
+$takeoverTimer.Interval = [TimeSpan]::FromMilliseconds(150)
+$takeoverTimer.add_Tick({
+  if ([ZaalisTakeover]::Paused -eq 1) { $label.Visibility = 'Collapsed'; $resume.Visibility = 'Visible' }
+  else { $resume.Visibility = 'Collapsed'; $label.Visibility = 'Visible' }
+})
+if ($env:ZAALIS_OVERLAY_TAKEOVER -ne '0') { [ZaalisTakeover]::Start($env:ZAALIS_OVERLAY_PORT, $env:ZAALIS_OVERLAY_SECRET, $env:ZAALIS_OVERLAY_TAKEOVER_LOG) }
+$takeoverTimer.Start()
 
 foreach ($overlay in $overlays) { $overlay.Show() }
 $dock.Show()
 $app.Run() | Out-Null
+[ZaalisTakeover]::Stop()
 `;
   overlayProcess = spawn('powershell.exe', ['-NoProfile', '-Sta', '-ExecutionPolicy', 'Bypass', '-Command', script], {
     stdio: 'ignore', windowsHide: true,

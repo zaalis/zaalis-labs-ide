@@ -18,6 +18,8 @@ pub const SESSION_CREATE: &str = "session.create";
 pub const SESSION_RESUME: &str = "session.resume";
 pub const SESSION_PROMPT: &str = "session.prompt";
 pub const SESSION_CANCEL: &str = "session.cancel";
+/// A user instruction given while a turn runs, read before the next round.
+pub const SESSION_STEER: &str = "session.steer";
 pub const SESSION_CLOSE: &str = "session.close";
 pub const SESSION_USAGE: &str = "session.usage";
 pub const SESSION_INSPECT: &str = "session.inspect";
@@ -59,6 +61,7 @@ pub enum ClientMethod {
     SessionResume,
     SessionPrompt,
     SessionCancel,
+    SessionSteer,
     SessionClose,
     SessionUsage,
     SessionInspect,
@@ -97,6 +100,7 @@ impl ClientMethod {
             SESSION_RESUME => ClientMethod::SessionResume,
             SESSION_PROMPT => ClientMethod::SessionPrompt,
             SESSION_CANCEL => ClientMethod::SessionCancel,
+            SESSION_STEER => ClientMethod::SessionSteer,
             SESSION_CLOSE => ClientMethod::SessionClose,
             SESSION_USAGE => ClientMethod::SessionUsage,
             SESSION_INSPECT => ClientMethod::SessionInspect,
@@ -136,6 +140,7 @@ impl ClientMethod {
             ClientMethod::SessionResume => SESSION_RESUME,
             ClientMethod::SessionPrompt => SESSION_PROMPT,
             ClientMethod::SessionCancel => SESSION_CANCEL,
+            ClientMethod::SessionSteer => SESSION_STEER,
             ClientMethod::SessionClose => SESSION_CLOSE,
             ClientMethod::SessionUsage => SESSION_USAGE,
             ClientMethod::SessionInspect => SESSION_INSPECT,
@@ -292,6 +297,21 @@ pub struct SessionCancelParams {
     /// Cancel one agent and its descendants. Absent cancels the whole session.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent_id: Option<AgentId>,
+}
+
+/// An instruction for the running turn: queued, then given to the lead
+/// agent after the results of its current tools and before its next round.
+/// `urgent` also cuts the model's answer in progress short.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SessionSteerParams {
+    pub session_id: SessionId,
+    pub text: String,
+    #[serde(default)]
+    pub urgent: bool,
+    /// Echoed in `steer_applied`, so a client knows which of its
+    /// instructions the agent received.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -643,6 +663,7 @@ mod tests {
             ClientMethod::SessionResume,
             ClientMethod::SessionPrompt,
             ClientMethod::SessionCancel,
+            ClientMethod::SessionSteer,
             ClientMethod::SessionClose,
             ClientMethod::SessionUsage,
             ClientMethod::SessionInspect,

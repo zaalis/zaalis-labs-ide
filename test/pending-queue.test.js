@@ -34,3 +34,32 @@ test('moving beyond queue edges does not drop drafts', () => {
     queue.push(draft, 'chat-a'); queue.move(0, -1); queue.move(0, 1);
     assert.equal(queue.take(), draft);
 });
+test('Envoyer maintenant : une consigne lue sort de la file, une consigne non lue y revient', async () => {
+    const queue = createQueue();
+    const sent = [];
+    queue.onSteer = async (draft, id, sessionId) => { sent.push({ draft, id, sessionId }); };
+    queue.push({ message: 'plus lentement' }, 'chat-a'); queue.push({ message: 'puis ferme' }, 'chat-a');
+    // No running turn: nothing is sent.
+    queue.steer(0);
+    assert.equal(sent.length, 0); assert.equal(queue.length, 2);
+    queue.attach('session-1');
+    queue.steer(0); queue.steer(0);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    assert.deepEqual(sent.map((item) => [item.draft.message, item.sessionId]), [['plus lentement', 'session-1'], ['puis ferme', 'session-1']]);
+    assert.equal(queue.length, 0);
+    // The agent read the first; the turn ended before the second.
+    assert.equal(queue.applied(sent[0].id).message, 'plus lentement');
+    queue.detach();
+    assert.equal(queue.live, null);
+    assert.equal(queue.length, 1);
+    assert.equal(queue.take().message, 'puis ferme');
+});
+test('Envoyer maintenant : un envoi refusé remet le message en tête de file', async () => {
+    const queue = createQueue();
+    queue.onSteer = async () => { throw new Error('Tache introuvable.'); };
+    queue.push({ message: 'a' }, 'chat-a'); queue.push({ message: 'b' }, 'chat-a');
+    queue.attach('session-1');
+    queue.steer(1);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    assert.deepEqual([queue.take().message, queue.take().message], ['b', 'a']);
+});

@@ -3,7 +3,30 @@
 (() => {
     'use strict';
     class PendingQueue {
-        constructor(inputId) { this.inputId = inputId; this.items = []; this.owner = null; }
+        constructor(inputId) { this.inputId = inputId; this.items = []; this.owner = null; this.live = null; this.sent = new Map(); }
+        // « Envoyer maintenant » : while a turn runs (`live` is its session),
+        // a pending message can join it as an instruction (onSteer). One the
+        // agent never read comes back to the queue when the turn ends.
+        attach(sessionId) { if (this.live === sessionId) return; this.live = sessionId; this.render(); }
+        applied(id) { const draft = this.sent.get(id); this.sent.delete(id); return draft; }
+        detach() {
+            this.live = null;
+            if (this.sent.size) this.items.unshift(...this.sent.values());
+            this.sent.clear(); this.render();
+        }
+        steer(index) {
+            const draft = this.items[index];
+            if (!draft || !this.live || !this.onSteer || !String(draft.message || '').trim()) return;
+            this.items.splice(index, 1);
+            const id = 'steer-' + Math.random().toString(36).slice(2, 12);
+            this.sent.set(id, draft); this.render();
+            Promise.resolve().then(() => this.onSteer(draft, id, this.live)).catch((error) => {
+                if (!this.sent.delete(id)) return;
+                this.items.unshift(draft); this.render();
+                const en = typeof state !== 'undefined' && state.language === 'en';
+                window.showToast?.(en ? 'Not sent' : 'Non envoyé', error.message || String(error), { icon: '!' });
+            });
+        }
         get length() { return this.items.length; }
         push(draft, owner) {
             if (this.items.length && this.owner !== owner) throw new Error('Finish or remove the queued messages before switching conversation.');
@@ -43,6 +66,15 @@
                 field.setAttribute('aria-label', (en ? 'Pending message ' : 'Message en attente ') + (index + 1));
                 field.addEventListener('input', () => { draft.message = field.value; });
                 row.append(field);
+                if (this.live && this.onSteer) {
+                    // Text only: an attachment waits for the next turn.
+                    const now = document.createElement('button'); now.type = 'button'; now.className = 'draft-queue-now';
+                    now.textContent = en ? 'Send now' : 'Envoyer maintenant';
+                    now.disabled = !!draft.attachments?.length;
+                    now.title = draft.attachments?.length ? (en ? 'Messages with attachments wait for the end of the task.' : 'Un message avec pièce jointe attend la fin de la tâche.')
+                        : (en ? 'The agent reads it now, without restarting the task.' : 'L’agent la lit tout de suite, sans relancer la tâche.');
+                    now.addEventListener('click', () => this.steer(index)); row.append(now);
+                }
                 for (const [label, action, disabled] of [
                     ['↑', () => this.move(index, -1), index === 0],
                     ['↓', () => this.move(index, 1), index === this.items.length - 1],

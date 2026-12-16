@@ -515,3 +515,80 @@ test('wait_for s’arrête au délai, ou tout de suite sur Arrêter', async () =
   const stopped = await waiting;
   assert.equal(stopped.blocked, true);
 });
+
+// Lot 2: a manager whose held gesture lasts until its signal is aborted.
+function holdingManager() {
+  const sent = [];
+  const manager = new AutomationManager({ actionHandler: async (body, options = {}) => {
+    if (['status', 'overlay_start', 'overlay_stop'].includes(body.action)) return { ok: true, accessibility: true, screenRecording: true };
+    sent.push(body);
+    if (body.action !== 'hold_key') return { ok: true };
+    return new Promise((resolve) => options.signal.addEventListener('abort', () => resolve({ ok: false, error: 'stopped' }), { once: true }));
+  } });
+  return { manager, sent };
+}
+
+test('une consigne urgente coupe le geste en cours sans arrêter la session', async () => {
+  const { manager, sent } = holdingManager();
+  const s = await manager.start({ userId: 'u', permissionMode: 'auto' });
+  const holding = manager.execute(s, { action: 'hold_key', key: 'w', seconds: 10 });
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  assert.equal(await manager.interrupt(s), true);
+  const cut = await holding;
+  assert.equal(cut.blocked, true);
+  assert.match(cut.text, /interrompue par une nouvelle consigne/);
+  assert.deepEqual(sent.find((body) => body.action === 'release_inputs'), { action: 'release_inputs', keys: ['w'], buttons: [] });
+  // The session goes on: the next gesture reaches the desktop.
+  assert.equal(s.state, 'running');
+  const next = await manager.execute(s, { action: 'key', key: 'enter' });
+  assert.ok(!next.blocked && !next.error, JSON.stringify(next));
+  assert.equal(sent.at(-1).action, 'key');
+  // Nothing in flight: nothing to interrupt.
+  assert.equal(await manager.interrupt(s), false);
+  // A wait is cut too.
+  const waiting = manager.execute(s, { action: 'wait', seconds: 10 });
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  const started = Date.now();
+  await manager.interrupt(s);
+  assert.match((await waiting).text, /interrompue par une nouvelle consigne/);
+  assert.ok(Date.now() - started < 500);
+});
+
+test('reprise en main : la pause coupe le geste, la suite attend que l’utilisateur rende la main', async () => {
+  const { manager, sent } = holdingManager();
+  const s = await manager.start({ userId: 'u', permissionMode: 'auto' });
+  const holding = manager.execute(s, { action: 'hold_key', key: 'w', modifiers: ['ctrl'], seconds: 10 });
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  assert.equal((await manager.pause(s)).state, 'paused');
+  const cut = await holding;
+  assert.match(cut.text, /l’utilisateur a pris la main/);
+  assert.deepEqual(sent.find((body) => body.action === 'release_inputs'), { action: 'release_inputs', keys: ['ctrl', 'w'], buttons: [] });
+  // While paused nothing reaches the desktop; the call waits.
+  const count = sent.length;
+  let done = false;
+  const next = manager.execute(s, { action: 'key', key: 'enter' }).then((result) => { done = true; return result; });
+  await new Promise((resolve) => setTimeout(resolve, 80));
+  assert.equal(done, false);
+  assert.equal(sent.length, count);
+  assert.equal((await manager.resume(s)).state, 'running');
+  const result = await next;
+  assert.ok(!result.blocked && !result.error, JSON.stringify(result));
+  assert.equal(sent.at(-1).action, 'key');
+});
+
+test('Arrêter pendant une pause libère l’appel en attente', async () => {
+  const { manager, sent } = holdingManager();
+  const s = await manager.start({ userId: 'u', permissionMode: 'auto' });
+  await manager.pause(s);
+  const count = sent.length;
+  const waiting = manager.execute(s, { action: 'click', x: 1, y: 1 });
+  await new Promise((resolve) => setTimeout(resolve, 30));
+  assert.equal((await manager.stop(s)).state, 'stopped');
+  const result = await waiting;
+  assert.equal(result.blocked, true);
+  assert.match(result.text, /arrêtée par l’utilisateur/);
+  assert.equal(sent.slice(count).filter((body) => body.action === 'click').length, 0);
+  // Pausing or resuming a stopped session changes nothing.
+  assert.equal((await manager.pause(s)).state, 'stopped');
+  assert.equal((await manager.resume(s)).state, 'stopped');
+});

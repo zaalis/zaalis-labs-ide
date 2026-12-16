@@ -341,6 +341,137 @@ mod tests {
         assert_eq!(kinds.last(), Some(&"turn_completed"));
     }
 
+    /// Lot 2: a provider that gives the user's instruction while it works.
+    /// Its first round calls a tool (and, `urgent`, streams until cut);
+    /// the instruction is sent from inside that round.
+    #[derive(Debug)]
+    struct SteeringProvider {
+        session: Mutex<Option<AgentSession>>,
+        urgent: bool,
+        requests: Mutex<Vec<TurnRequest>>,
+    }
+
+    #[async_trait]
+    impl ModelProvider for SteeringProvider {
+        fn id(&self) -> ProviderId {
+            ProviderId::Mistral
+        }
+
+        fn capabilities(&self) -> Capabilities {
+            Capabilities::default()
+        }
+
+        async fn stream_turn(
+            &self,
+            request: TurnRequest,
+            cancel: CancellationToken,
+        ) -> std::result::Result<ProviderStream, ProviderError> {
+            let round = {
+                let mut requests = self.requests.lock().expect("requests lock");
+                requests.push(request);
+                requests.len()
+            };
+            if round > 1 {
+                return Ok(stream::iter(vec![
+                    TurnEvent::TextDelta { text: "Compris.".into() },
+                    TurnEvent::Completed { reason: StopReason::EndTurn },
+                ])
+                .boxed());
+            }
+            let session = self.session.lock().expect("session lock").clone().expect("session");
+            if !self.urgent {
+                session.steer(Some("s-1".into()), "plus lentement".into(), false).unwrap();
+                return Ok(stream::iter(vec![
+                    TurnEvent::ToolCallCompleted {
+                        call: ProviderToolCall { id: "t".into(), name: "read_file".into(), arguments: serde_json::json!({"path":"input.txt"}) },
+                    },
+                    TurnEvent::Completed { reason: StopReason::ToolUse },
+                ])
+                .boxed());
+            }
+            // A long answer that only ends when its round is cut; it also
+            // asks for a tool that must never run.
+            tokio::spawn(async move {
+                tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+                session.steer(Some("u-1".into()), "arrête".into(), true).unwrap();
+            });
+            let head = stream::iter(vec![
+                TurnEvent::TextDelta { text: "Je commence".into() },
+                TurnEvent::ToolCallCompleted {
+                    call: ProviderToolCall { id: "w".into(), name: "write_file".into(), arguments: serde_json::json!({"path":"jamais.txt","content":"x"}) },
+                },
+            ]);
+            let tail = stream::once(async move {
+                cancel.cancelled().await;
+                TurnEvent::Completed { reason: StopReason::Cancelled }
+            });
+            Ok(head.chain(tail).boxed())
+        }
+    }
+
+    fn user_texts(request: &TurnRequest) -> String {
+        request
+            .messages
+            .iter()
+            .filter_map(|message| match message {
+                Message::User { text, .. } => Some(text.as_str()),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    #[tokio::test]
+    async fn an_instruction_reaches_the_next_round_after_the_tool_results() {
+        let provider = Arc::new(SteeringProvider { session: Mutex::new(None), urgent: false, requests: Mutex::new(Vec::new()) });
+        let fixture = fixture(SessionRunMode::Chat, vec![provider.clone()]);
+        *provider.session.lock().unwrap() = Some(fixture.session.clone());
+        fixture.session.add_root(node(&fixture.session, ProviderId::Mistral, PermissionMode::Bypass)).await.unwrap();
+        let mut events = fixture.session.subscribe();
+        fixture.session.run_turn("Fais la tâche").await.unwrap();
+        let requests = provider.requests.lock().unwrap();
+        assert_eq!(requests.len(), 2, "one turn, two rounds: the task was not restarted");
+        let second = &requests[1].messages;
+        let tool = second.iter().position(|message| matches!(message, Message::Tool { .. })).expect("tool result");
+        let steer = second.iter().position(|message| matches!(message, Message::User { text, .. } if text.contains("plus lentement"))).expect("instruction");
+        assert!(steer > tool, "the instruction follows the tool result");
+        assert!(user_texts(&requests[1]).contains("Nouvelle consigne de l'utilisateur"));
+        let applied = next_matching(&mut events, |event| matches!(event, Event::SteerApplied { .. })).await;
+        assert!(matches!(applied.event, Event::SteerApplied { ref id, ref text, urgent: false, .. } if id.as_deref() == Some("s-1") && text == "plus lentement"));
+    }
+
+    #[tokio::test]
+    async fn an_urgent_instruction_cuts_the_answer_and_its_tool_calls() {
+        let provider = Arc::new(SteeringProvider { session: Mutex::new(None), urgent: true, requests: Mutex::new(Vec::new()) });
+        let fixture = fixture(SessionRunMode::Chat, vec![provider.clone()]);
+        *provider.session.lock().unwrap() = Some(fixture.session.clone());
+        fixture.session.add_root(node(&fixture.session, ProviderId::Mistral, PermissionMode::Bypass)).await.unwrap();
+        tokio::time::timeout(std::time::Duration::from_secs(5), fixture.session.run_turn("Fais la tâche")).await.expect("the cut round ended").unwrap();
+        let requests = provider.requests.lock().unwrap();
+        assert_eq!(requests.len(), 2);
+        // The tool call of the cut round never ran.
+        assert!(!fixture.root.join("jamais.txt").exists());
+        let second = &requests[1].messages;
+        assert!(second.iter().any(|message| matches!(message, Message::Assistant { text, tool_calls, .. } if text.starts_with("Je commence") && text.contains("[interrompu par l'utilisateur]") && tool_calls.is_empty())));
+        assert!(user_texts(&requests[1]).contains("arrête"));
+    }
+
+    #[tokio::test]
+    async fn an_instruction_left_from_an_earlier_turn_is_dropped() {
+        let provider = Arc::new(ScriptedProvider::new(ProviderId::Mistral, vec![vec![
+            TurnEvent::TextDelta { text: "ok".into() },
+            TurnEvent::Completed { reason: StopReason::EndTurn },
+        ]]));
+        let fixture = fixture(SessionRunMode::Chat, vec![provider.clone()]);
+        fixture.session.add_root(node(&fixture.session, ProviderId::Mistral, PermissionMode::ReadOnly)).await.unwrap();
+        fixture.session.steer(None, "ancienne consigne".into(), false).unwrap();
+        assert!(fixture.session.steer(None, "   ".into(), false).is_err());
+        fixture.session.run_turn("Nouvelle demande").await.unwrap();
+        let requests = provider.requests.lock().unwrap();
+        assert_eq!(requests.len(), 1);
+        assert!(!user_texts(&requests[0]).contains("ancienne consigne"));
+    }
+
     #[tokio::test]
     async fn a_second_turn_reuses_the_agent_and_its_prior_answer() {
         let answer = |text: &str| {

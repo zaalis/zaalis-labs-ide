@@ -112,3 +112,35 @@ test('un clic renvoie l’état stable de la fenêtre ; wait_for trouve un texte
     try { fs.rmSync(temp, { recursive: true, force: true }); } catch {}
   }
 });
+
+test('une consigne urgente, puis une reprise en main, coupent un geste réel et relâchent la touche', { skip, timeout: 60000 }, async () => {
+  const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'zaalis-desktop-test-'));
+  const title = `Zaalis Test Steer ${process.pid}`;
+  const app = await launch(temp, title, 200);
+  const manager = new AutomationManager({ actionHandler: (body, options) => call(body, {}, options) });
+  try {
+    assert.equal((await call({ action: 'activate_app', path: title })).ok, true);
+    const session = await manager.start({ userId: 'desktop-test', permissionMode: 'auto' });
+    for (const cut of [() => manager.interrupt(session), () => manager.pause(session)]) {
+      const holding = manager.execute(session, { action: 'hold_key', key: 'shift', seconds: 8 });
+      await sleep(1500);
+      const started = Date.now();
+      await cut();
+      const result = await holding;
+      assert.equal(result.blocked, true);
+      assert.ok(Date.now() - started < 3000, 'the cut did not wait for the end of the hold');
+      const probe = await call({ action: 'release_inputs', keys: ['shift'], buttons: [] });
+      assert.deepEqual(probe.released, [], 'shift was already released');
+    }
+    // Paused: the session is not stopped, and goes on once handed back.
+    assert.equal(session.state, 'paused');
+    await manager.resume(session);
+    const next = await manager.execute(session, { action: 'key', key: 'escape' });
+    assert.ok(!next.blocked && !next.error, next.text);
+    await manager.complete(session);
+    assert.ok(app.state());
+  } finally {
+    app.close();
+    try { fs.rmSync(temp, { recursive: true, force: true }); } catch {}
+  }
+});
