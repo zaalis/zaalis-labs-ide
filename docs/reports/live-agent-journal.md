@@ -462,3 +462,74 @@ Banc sur le secours PowerShell (`ZAALIS_COMPUTER_ENGINE=powershell`, 1 passage) 
 - L'affichage à 150 % et sur deux écrans : le code travaille en pixels physiques, mais seulement vérifié sur l'écran unique de ce PC (4K à 100 %).
 - Le mode montre-moi avec un vrai modèle : seuls le refus des gestes et les consignes sont testés, pas la qualité des explications.
 - Conséquence de l'exclusion : les annotations n'apparaissent pas non plus dans un partage d'écran (Teams, OBS). C'est voulu pour le modèle, mais à savoir.
+
+## Lot 5 — voix live (2026-12-16)
+
+Consigne de l'utilisateur pour ce lot : les essais avec sa vraie voix seront faits par lui ; tout ce qui est mesuré ici l'a été avec une voix de synthèse Windows (Hortense, fr-FR) injectée dans la chaîne du micro. **Aucun essai avec un vrai micro ni une vraie voix n'a été fait.**
+
+### Ce qui a changé
+
+- `src/runtime/voice-live.js` (nouveau), côté serveur :
+  - **réflexes sans modèle** : « stop », « arrête », « pause », « attends », « continue », « reprends », « vas-y », « annule », « laisse tomber » (et leurs équivalents anglais) sont reconnus par le moteur de commandes de Windows (`System.Speech`, grammaire fermée), dans un processus PowerShell **résident** démarré une fois ;
+  - un énoncé de plus de 2,5 s ou un score de confiance sous 0,8 n'est jamais forcé sur un mot de commande : il passe à whisper ;
+  - **phrases** : whisper.cpp, avec une fenêtre audio réduite à la longueur de l'énoncé (`-ac`, toujours assez grande pour le couvrir). Un mot de commande seul, transcrit par whisper, reste un réflexe (c'est le chemin de Linux et macOS, sans moteur Windows) ;
+  - **réponses lues** par une voix Windows (`System.Speech.Synthesis`), dans un second processus résident ; le WAV est rendu en mémoire.
+- `voice-stt.js` : option `fast` (fenêtre audio courte), utilisée par la voix live seulement. La dictée garde exactement le même appel.
+- Serveur : `POST /api/voice/warm`, `POST /api/voice/utterance`, `POST /api/tts` (route déjà réservée, jusqu'ici sans implémentation), `GET /api/voice-options` liste les voix Windows ; `POST /api/automation/pause` (« pause » dite à voix haute fait comme la reprise en main). Ces routes ne sont pas ouvertes au navigateur intégré.
+- Interface :
+  - `interface/script/voice-vad.js` (nouveau) : détection de parole par énergie avec plancher de bruit adaptatif et fenêtre glissante ; seuil plus haut et durée plus longue pendant que l'IA parle ; reconnaissance de l'écho par le texte ; texte lu sans code, liens, tableaux ni mini-rapport, découpé en phrases ;
+  - `interface/script/voice-live-ui.js` (nouveau) : bouton « voix live » à côté du micro de dictée, et barre visible tant que le micro est ouvert (point rouge, état : j'écoute / compris / l'IA parle) ;
+  - **« appuyer pour parler » par défaut** (bouton « Parler » ou F9 maintenus) ; « micro ouvert » en option, nécessaire quand l'IA travaille dans une autre fenêtre (F9 n'arrive qu'à l'IDE) ;
+  - micro demandé avec `echoCancellation`, `noiseSuppression`, `autoGainControl` ;
+  - quand quelqu'un commence à parler pendant la lecture, le volume baisse tout de suite (25 %) ; la lecture est coupée dès que l'énoncé est confirmé (réflexe ou phrase qui n'est pas un écho), sinon le volume revient ;
+  - « stop » : coupe la voix, arrête le contrôle du PC (`/api/automation/stop`) et le tour en cours ; « annule » fait de même et vide la file d'attente ; « pause » / « continue » mettent en pause et reprennent le contrôle du PC ;
+  - une phrase pendant un tour devient une **consigne urgente du lot 2** (`/api/agent-steer`, même chemin que « Envoyer maintenant ») ; sans tour en cours, elle part comme un message ;
+  - la réponse finale du chat est lue à voix haute si la voix live est active et « Lecture des réponses » est sur oui ;
+  - aucun audio conservé : chaque énoncé est envoyé une fois au serveur local, puis oublié.
+- Sécurité : la voix n'ouvre **aucun nouveau chemin d'action**. Les réflexes ne font qu'arrêter ou mettre en pause ; une phrase devient un message de l'utilisateur, traité comme s'il l'avait tapé, avec les mêmes permissions et gardes.
+- `docs/third-party/voice-live.md` : aucune dépendance nouvelle ; Piper écarté (espeak-ng GPL).
+
+### Écarts avec le plan
+
+- **Pas de Silero VAD** : un détecteur d'énergie + l'annulation d'écho du micro + le contrôle de texte atteignent le critère dans les mesures, sans ajouter de runtime ONNX. À revoir si de vraies pièces bruyantes donnent de faux départs.
+- **Pas de whisper persistant** : le chargement du modèle ne coûte que 188 ms sur 1 471 ms. La fenêtre audio réduite fait gagner bien plus (≈ 1,35 s → 0,6 s par phrase) sans nouveau binaire.
+- Le lot 5 couvre le chat principal (la voix live n'est pas branchée sur le panneau Agents).
+
+### Mesures (voix de synthèse injectée dans la chaîne du micro, page réelle, moteurs réels)
+
+| Mesure | Résultat |
+|---|---|
+| réflexe dans le moteur Windows, moteur chaud | 3 à 23 ms (premier appel à froid : 500 ms ; `warm` l'évite) |
+| « stop » dit pendant que l'IA parle → voix coupée + `automation/stop` + tour annulé, depuis la fin du mot | 431, 444, 568, 571, 583 ms (5/5 sous la seconde ; 550 ms de ces temps sont l'attente de fin de parole) |
+| voix de l'IA revenant dans le micro à -20 dB (ce que laisse l'annulation d'écho) | aucun déclenchement, la lecture continue |
+| voix de l'IA à plein niveau (sans annulation d'écho) | transcrite, reconnue comme écho, ignorée, la lecture continue |
+| bruit de pièce, clic | aucun déclenchement |
+| phrase → consigne envoyée au tour en cours, depuis la fin de la phrase | 1,19 à 1,46 s (avant la fenêtre réduite : 1,95 à 2,29 s) |
+| whisper seul par phrase (fenêtre complète → réduite) | 1 324-1 360 ms → 457-622 ms |
+| synthèse d'une phrase (voix Windows, moteur chaud) | 13 à 117 ms |
+
+Constat : whisper comprend mal la voix de synthèse sur un prénom (« Alice » → « à lisse ») ; à revérifier avec une vraie voix.
+
+### Tests
+
+- `test/voice-live.test.js` (9) : mots de commande seuls et pas dans une phrase ; écho ; réflexe par la grammaire sans whisper ; phrase par whisper en fenêtre courte ; énoncé long jamais forcé en commande ; score douteux vérifié par whisper ; silence et bruit sans moteur ; repli sans moteur Windows ; WAV de synthèse ; **essai réel Windows** : 5 mots dits par la voix Windows reconnus en moins d'une seconde, et une phrase de l'IA qui n'est pas prise pour une commande.
+- `test/voice-vad.test.js` (7) : un mot court donne un énoncé avec son début ; clic et bruit ignorés ; résidu d'écho ignoré pendant que l'IA parle, vraie voix acceptée ; relâcher « Parler » termine l'énoncé ; monologue découpé ; texte lu nettoyé ; WAV 16 kHz.
+- `test/voice-stt.test.js` (+1) : la fenêtre audio couvre toujours l'énoncé ; la dictée garde l'appel d'avant.
+- Interface vérifiée dans le serveur de démonstration, qui sert maintenant les vrais moteurs vocaux : scénarios ci-dessus, et affichage de la barre (le panneau de navigateur bloque le micro ; le message « Microphone bloqué » s'affiche bien).
+- Suites :
+  - `npm test` : 330 tests, 317 réussis, 12 ignorés, 1 échec connu (Opale). Au premier passage, `pentest-http.test.js` a échoué une fois sans message ; il passe seul et au second passage complet ;
+  - `cargo test --workspace` : 551 réussis, 0 échec, 8 ignorés (pas de Rust dans ce lot) ;
+  - tests de bureau des annotations (minuterie touchée dans `windows-computer.js`) : 2/2.
+
+### « Validé quand »
+
+- « stop » coupe en moins d'une seconde : **oui en simulation**, 431 à 583 ms après la fin du mot, 5/5.
+- Sans déclenchement par la voix de l'IA : **oui en simulation**, à -20 dB comme à plein niveau.
+
+### Non vérifié
+
+- Tout avec un **vrai micro et une vraie voix** : niveaux réels, accent, bruit de la pièce, distance au micro.
+- L'**annulation d'écho réelle** de WebView2 avec des haut-parleurs (et non un casque) : simulée ici par une atténuation de 20 dB.
+- L'autorisation du micro dans l'application installée (la dictée existante l'utilise déjà).
+- Micro ouvert pendant qu'une vidéo parle : sa voix serait transcrite comme une consigne. C'est l'une des raisons du réglage par défaut « appuyer pour parler ».
+- Une commande dite par l'IA elle-même à plein niveau sans annulation d'écho (par exemple « stop » dans sa réponse) arrêterait la tâche : arrêter est sans danger, mais à savoir.

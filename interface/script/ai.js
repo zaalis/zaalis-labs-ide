@@ -1000,6 +1000,8 @@ async function sendChat(input) {
                 body.dataset.markdownSource = responseText;
             } else {
                 timeline.finish(data);
+                // Live voice (lot 5): the answer is read aloud when it is on.
+                window.ZaalisVoiceLive?.answered(responseText);
             }
 
             // Update conversation memory + token meter. For images, keep a light
