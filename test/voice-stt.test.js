@@ -179,20 +179,3 @@ test('the shipped engine and model description are consistent', { skip: process.
   assert.match(voiceStt.WHISPER_MODEL.sha256, /^[0-9a-f]{64}$/);
   assert.ok(voiceStt.WHISPER_MODEL.url.endsWith('/' + voiceStt.WHISPER_MODEL.file));
 });
-
-test('live utterances use an audio window that still covers all of them', async (t) => {
-  for (const seconds of [0.5, 2.7, 7, 12, 29]) {
-    const window = voiceStt.audioContext(seconds);
-    assert.ok(window * 0.02 >= seconds, `${seconds} s -> ${window}`);
-    assert.ok(window >= 384 && window <= 1500);
-  }
-  assert.equal(voiceStt.audioContext(45), 1500);
-  const { engineDir, modelDir, spec } = fixture(t, { model: true });
-  const seen = [];
-  const voice = voiceStt.create({ engineDirs: [engineDir], modelDir, model: spec, platform: 'win32',
-    runWhisper: async (call) => { seen.push(call); return 'Bonjour'; }, runWindows: async () => '', fetchImpl: async () => { throw new Error('no'); } });
-  await voice.transcribe({ audio: speech, language: 'fr', fast: true });
-  await voice.transcribe({ audio: speech, language: 'fr' });
-  assert.deepEqual([seen[0].fast, Math.round(seen[0].seconds)], [true, 1]);
-  assert.equal('fast' in seen[1], false);
-});

@@ -572,9 +572,7 @@ function annotatorProcess() {
 async function annotate(action) {
   const state = annotatorProcess();
   // First drawing: WPF takes a moment to start (about a second).
-  let startTimer;
-  const ready = await Promise.race([state.ready, new Promise((resolve) => { startTimer = setTimeout(() => resolve(false), 15000); })]);
-  clearTimeout(startTimer);
+  const ready = await Promise.race([state.ready, new Promise((resolve) => setTimeout(() => resolve(false), 15000).unref())]);
   if (!ready) return { ok: false, error: 'annotate: the drawing process did not start' };
   const id = state.nextId++;
   return new Promise((resolve) => {

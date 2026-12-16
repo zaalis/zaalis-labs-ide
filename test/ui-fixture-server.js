@@ -8,8 +8,6 @@ const port = Number(process.env.ZAALIS_UI_FIXTURE_PORT || 31881);
 const mime = { '.html': 'text/html', '.css': 'text/css', '.js': 'text/javascript', '.svg': 'image/svg+xml', '.png': 'image/png', '.ico': 'image/x-icon' };
 let fixturePermissionMode = 'supervised';
 const fixtureHistories = { chat: [], agents: [] };
-let fixtureVoice = null;
-const fixtureVoiceLog = [];
 if (process.env.ZAALIS_UI_FIXTURE_HISTORY) fixtureHistories.chat.push({
   id: 'fixture-chat', title: 'Conversation restaurée', project: 'connexion ide', projectPath: path.resolve(__dirname, '..'),
   messages: [
@@ -31,28 +29,6 @@ http.createServer(async (req, res) => {
       }
       res.writeHead(200, { 'Content-Type': 'application/json' });
       res.end(JSON.stringify(fixtureHistories[kind] || [])); return;
-    }
-    // Live voice (lot 5): the real local engines, and a log of what the page
-    // asked of the agent, for the browser checks.
-    if (url.pathname.startsWith('/api/voice/') || url.pathname === '/api/tts' || url.pathname === '/api/agent-steer' || url.pathname.startsWith('/api/automation/') || url.pathname === '/api/__voice-log') {
-      const chunks = []; for await (const chunk of req) chunks.push(chunk);
-      const body = chunks.length ? JSON.parse(Buffer.concat(chunks).toString('utf8')) : {};
-      const send = (status, value) => { res.writeHead(status, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(value)); };
-      if (!fixtureVoice) {
-        const voiceStt = require('../src/runtime/voice-stt');
-        const stt = voiceStt.create({ engineDirs: [path.resolve(__dirname, '..', 'native', 'whisper')], modelDir: path.join(process.env.LOCALAPPDATA || require('os').tmpdir(), 'zaalis', 'server-data', 'voice') });
-        fixtureVoice = require('../src/runtime/voice-live').create({ stt });
-      }
-      try {
-        if (url.pathname === '/api/__voice-log') { const log = fixtureVoiceLog.splice(0); return send(200, log); }
-        if (url.pathname === '/api/voice/warm') return send(200, { ok: true, reflexes: await fixtureVoice.warm(body.language) });
-        if (url.pathname === '/api/voice/utterance') return send(200, await fixtureVoice.utterance({ audio: Buffer.from(body.audio || '', 'base64'), language: body.language }));
-        if (url.pathname === '/api/tts') { const spoken = await fixtureVoice.speak(body); return send(200, { audio: spoken.audio.toString('base64'), voice: spoken.voice }); }
-        fixtureVoiceLog.push({ at: Date.now(), path: url.pathname, body });
-        if (url.pathname === '/api/automation/pause') return send(200, { state: 'paused' });
-        if (url.pathname === '/api/automation/resume') return send(200, { state: 'running' });
-        return send(200, { ok: true });
-      } catch (error) { return send(error.status || 500, { error: String(error.message || error) }); }
     }
     if (url.pathname === '/api/remote/start') {
       const qr = await require('qrcode').toDataURL('https://example.com/zaalis-fixture', { margin: 4, width: 320 });

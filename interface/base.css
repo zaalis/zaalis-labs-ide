@@ -1171,18 +1171,3 @@ input,select,textarea{font-family:inherit;color:inherit;}
     text-overflow: ellipsis;
     white-space: nowrap;
 }
-/* Live voice (lot 5): the microphone indicator stays visible while it is open. */
-.voice-live-btn.recording { color: var(--red) !important; background: rgba(239, 68, 68, 0.12) !important; }
-.voice-live-bar { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; padding: 4px 8px; margin-bottom: 4px; border-radius: var(--radius); background: rgba(239, 68, 68, 0.08); color: var(--text-1); font-size: 12px; }
-.voice-live-bar[hidden] { display: none; }
-.voice-live-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--red, #ef4444); flex: none; }
-.voice-live-bar[data-phase="listening"] .voice-live-dot { box-shadow: 0 0 0 3px rgba(239, 68, 68, 0.3); }
-.voice-live-bar[data-phase="thinking"] .voice-live-dot { background: var(--accent); }
-.voice-live-bar[data-phase="speaking"] .voice-live-dot { background: #22c55e; }
-.voice-live-label { flex: 1 1 auto; min-width: 120px; }
-.voice-live-bar button { border: 1px solid var(--border, rgba(127,127,127,.3)); background: transparent; color: inherit; border-radius: 6px; padding: 2px 8px; font-size: 12px; cursor: pointer; }
-.voice-live-bar button:hover { background: var(--bg-hover); }
-.voice-live-talk.held { background: rgba(239, 68, 68, 0.2) !important; border-color: var(--red, #ef4444) !important; }
-.voice-live-bar[data-mode="open"] .voice-live-talk { display: none; }
-@media (prefers-reduced-motion: no-preference) { .voice-live-bar[data-phase="listening"] .voice-live-dot { animation: voice-live-pulse 1s ease-in-out infinite; } }
-@keyframes voice-live-pulse { 50% { opacity: .45; } }

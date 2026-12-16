@@ -85,22 +85,11 @@ function withTempWav(audio, tempDir, work) {
   return work(wav).finally(() => { try { fs.unlinkSync(wav); } catch {} });
 }
 
-// Whisper encodes a 30 s window whatever the length of the recording. For a
-// short utterance of the live voice, a window just long enough for it (always
-// covering all of it) is two to three times faster: 0.5 s instead of 1.35 s
-// for a sentence, measured on an i7-14700KF.
-function audioContext(seconds) {
-  const frames = Math.ceil((seconds * 50) / 64) * 64 + 128;
-  return Math.min(1500, Math.max(384, frames));
-}
-
-function runWhisper({ cli, model, audio, lang, tempDir, seconds, fast }) {
+function runWhisper({ cli, model, audio, lang, tempDir }) {
   const threads = Math.max(2, Math.min(8, Math.floor(os.cpus().length / 2)));
-  const args = ['-m', model, '-l', lang, '-nt', '-np', '-sns', '-t', String(threads)];
-  if (fast && seconds > 0 && audioContext(seconds) < 1500) args.push('-ac', String(audioContext(seconds)));
   return withTempWav(audio, tempDir, (wav) => new Promise((resolve, reject) => {
     // -nt/-np: text only on stdout. -sns: no sound annotations ("(musique)").
-    execFile(cli, ['-f', wav, ...args],
+    execFile(cli, ['-m', model, '-f', wav, '-l', lang, '-nt', '-np', '-sns', '-t', String(threads)],
       { timeout: WHISPER_TIMEOUT_MS, maxBuffer: 4 * 1024 * 1024, windowsHide: true, cwd: path.dirname(cli) },
       (error, stdout) => (error ? reject(sttError('stt-unavailable', 'Le moteur de transcription local a échoué.')) : resolve(String(stdout || ''))));
   }));
@@ -245,8 +234,7 @@ function create(options = {}) {
 
   // { text, engine } for one recording. `audio` is a PCM 16-bit WAV buffer.
   // Each engine is tried in turn; the last failure is reported when none works.
-  // `fast`: a short utterance of the live voice (smaller audio window).
-  async function transcribe({ audio, language: requested, fast = false } = {}) {
+  async function transcribe({ audio, language: requested } = {}) {
     if (!Buffer.isBuffer(audio) || !audio.length) throw sttError('audio-required', 'audio requis', 400);
     if (audio.length > MAX_AUDIO_BYTES) throw sttError('audio-too-long', 'Enregistrement trop long.', 413);
     const wav = parseWav(audio);
@@ -262,7 +250,7 @@ function create(options = {}) {
       let failure = null;
       for (const engine of list) {
         try {
-          const text = engine === 'whisper' ? await whisper({ cli: whisperCli(), model: modelFile, audio, lang, tempDir: modelDir, ...(fast ? { seconds: wav.seconds, fast } : {}) })
+          const text = engine === 'whisper' ? await whisper({ cli: whisperCli(), model: modelFile, audio, lang, tempDir: modelDir })
             : await windows({ audio, lang, tempDir: modelDir });
           const downloading = pulling();
           return { text: cleanTranscript(text), engine, ...(downloading ? { pull: downloading } : {}) };
@@ -280,4 +268,4 @@ function create(options = {}) {
   return { transcribe, status, prepare, engines, whenPrepared: () => (pull && pull.done) || Promise.resolve() };
 }
 
-module.exports = { create, parseWav, peakLevel, cleanTranscript, audioContext, WHISPER_MODEL };
+module.exports = { create, parseWav, peakLevel, cleanTranscript, WHISPER_MODEL };

@@ -7,7 +7,6 @@ const crypto = require('crypto');
 const { exec, execFile, spawn } = require('child_process');
 const mcpRegistry = require('../agent/mcp-registry');
 const voiceStt = require('../runtime/voice-stt');
-const voiceLiveModule = require('../runtime/voice-live');
 const opale = require('../integrations/opale-connector');
 const blenderConnector = require('../integrations/blender-connector');
 const dccConnector = require('../integrations/dcc/connector');
@@ -2146,12 +2145,6 @@ app.post('/api/mcp/test', async (req, res) => {
 });
 app.get('/api/automation/status', (req, res) => res.json(automationManager.snapshot()));
 app.post('/api/automation/stop', async (req, res) => res.json(await automationManager.stop()));
-// « Pause » said aloud (lot 5): the desktop work waits, like a take-over.
-app.post('/api/automation/pause', async (req, res) => {
-  const session = automationManager.active;
-  if (!automationManager.owns(session, req.user.id)) return res.status(404).json({ error: 'Aucune tâche de contrôle du PC en cours.' });
-  res.json(await automationManager.pause(session, 'L’utilisateur a dit « pause ».'));
-});
 app.post('/api/automation/resume', async (req, res) => {
   const session = automationManager.active;
   if (!automationManager.owns(session, req.user.id)) return res.status(404).json({ error: 'Aucune tâche en pause.' });
@@ -2212,42 +2205,7 @@ const voice = voiceStt.create({
   modelDir: path.join(DATA_DIR, 'voice'),
 });
 app.get('/api/voice-status', (req, res) => { voice.prepare(); res.json(voice.status()); });
-// Live voice (lot 5): reflexes by Windows' command grammar, sentences by
-// whisper.cpp, answers read by a Windows voice. Nothing leaves this PC and no
-// audio is kept.
-// POST /api/voice/warm       starts the resident engines (when live voice is turned on)
-// POST /api/voice/utterance  { audio, language } -> { kind: command|text|silence, ... }
-// POST /api/tts              { text, language, voice?, rate? } -> { audio: <base64 WAV>, voice }
-const voiceLive = voiceLiveModule.create({ stt: voice });
-app.get('/api/voice-options', async (req, res) => {
-  try { res.json({ voices: await voiceLive.voices() }); } catch { res.json({ voices: [] }); }
-});
-app.post('/api/voice/warm', async (req, res) => {
-  voice.prepare();
-  const lang = req.body && req.body.language === 'en' ? 'en' : 'fr';
-  const ready = await voiceLive.warm(lang).catch(() => false);
-  res.json({ ok: true, reflexes: ready, stt: voice.status().stt });
-});
-app.post('/api/voice/utterance', async (req, res) => {
-  try {
-    const encoded = String((req.body && req.body.audio) || '');
-    if (!encoded) return res.status(400).json({ error: 'audio requis' });
-    const audio = Buffer.from(encoded, 'base64');
-    if (audio.length > 4 * 1024 * 1024) return res.status(413).json({ error: 'audio-too-long' });
-    res.json(await voiceLive.utterance({ audio, language: req.body.language }));
-  } catch (error) {
-    res.status(error.status || 500).json({ error: error.code || 'voice-failed', hint: String((error && error.message) || error).slice(0, 300) });
-  }
-});
-app.post('/api/tts', async (req, res) => {
-  try {
-    const body = req.body || {};
-    const spoken = await voiceLive.speak({ text: body.text, language: body.language === 'en' ? 'en' : 'fr', voice: typeof body.voice === 'string' ? body.voice.slice(0, 120) : '', rate: Number(body.rate) || 1 });
-    res.json({ audio: spoken.audio.toString('base64'), voice: spoken.voice, ms: spoken.ms });
-  } catch (error) {
-    res.status(error.status || 500).json({ error: error.code || 'tts-failed', hint: String((error && error.message) || error).slice(0, 300) });
-  }
-});
+app.get('/api/voice-options', (req, res) => res.json({ voices: [] }));
 app.post('/api/stt', async (req, res) => {
   try {
     const encoded = String((req.body && req.body.audio) || '');
