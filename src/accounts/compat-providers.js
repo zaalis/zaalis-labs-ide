@@ -50,7 +50,7 @@ const PROVIDERS = Object.freeze([
   { id: 'novita', label: 'NovitaAI', baseUrl: 'https://api.novita.ai/openai/v1',
     models: ['moonshotai/kimi-k2.5', 'minimax/minimax-m2.7', 'zai-org/glm-5', 'deepseek/deepseek-r1-0528', 'qwen/qwen3-235b-a22b-fp8'] },
   { id: 'nvidia', label: 'NVIDIA NIM', baseUrl: 'https://integrate.api.nvidia.com/v1',
-    models: ['nvidia/nemotron-3-ultra-550b-a55b', 'nvidia/nemotron-3-super-120b-a12b', 'nvidia/nemotron-3.5-lightning-30b-a3b', 'z-ai/glm-5.3', 'moonshotai/kimi-k2.6', 'minimaxai/minimax-m3'] },
+    models: ['nvidia/nemotron-3-ultra-550b-a55b', 'nvidia/nemotron-3.5-lightning-30b-a3b', 'z-ai/glm-5.3-flash', 'moonshotai/kimi-k3.1-pro', 'minimaxai/minimax-m3.1-flash'] },
   { id: 'huggingface', label: 'Hugging Face', baseUrl: 'https://router.huggingface.co/v1',
     models: ['moonshotai/Kimi-K2.6', 'moonshotai/Kimi-K2.5', 'Qwen/Qwen3.5-397B-A17B', 'Qwen/Qwen3.5-35B-A3B', 'deepseek-ai/DeepSeek-V3.2', 'MiniMaxAI/MiniMax-M2.5', 'zai-org/GLM-5'] },
   { id: 'xiaomi', label: 'Xiaomi MiMo', baseUrl: 'https://api.xiaomimimo.com/v1',

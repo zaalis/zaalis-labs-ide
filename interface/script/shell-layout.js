@@ -12,8 +12,9 @@
         window.dispatchEvent(new Event('resize'));
     }
     narrow.addEventListener('change',placeSidebarToggle);placeSidebarToggle();
+    // "Clear chat" stays in the chat header, next to what it clears.
     const clear=document.getElementById('clear-terminal');
-    clear.setAttribute('aria-label',text('Effacer le chat','Clear chat'));home.insertBefore(clear,narrow.matches?null:toggle);
+    clear.setAttribute('aria-label',text('Effacer le chat','Clear chat'));clear.title=text('Effacer le chat','Clear chat');
     const tools=document.querySelector('.workspace-rail');
     for(const control of [...left.querySelectorAll('.collab-launch')]){control.classList.add('ws-rail-button');tools.append(control);}
     const memory=[...left.querySelectorAll('button')].find(item=>item.title===text('Mémoire des corrections','Correction memory'));

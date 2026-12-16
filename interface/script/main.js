@@ -1003,7 +1003,42 @@ function renderDcc(app, status) {
     $(`#${app}-disconnect`).hidden = !(ready && status.connected);
     $(`#${app}-open`).hidden = !(ready && !status.running && !status.reachable);
     renderReadOnly(app, status);
+    renderDccLive(app, status);
     renderDccInstall();
+}
+// What is open right now, and which window the assistant drives when there are several.
+function renderDccLive(app, status) {
+    const box = $(`#${app}-live`);
+    if (!box) return;
+    box.hidden = !(status && status.reachable);
+    if (box.hidden) return;
+    const en = state.language === 'en';
+    const untitled = en ? 'unsaved scene' : 'scène non enregistrée';
+    const sceneName = item => (item.scene || '').split(/[\\/]/).pop() || untitled;
+    const sessions = status.sessions || [];
+    const active = sessions.find(item => item.active) || { scene: status.scene };
+    const picker = $(`#${app}-sessions`);
+    picker.hidden = sessions.length < 2;
+    // Rebuilt only when something changed, so a button keeps its focus.
+    const key = JSON.stringify(sessions.map(item => [item.pid, item.port, item.scene, item.active]));
+    if (picker.dataset.key !== key) {
+        picker.dataset.key = key;
+        picker.replaceChildren(...sessions.map(item => {
+            const button = Object.assign(window.document.createElement('button'), {
+                type: 'button', className: 'dcc-session', textContent: sceneName(item),
+                title: `${item.scene || untitled} — port ${item.port}`,
+            });
+            button.dataset.pid = item.pid;
+            button.setAttribute('aria-pressed', String(!!item.active));
+            return button;
+        }));
+    }
+    $(`#${app}-scene`).textContent = [
+        sessions.length > 1 ? `${sessions.length} sessions` : sceneName(active),
+        status.tools ? (en ? `${status.tools} tools` : `${status.tools} outils`) : '',
+        status.busy ? (en ? 'working…' : 'en cours de travail…') : '',
+    ].filter(Boolean).join(' · ');
+    box.dataset.busy = String(!!status.busy);
 }
 async function loadDccStatus(app) {
     try { renderDcc(app, await dccRequest('GET', `/api/${app}/status`)); }
@@ -1113,6 +1148,28 @@ for (const app of ['blender', ...Object.keys(DCC_APPS)]) {
     });
 }
 const loadAllDccStatus = () => Object.keys(DCC_APPS).forEach(loadDccStatus);
+for (const app of Object.keys(DCC_APPS)) {
+    $(`#${app}-sessions`)?.addEventListener('click', async event => {
+        const button = event.target.closest('.dcc-session');
+        if (!button) return;
+        try { renderDcc(app, await dccRequest('POST', `/api/${app}/session`, { pid: Number(button.dataset.pid) })); }
+        catch (error) { showBlenderError(error.message, $(`#${app}-error`)); loadDccStatus(app); }
+    });
+}
+// While the MCP settings are on screen they follow the applications: opened,
+// closed, another scene or another port, without pressing anything.
+let dccRefreshing = false;
+setInterval(async () => {
+    if (dccRefreshing || window.document.hidden) return;
+    const shown = id => !!$(`#${id}`)?.getClientRects().length;
+    const apps = Object.keys(DCC_APPS).filter(app => shown(`${app}-link`));
+    const blenderShown = shown('blender-status') && !blenderStarting;
+    if (!apps.length && !blenderShown) return;
+    dccRefreshing = true;
+    try { await Promise.all([...apps.map(loadDccStatus), blenderShown ? loadBlenderStatus() : null]); }
+    catch { /* the next pass tries again */ }
+    finally { dccRefreshing = false; }
+}, 3000);
 
 function updateApiKeyInputs(status) {
     const savedLabel = (state.language === 'en') ? 'Saved' : 'Enregistrée';
@@ -1677,150 +1734,8 @@ if (olDetect) olDetect.addEventListener('click', async () => {
     setTimeout(() => { olDetect.innerHTML = original; }, 2200);
 });
 
-// ----- Ollama model catalog (install / uninstall + Hugging Face search) -----
-let _installedModels = new Set();           // normalized names actually present in Ollama
-let _installedGgufModels = new Set();       // installed *.gguf file names
-let catalogInstallTarget = 'gguf';          // 'gguf' by default; Ollama stays available
-const normName = n => (n && n.includes(':')) ? n : (n + ':latest');
-function isInstalled(name) {
-    if (_installedModels.has(normName(name))) return true;
-    // HF models: match by prefix (quant suffix may differ).
-    for (const m of _installedModels) { if (m.startsWith(name + ':') || m === name) return true; }
-    return false;
-}
-async function refreshInstalled() {
-    try {
-        const url = encodeURIComponent(state.config.ollamaUrl || 'http://127.0.0.1:11434');
-        const res = await fetch('/api/ollama-models?url=' + url);
-        if (!res.ok) throw new Error('HTTP ' + res.status);
-        const data = await res.json();
-        _installedModels = new Set((data.models || []).map(normName));
-    } catch { _installedModels = new Set((state.config.ollamaModels || []).map(normName)); }
-}
-function ggufFileName(fileOrPath) {
-    return String(fileOrPath || '').split(/[\\/]/).pop();
-}
-function isGgufInstalled(file) {
-    const base = ggufFileName(file).toLowerCase();
-    if (!base) return false;
-    for (const m of _installedGgufModels) {
-        if (m.toLowerCase() === base) return true;
-    }
-    return false;
-}
-async function refreshGgufInstalled() {
-    await loadGgufModels();
-    _installedGgufModels = new Set(state.config.ggufModels || []);
-}
-async function refreshCatalogInstalled() {
-    if (catalogInstallTarget === 'gguf') await refreshGgufInstalled();
-    else await refreshInstalled();
-}
-function cardTarget(card) {
-    return card?.dataset?.target || catalogInstallTarget || 'gguf';
-}
-
-// Build the action button(s) inside a catalog card based on install state.
-function setCardActions(card, name) {
-    const lang = state.language || 'fr';
-    const actions = card.querySelector('.cat-actions');
-    const target = cardTarget(card);
-    const ggufFile = card.dataset.ggufFile || '';
-    const installed = target === 'gguf' ? (ggufFile && isGgufInstalled(ggufFile)) : isInstalled(name);
-    actions.innerHTML = '';
-    if (installed) {
-        const un = document.createElement('button');
-        un.className = 'cat-uninstall'; un.type = 'button';
-        un.textContent = lang === 'en' ? 'Uninstall' : 'Désinstaller';
-        un.addEventListener('click', () => target === 'gguf' ? uninstallGgufModel(ggufFile, card) : uninstallModel(name, card));
-        actions.appendChild(un);
-    } else {
-        const ins = document.createElement('button');
-        ins.className = 'cat-install'; ins.type = 'button';
-        ins.textContent = lang === 'en' ? 'Install' : 'Installer';
-        ins.addEventListener('click', () => {
-            if (target === 'gguf') {
-                card.dataset.ggufFile ? installGgufFromCatalog(card.dataset.ggufRepo, card.dataset.ggufFile, card) : expandQuants(card);
-            } else {
-                // HF models -> let the user pick a quantization first (like LM Studio).
-                card.dataset.hf === '1' ? expandQuants(card) : installModel(name, card);
-            }
-        });
-        actions.appendChild(ins);
-    }
-}
-
-function buildCard(name, label, size, tags, desc, extra, isHf, opts = {}) {
-    const card = document.createElement('div');
-    card.className = 'cat-card';
-    card.dataset.name = name;
-    if (isHf) card.dataset.hf = '1';
-    card.dataset.target = opts.target || catalogInstallTarget;
-    if (opts.ggufRepo) card.dataset.ggufRepo = opts.ggufRepo;
-    if (opts.ggufFile) card.dataset.ggufFile = opts.ggufFile;
-    card.innerHTML = uiTemplate(`
-        <div class="cat-top"><span class="cat-name">${label}</span><span class="cat-size">${size || ''}</span></div>
-        ${(tags && tags.length) ? `<div class="cat-tags">${tags.map(t => `<span class="cat-tag ${t}">${t}</span>`).join('')}</div>` : ''}
-        <div class="cat-desc">${desc || ''}</div>
-        ${extra || ''}
-        <div class="cat-actions"></div>
-        <div class="cat-progress" style="display:none"><div class="pbar"><div class="pfill"></div></div><div class="ptext"></div></div>`);
-    const nameEl = card.querySelector('.cat-name');
-    if (nameEl) nameEl.title = label || name;
-    setCardActions(card, name);
-    return card;
-}
-
-// Open a clean modal to pick a quantization (Q4_K_M, Q6_K, Q8_0...).
-async function expandQuants(card) {
-    const lang = state.language || 'fr';
-    const target = cardTarget(card);
-    const repo = (card.dataset.ggufRepo || card.dataset.name || '').replace(/^hf\.co\//, '');
-    const grid = $('#quant-grid');
-    $('#quant-title').textContent = (lang === 'en' ? 'Choose a version — ' : 'Choisir une version — ') + repo.split('/').pop();
-    grid.innerHTML = `<div class="catalog-empty">${lang === 'en' ? 'Loading options…' : 'Chargement…'}</div>`;
-    $('#quant-modal').classList.add('active');
-    let quants = [];
-    try {
-        const res = await fetch('/api/hf-files?id=' + encodeURIComponent(repo));
-        if (!res.ok) throw new Error('HTTP ' + res.status);
-        const data = await res.json();
-        quants = data.quants || [];
-    } catch {}
-    if (!quants.length) {
-        $('#quant-modal').classList.remove('active');
-        if (target === 'gguf') {
-            showToast(lang === 'en' ? 'No GGUF file' : 'Aucun fichier GGUF',
-                lang === 'en' ? 'No downloadable GGUF file was found for this model.' : 'Aucun fichier GGUF telechargeable trouve pour ce modele.',
-                { icon: '!' });
-        } else {
-            installModel('hf.co/' + repo, card); // no quant detected -> install repo default
-        }
-        return;
-    }
-    grid.innerHTML = '';
-    quants.forEach(qd => {
-        const go = qd.size >= 1e9 ? (qd.size / 1e9).toFixed(1) + ' Go' : Math.round(qd.size / 1e6) + ' Mo';
-        const opt = document.createElement('button');
-        opt.className = 'quant-opt'; opt.type = 'button';
-        opt.innerHTML = `<span class="quant-q">${qd.quant}</span><span class="quant-size">${go}</span>`;
-        opt.addEventListener('click', () => {
-            $('#quant-modal').classList.remove('active');
-            if (target === 'gguf') {
-                if (!qd.file) {
-                    showToast(lang === 'en' ? 'Missing file' : 'Fichier manquant',
-                        lang === 'en' ? 'No GGUF file was returned for this quantization.' : 'Aucun fichier GGUF retourne pour cette quantization.',
-                        { icon: '!' });
-                    return;
-                }
-                installGgufFromCatalog(repo, qd.file, card);
-            } else {
-                installModel('hf.co/' + repo + ':' + qd.quant, card);
-            }
-        });
-        grid.appendChild(opt);
-    });
-}
+// Models really present in Ollama, kept up to date by the catalogue window.
+let _installedModels = new Set();
 
 // Detect actually-installed Ollama models and use them as the model list.
 async function syncOllamaModels() {
@@ -1982,142 +1897,6 @@ if (ggAdd) ggAdd.addEventListener('click', installGguf);
     const el = $(sel);
     if (el) el.addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); installGguf(); } });
 });
-
-// Curated catalog (filtered by the unified search bar).
-function renderCatalog() {
-    const grid = $('#catalog-grid');
-    if (!grid) return;
-    const q = ($('#catalog-search-input') ? $('#catalog-search-input').value.trim().toLowerCase() : '');
-    const source = catalogInstallTarget === 'gguf' ? (window.GGUF_CATALOG || []) : (window.OLLAMA_CATALOG || []);
-    const list = source.filter(m => {
-        if (!q) return true;
-        return ((m.name || m.repo || '') + ' ' + m.label + ' ' + (m.desc || '') + ' ' + (m.tags || []).join(' ')).toLowerCase().includes(q);
-    });
-    grid.innerHTML = '';
-    if (!list.length) { grid.innerHTML = `<div class="catalog-empty">${state.language === 'en' ? 'No model.' : 'Aucun modèle.'}</div>`; return; }
-    list.forEach(m => {
-        if (catalogInstallTarget === 'gguf') {
-            grid.appendChild(buildCard('hf.co/' + m.repo, m.label, m.size, m.tags, m.desc, '', true, {
-                target: 'gguf',
-                ggufRepo: m.repo,
-                ggufFile: m.file || '',
-            }));
-        } else {
-            grid.appendChild(buildCard(m.name, m.label, m.size, m.tags, m.desc, '', false, { target: 'ollama' }));
-        }
-    });
-}
-
-function renderInstalledCatalog() {
-    const grid = $('#installed-grid');
-    if (!grid) return;
-    const lang = state.language || 'fr';
-    const q = ($('#catalog-search-input') ? $('#catalog-search-input').value.trim().toLowerCase() : '');
-    grid.innerHTML = '';
-    if (catalogInstallTarget === 'gguf') {
-        const source = state.config.ggufModels || [];
-        const list = source.filter(file => {
-            if (!q) return true;
-            return String(file || '').replace(/\.gguf$/i, '').toLowerCase().includes(q);
-        });
-        if (!list.length) {
-            grid.innerHTML = `<div class="catalog-empty">${q ? (lang === 'en' ? 'No installed GGUF model matches.' : 'Aucun modele GGUF installe ne correspond.') : (lang === 'en' ? 'No GGUF model installed.' : 'Aucun modele GGUF installe.')}</div>`;
-            return;
-        }
-        list.forEach(file => {
-            const label = file.replace(/\.gguf$/i, '');
-            grid.appendChild(buildCard('gguf://' + file, label, '', ['local'], lang === 'en' ? 'Installed local GGUF model.' : 'Modele GGUF local installe.', '', false, {
-                target: 'gguf',
-                ggufRepo: '',
-                ggufFile: file,
-            }));
-        });
-        return;
-    }
-
-    const source = _installedModels.size ? Array.from(_installedModels).sort() : (state.config.ollamaModels || []);
-    const list = source.filter(name => !q || String(name || '').toLowerCase().includes(q));
-    if (!list.length) {
-        grid.innerHTML = `<div class="catalog-empty">${q ? (lang === 'en' ? 'No installed Ollama model matches.' : 'Aucun modele Ollama installe ne correspond.') : (lang === 'en' ? 'No Ollama model installed.' : 'Aucun modele Ollama installe.')}</div>`;
-        return;
-    }
-    list.forEach(name => {
-        grid.appendChild(buildCard(name, name, '', ['local'], lang === 'en' ? 'Installed Ollama model.' : 'Modele Ollama installe.', '', false, { target: 'ollama' }));
-    });
-}
-
-// --- Hugging Face helpers ---
-async function fetchHf(q, sort, limit) {
-    const res = await fetch(`/api/hf-search?q=${encodeURIComponent(q || '')}&sort=${sort}&limit=${limit}`);
-    if (!res.ok) throw new Error('HTTP ' + res.status);
-    const data = await res.json();
-    if (data.error) throw new Error(data.error);
-    return data.models || [];
-}
-// Estimate the GGUF (Q4) download size from the parameter count in the name.
-function estimateGgufSize(id) {
-    const s = (id || '').toLowerCase();
-    let params = 0;
-    let m = s.match(/(\d+)\s*x\s*(\d+(?:\.\d+)?)\s*b/); // e.g. 8x7b
-    if (m) params = parseFloat(m[1]) * parseFloat(m[2]);
-    else { m = s.match(/(\d+(?:\.\d+)?)\s*b(?![a-z0-9])/); if (m) params = parseFloat(m[1]); }
-    if (!params || params > 2000) return '';
-    const go = params * 0.62; // ~Q4_K_M
-    return '~' + (go >= 10 ? Math.round(go) : go.toFixed(1)) + ' Go';
-}
-function renderHfCards(grid, models) {
-    grid.innerHTML = '';
-    if (!models.length) { grid.innerHTML = `<div class="catalog-empty">${state.language === 'en' ? 'No model found.' : 'Aucun modèle trouvé.'}</div>`; return; }
-    models.forEach(m => {
-        const name = 'hf.co/' + m.id;
-        const owner = m.id.split('/')[0];
-        const repo = m.id.split('/').slice(1).join('/') || m.id;
-        const desc = (m.pipeline ? m.pipeline + ' · ' : '') + (state.language === 'en' ? 'by ' : 'par ') + owner;
-        const extra = `<div class="cat-dl">⬇ ${(m.downloads || 0).toLocaleString()} · ♥ ${m.likes || 0}</div>`;
-        grid.appendChild(buildCard(name, repo, estimateGgufSize(m.id), (m.tags || []).slice(0, 4), desc, extra, true, {
-            target: catalogInstallTarget,
-            ggufRepo: m.id,
-        }));
-    });
-}
-
-// Default HF view (empty search): trending + most downloaded sections.
-async function showHfDefault() {
-    $('#hf-default').classList.remove('hidden');
-    $('#hf-grid').classList.add('hidden');
-    const pop = $('#hf-popular'), dl = $('#hf-downloads');
-    const ld = `<div class="catalog-empty">${state.language === 'en' ? 'Loading…' : 'Chargement…'}</div>`;
-    pop.innerHTML = ld;
-    dl.innerHTML = ld;
-    try {
-        const [trending, downloads] = await Promise.all([fetchHf('', 'trendingScore', 12), fetchHf('', 'downloads', 12)]);
-        renderHfCards(pop, trending);
-        renderHfCards(dl, downloads);
-    } catch (e) {
-        pop.innerHTML = `<div class="catalog-empty">${(state.language === 'en' ? 'Error: ' : 'Erreur : ') + e.message}</div>`;
-        dl.innerHTML = '';
-    }
-}
-
-let _hfSeq = 0;
-async function hfSearch(q) {
-    const grid = $('#hf-grid');
-    if (!grid) return;
-    $('#hf-default').classList.add('hidden');
-    grid.classList.remove('hidden');
-    const seq = ++_hfSeq;
-    if (!grid.querySelector('.cat-card')) {
-        grid.innerHTML = `<div class="catalog-empty">${state.language === 'en' ? 'Searching…' : 'Recherche…'}</div>`;
-    }
-    try {
-        const models = await fetchHf(q, 'downloads', 40);
-        if (seq !== _hfSeq) return;
-        renderHfCards(grid, models);
-    } catch (e) {
-        if (seq !== _hfSeq) return;
-        grid.innerHTML = `<div class="catalog-empty">${(state.language === 'en' ? 'Error: ' : 'Erreur : ') + e.message}</div>`;
-    }
-}
 
 // ==========================================================
 //  AUTO-UPDATE LOGIC
@@ -2305,259 +2084,6 @@ if (confirmUpdateBtn) {
     });
 }
 
-// Apply the unified search bar to whichever tab is active.
-function applyCatalogSearch() {
-    const q = $('#catalog-search-input').value.trim();
-    const hfActive = !$('#catalog-pane-hf').classList.contains('hidden');
-    const installedActive = !$('#catalog-pane-installed').classList.contains('hidden');
-    if (installedActive) renderInstalledCatalog();
-    else if (hfActive) { q ? hfSearch(q) : showHfDefault(); }
-    else { renderCatalog(); }
-}
-
-async function installGgufFromCatalog(repo, file, card) {
-    const lang = state.language || 'fr';
-    const actions = card.querySelector('.cat-actions');
-    const prog = card.querySelector('.cat-progress');
-    const pfill = card.querySelector('.pfill');
-    const ptext = card.querySelector('.ptext');
-    actions.innerHTML = '';
-    prog.style.display = 'block';
-    pfill.style.width = '0%';
-    ptext.textContent = lang === 'en' ? 'Starting...' : 'Demarrage...';
-
-    prog.querySelectorAll('.cat-cancel').forEach(b => b.remove());
-    const cancel = document.createElement('button');
-    cancel.className = 'cat-cancel'; cancel.type = 'button';
-    cancel.textContent = lang === 'en' ? 'Cancel' : 'Annuler';
-    cancel.disabled = true;
-    prog.appendChild(cancel);
-
-    try {
-        const qs = 'repo=' + encodeURIComponent(repo) + '&file=' + encodeURIComponent(file);
-        const res = await fetch('/api/gguf-pull?' + qs);
-        if (!res.ok || !res.body) throw new Error('HTTP ' + res.status);
-        const reader = res.body.getReader();
-        const dec = new TextDecoder();
-        let buf = '', installedName = '', taskId = '';
-        const mb = n => (n / 1e6).toFixed(0);
-        cancel.addEventListener('click', async () => {
-            if (!taskId) return;
-            cancel.disabled = true;
-            cancel.textContent = lang === 'en' ? 'Canceling...' : 'Annulation...';
-            await fetch('/api/gguf-pull-cancel', {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ id: taskId })
-            }).catch(() => {});
-        });
-        while (true) {
-            const { done, value } = await reader.read();
-            if (done) break;
-            buf += dec.decode(value, { stream: true });
-            const lines = buf.split('\n'); buf = lines.pop();
-            for (const line of lines) {
-                if (!line.trim()) continue;
-                let o; try { o = JSON.parse(line); } catch { continue; }
-                if (o.id && !taskId) {
-                    taskId = o.id;
-                    cancel.disabled = false;
-                }
-                if (o.status === 'downloading' && o.total) {
-                    const pct = Math.round((o.completed || 0) / o.total * 100);
-                    pfill.style.width = pct + '%';
-                    ptext.textContent = `${pct}% (${mb(o.completed || 0)} / ${mb(o.total)} Mo)`;
-                } else if (o.status === 'success') {
-                    installedName = o.name || ggufFileName(file);
-                    pfill.style.width = '100%';
-                    ptext.textContent = lang === 'en' ? 'Installed' : 'Installe';
-                } else if (o.status === 'canceled') {
-                    throw new DOMException('Canceled', 'AbortError');
-                } else if (o.status === 'error') {
-                    throw new Error(o.error || 'download failed');
-                }
-            }
-        }
-        cancel.remove();
-        prog.style.display = 'none';
-        card.dataset.ggufFile = installedName || ggufFileName(file);
-        await refreshGgufInstalled();
-        setCardActions(card, card.dataset.name);
-        if (modelSelect.value === 'gguf') updateSubmodelDropdown();
-    } catch (e) {
-        cancel.remove();
-        prog.style.display = 'none';
-        pfill.style.width = '0%';
-        if (e && e.name === 'AbortError') ptext.textContent = lang === 'en' ? 'Canceled' : 'Annule';
-        else ptext.textContent = (lang === 'en' ? 'Error: ' : 'Erreur : ') + e.message;
-        setCardActions(card, card.dataset.name);
-    }
-}
-
-async function uninstallGgufModel(file, card) {
-    const lang = state.language || 'fr';
-    const ok = await customConfirm(ggufFileName(file), {
-        title: lang === 'en' ? 'Delete this GGUF model?' : 'Supprimer ce modele GGUF ?',
-        okText: lang === 'en' ? 'Delete' : 'Supprimer',
-        danger: true
-    });
-    if (!ok) return;
-    const un = card.querySelector('.cat-uninstall');
-    if (un) { un.disabled = true; un.textContent = lang === 'en' ? 'Deleting...' : 'Suppression...'; }
-    try {
-        const res = await fetch('/api/gguf-delete', {
-            method: 'POST', headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ name: ggufFileName(file) })
-        });
-        const data = await res.json().catch(() => ({}));
-        if (!res.ok || data.error) throw new Error(data.error || ('HTTP ' + res.status));
-        await refreshGgufInstalled();
-        renderGgufModels();
-        setCardActions(card, card.dataset.name);
-        if (!$('#catalog-pane-installed')?.classList.contains('hidden')) renderInstalledCatalog();
-    } catch {
-        if (un) { un.disabled = false; un.textContent = lang === 'en' ? 'Error' : 'Erreur'; setTimeout(() => setCardActions(card, card.dataset.name), 1600); }
-    }
-}
-
-async function installModel(name, card) {
-    const lang = state.language || 'fr';
-    const actions = card.querySelector('.cat-actions');
-    const prog = card.querySelector('.cat-progress');
-    const pfill = card.querySelector('.pfill');
-    const ptext = card.querySelector('.ptext');
-    actions.innerHTML = ''; // hide Install while downloading
-    prog.style.display = 'block';
-    pfill.style.width = '0%';
-    ptext.textContent = lang === 'en' ? 'Starting…' : 'Démarrage…';
-
-    // Red Cancel button under the bar.
-    const controller = new AbortController();
-    prog.querySelectorAll('.cat-cancel').forEach(b => b.remove());
-    const cancel = document.createElement('button');
-    cancel.className = 'cat-cancel'; cancel.type = 'button';
-    cancel.textContent = lang === 'en' ? 'Cancel' : 'Annuler';
-    cancel.addEventListener('click', () => controller.abort());
-    prog.appendChild(cancel);
-
-    try {
-        const url = encodeURIComponent(state.config.ollamaUrl || 'http://127.0.0.1:11434');
-        const res = await fetch(`/api/ollama-pull?name=${encodeURIComponent(name)}&url=${url}`, { signal: controller.signal });
-        if (!res.ok || !res.body) throw new Error('HTTP ' + res.status);
-        const reader = res.body.getReader();
-        const dec = new TextDecoder();
-        let buf = '';
-        while (true) {
-            const { done, value } = await reader.read();
-            if (done) break;
-            buf += dec.decode(value, { stream: true });
-            const lines = buf.split('\n'); buf = lines.pop();
-            for (const line of lines) {
-                if (!line.trim()) continue;
-                let o; try { o = JSON.parse(line); } catch { continue; }
-                if (o.error) throw new Error(o.error);
-                if (o.total) {
-                    const pct = Math.round((o.completed || 0) / o.total * 100);
-                    pfill.style.width = pct + '%';
-                    ptext.textContent = `${o.status || ''} ${pct}%`;
-                } else if (o.status) {
-                    ptext.textContent = o.status;
-                }
-            }
-        }
-        addOllamaModel(name);
-        _installedModels.add(normName(name));
-        cancel.remove();
-        prog.style.display = 'none';
-        setCardActions(card, name);
-    } catch (e) {
-        cancel.remove();
-        prog.style.display = 'none';
-        pfill.style.width = '0%';
-        if (!(e && e.name === 'AbortError')) {
-            ptext.textContent = (lang === 'en' ? 'Error: ' : 'Erreur : ') + e.message;
-        }
-        setCardActions(card, name); // back to Install
-    }
-}
-
-async function uninstallModel(name, card) {
-    const lang = state.language || 'fr';
-    const ok = await customConfirm(name, {
-        title: lang === 'en' ? 'Uninstall this model?' : 'Désinstaller ce modèle ?',
-        okText: lang === 'en' ? 'Uninstall' : 'Désinstaller',
-        danger: true
-    });
-    if (!ok) return;
-    const un = card.querySelector('.cat-uninstall');
-    if (un) { un.disabled = true; un.textContent = lang === 'en' ? 'Removing…' : 'Suppression…'; }
-    try {
-        // Find the exact installed name (case + quant tag) so /api/delete matches.
-        await refreshInstalled();
-        const targets = new Set();
-        const wanted = name.toLowerCase();
-        for (const m of _installedModels) {
-            const ml = m.toLowerCase();
-            if (ml === wanted || ml === normName(name).toLowerCase()) targets.add(m);
-            // HF model: same repo, any quant tag.
-            else if (wanted.startsWith('hf.co/') && ml.startsWith(wanted.split(':')[0].toLowerCase() + ':')) targets.add(m);
-        }
-        if (!targets.size) targets.add(name); // fallback
-        let lastErr = null;
-        for (const t of targets) {
-            const res = await fetch('/api/ollama-delete', {
-                method: 'POST', headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ name: t, url: state.config.ollamaUrl || 'http://127.0.0.1:11434' })
-            });
-            const data = await res.json().catch(() => ({}));
-            if (!res.ok || data.error) lastErr = data.error || ('HTTP ' + res.status);
-            else _installedModels.delete(t);
-        }
-        await refreshInstalled();
-        const installedLower = new Set(Array.from(_installedModels).map(m => m.toLowerCase()));
-        const remaining = Array.from(targets).filter(t => installedLower.has(t.toLowerCase()) || installedLower.has(normName(t).toLowerCase()));
-        if (lastErr && remaining.length) throw new Error(lastErr);
-        const targetLower = new Set(Array.from(targets).map(t => t.toLowerCase()));
-        const base = name.toLowerCase().split(':')[0];
-        state.config.ollamaModels = (state.config.ollamaModels || []).filter(m => {
-            const ml = m.toLowerCase();
-            const nl = normName(m).toLowerCase();
-            return !targetLower.has(ml) && !targetLower.has(nl) && ml !== name.toLowerCase() && !ml.startsWith(base + ':');
-        });
-        saveState();
-        renderOllamaModels();
-        if (modelSelect.value === 'local') updateSubmodelDropdown();
-        refreshOllamaAgentSelect();
-        setCardActions(card, name);
-        if (!$('#catalog-pane-installed')?.classList.contains('hidden')) renderInstalledCatalog();
-    } catch (e) {
-        if (un) { un.disabled = false; un.textContent = (lang === 'en' ? 'Error' : 'Erreur'); setTimeout(() => setCardActions(card, name), 1800); }
-    }
-}
-
-// Catalog modal open/close + tabs + unified search.
-function updateCatalogChrome() {
-    const lang = state.language || 'fr';
-    const title = $('#catalog-title');
-    if (title) {
-        title.textContent = catalogInstallTarget === 'gguf'
-            ? (lang === 'en' ? 'Local GGUF models to install' : 'Modeles GGUF locaux a installer')
-            : (lang === 'en' ? 'Ollama models to install' : 'Modeles Ollama a installer');
-    }
-    $$('.catalog-target').forEach(btn => btn.classList.toggle('active', btn.dataset.target === catalogInstallTarget));
-}
-
-const catalogBtn = $('#catalog-btn');
-if (catalogBtn) catalogBtn.addEventListener('click', async () => {
-    $('#catalog-modal').classList.add('active');
-    catalogInstallTarget = state.config.catalogTarget || 'gguf';
-    updateCatalogChrome();
-    await refreshCatalogInstalled();
-    if (!$('#catalog-pane-installed')?.classList.contains('hidden')) renderInstalledCatalog();
-    renderCatalog();
-});
-const closeCatalog = $('#close-catalog');
-if (closeCatalog) closeCatalog.addEventListener('click', () => $('#catalog-modal').classList.remove('active'));
 // Help / docs modal.
 function renderHelp() {
     const list = $('#help-list'); if (!list) return;
@@ -2600,55 +2126,12 @@ if (closeHelp) closeHelp.addEventListener('click', () => $('#help-modal').classL
 const helpModal = $('#help-modal');
 if (helpModal) helpModal.addEventListener('click', e => { if (e.target.id === 'help-modal') helpModal.classList.remove('active'); });
 
-const closeQuant = $('#close-quant');
-if (closeQuant) closeQuant.addEventListener('click', () => $('#quant-modal').classList.remove('active'));
-const quantModal = $('#quant-modal');
-if (quantModal) quantModal.addEventListener('click', e => { if (e.target.id === 'quant-modal') quantModal.classList.remove('active'); });
-const catalogModal = $('#catalog-modal');
-if (catalogModal) catalogModal.addEventListener('click', e => { if (e.target.id === 'catalog-modal') catalogModal.classList.remove('active'); });
-
-$$('.catalog-target').forEach(btn => btn.addEventListener('click', async () => {
-    catalogInstallTarget = btn.dataset.target || 'gguf';
-    state.config.catalogTarget = catalogInstallTarget;
-    saveState();
-    updateCatalogChrome();
-    await refreshCatalogInstalled();
-    $$('.catalog-tab').forEach(t => t.classList.toggle('active', t.dataset.cat === 'curated'));
-    $('#catalog-pane-curated').classList.remove('hidden');
-    $('#catalog-pane-hf').classList.add('hidden');
-    $('#catalog-pane-installed').classList.add('hidden');
-    applyCatalogSearch();
-}));
-
 const closeUpdate = $('#close-update-modal');
 if (closeUpdate) closeUpdate.addEventListener('click', () => $('#update-modal').classList.remove('active'));
 const cancelUpdate = $('#cancel-update-btn');
 if (cancelUpdate) cancelUpdate.addEventListener('click', () => $('#update-modal').classList.remove('active'));
 const updateModal = $('#update-modal');
 if (updateModal) updateModal.addEventListener('click', e => { if (e.target.id === 'update-modal') updateModal.classList.remove('active'); });
-
-$$('.catalog-tab').forEach(tab => tab.addEventListener('click', async () => {
-    $$('.catalog-tab').forEach(t => t.classList.toggle('active', t === tab));
-    const cat = tab.dataset.cat;
-    $('#catalog-pane-curated').classList.toggle('hidden', cat !== 'curated');
-    $('#catalog-pane-hf').classList.toggle('hidden', cat !== 'hf');
-    $('#catalog-pane-installed').classList.toggle('hidden', cat !== 'installed');
-    if (cat === 'installed') await refreshCatalogInstalled();
-    applyCatalogSearch(); // apply current query to the newly active tab
-}));
-
-// One unified search bar drives both tabs (debounced).
-const catalogSearch = $('#catalog-search-input');
-let _searchTimer = null;
-if (catalogSearch) catalogSearch.addEventListener('input', () => {
-    clearTimeout(_searchTimer);
-    const q = catalogSearch.value.trim();
-    if (q.length === 1) return; // wait for 2+ chars (or empty)
-    _searchTimer = setTimeout(applyCatalogSearch, 200);
-});
-if (catalogSearch) catalogSearch.addEventListener('keydown', e => {
-    if (e.key === 'Enter') { e.preventDefault(); clearTimeout(_searchTimer); applyCatalogSearch(); }
-});
 
 // ==========================================================
 //  INIT

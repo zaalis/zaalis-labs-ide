@@ -10,36 +10,151 @@
     const providerSelect=document.getElementById('ai-model'),modelSelect=document.getElementById('ai-submodel');
     const park=node('div','ui-legacy-source');park.hidden=true;
 
-    const names={off:text('Désactivé','Off'),minimal:text('Minimal','Minimal'),low:text('Faible','Low'),medium:text('Moyen','Medium'),high:text('Élevé','High'),max:text('Maximum','Maximum'),ultra:text('Maximum','Maximum')};
-    const ICON_CHECK='<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg>';
+    const names={off:text('Désactivé','Off'),none:text('Désactivé','Off'),minimal:text('Minimal','Minimal'),low:text('Faible','Low'),medium:text('Moyen','Medium'),high:text('Élevé','High'),xhigh:text('Très élevé','Very high'),max:text('Maximum','Maximum'),ultra:'Ultra'};
+    const svg=(size,path,width=2.4)=>`<svg width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="${width}" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${path}</svg>`;
+    const ICON_CHECK=svg(15,'<polyline points="20 6 9 17 4 12"/>',2.6);
+    const ICON_NEXT=svg(13,'<path d="m9 6 6 6-6 6"/>');
+    // How many models stay in the first menu; the others go to "More models".
+    const primaryModels=()=>window.innerHeight>=860?6:4;
 
     // ---- Model pill + menu -------------------------------------------------
+    // One menu: the models, then rows whose submenu opens on hover (effort,
+    // provider, more models), so choosing takes a single click.
     const picker=node('details','ui-model-picker'),summary=node('summary','ui-mp-summary'),menu=node('div','ui-menu ui-mp-menu');
-    summary.setAttribute('aria-label',text('Fournisseur, modèle et raisonnement','Provider, model and reasoning'));
+    summary.setAttribute('aria-label',text('Fournisseur, modèle et effort','Provider, model and effort'));
     const sumModel=node('span','ui-mp-model'),sumEffort=node('span','ui-mp-effort'),sumCaret=node('span','ui-mp-caret');
-    sumCaret.innerHTML='<svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"/></svg>';
+    sumCaret.innerHTML=svg(11,'<path d="m6 9 6 6 6-6"/>',2.6);
     summary.append(sumModel,sumEffort,sumCaret);
 
-    const vendor=node('details','ui-model-picker ui-vendor-picker'),vendorSummary=node('summary','ui-mp-summary'),vendorMenu=node('div','ui-menu ui-mp-menu ui-mp-menu-left');
-    vendorSummary.setAttribute('aria-label',text('Fournisseur','Provider'));
-    const vendorName=node('span','ui-mp-model'),vendorCaret=node('span','ui-mp-caret');
-    vendorCaret.innerHTML=sumCaret.innerHTML;vendorSummary.append(vendorName,vendorCaret);
-    const providerRow=node('div','ui-mp-list');providerRow.setAttribute('role','listbox');
-    vendorMenu.append(providerRow);vendor.append(vendorSummary,vendorMenu);
     const modelTitle=node('p','ui-mp-title',text('Modèle','Model')),modelList=node('div','ui-mp-list');
-    modelList.setAttribute('role','listbox');
-    const reasonTitle=node('p','ui-mp-title',text('Raisonnement','Reasoning')),reasonRow=node('div','ui-mp-seg');
-    reasonRow.setAttribute('role','radiogroup');
-    const install=node('button','ui-mp-install',text('Installer un modèle GGUF','Install a GGUF model'));install.type='button';
+    modelList.setAttribute('role','group');
+    modelList.setAttribute('aria-label',text('Modèle','Model'));
+    function subRow(label){
+        const row=node('button','ui-mp-item ui-mp-sub');row.type='button';row.setAttribute('role','menuitem');
+        row.setAttribute('aria-haspopup','menu');row.setAttribute('aria-expanded','false');
+        const value=node('span','ui-mp-value'),next=node('span','ui-mp-next');next.innerHTML=ICON_NEXT;
+        row.append(node('span','ui-mp-item-name',label),value,next);row.value_=value;return row;
+    }
+    const effortRow=subRow(text('Effort','Effort')),providerRow=subRow(text('Fournisseur','Provider')),moreRow=subRow(text('Plus de modèles','More models'));
+    const install=node('button','ui-mp-item ui-mp-install',text('Installer un modèle GGUF','Install a GGUF model'));
+    install.type='button';install.setAttribute('role','menuitem');
     install.addEventListener('click',()=>{document.getElementById('gguf-install-shortcut')?.click();picker.open=false;});
-    const reasonBlock=node('div','ui-mp-block');reasonBlock.append(reasonTitle,reasonRow);
-    const modelColumn=node('div','ui-mp-model-column');
-    modelColumn.append(modelTitle,modelList,install);
-    menu.append(vendor,modelColumn,reasonBlock);
-    picker.append(summary,menu);
+    const moreSep=node('div','ui-mp-sep');
+    menu.setAttribute('role','menu');
+    menu.append(modelTitle,modelList,node('div','ui-mp-sep'),effortRow,providerRow,moreSep,moreRow,install);
+    // Top layer: the submenu is never clipped by the narrow editor panel.
+    const flyout=node('div','ui-mp-flyout');flyout.setAttribute('role','menu');flyout.popover='manual';
+    picker.append(summary,menu,flyout);
 
     const setValue=(select,value)=>{select.value=value;select.dispatchEvent(new Event('change',{bubbles:true}));};
     const clean=label=>String(label||'').replace(/\s*\([^)]*\)\s*$/,'').trim()||label;
+    const levelName=level=>window.ZaalisUI.translate(names[level.id])||level.label||level.id;
+
+    // One selectable line: name, optional badge, then a check or its shortcut.
+    function choice(label,selected,onPick,{badge='',hint='',className=''}={}){
+        const item=node('button','ui-mp-item'+(selected?' is-on':'')+(className?' '+className:''));item.type='button';
+        item.setAttribute('role','menuitemradio');item.setAttribute('aria-checked',String(selected));
+        const name=node('span','ui-mp-item-name',label);item.title=label;item.append(name);
+        if(badge)item.append(node('span','ui-mp-badge',badge));
+        const mark=node('span','ui-mp-check',selected?'':hint);if(selected)mark.innerHTML=ICON_CHECK;item.append(mark);
+        item.addEventListener('click',onPick);return item;
+    }
+
+    // ---- Submenus ------------------------------------------------------------
+    let data={levels:[],providers:[],extras:[],effort:''};
+    let openRow=null,hoverTimer=0,lastPoint=null,move={x:0,y:0};
+    const submenus=new Map([
+        [effortRow,()=>{
+            flyout.append(node('p','ui-mp-note',text('Plus l’effort est élevé, plus la réponse est approfondie, mais elle prend plus de temps et consomme vos limites plus vite.','Higher effort gives deeper answers, but takes longer and uses your limits faster.')));
+            for(const level of data.levels)flyout.append(choice(levelName(level),Number(level.value)===Number(state.reasoningLevel),()=>pickLevel(level),
+                {badge:level.id==='medium'?text('Recommandé','Recommended'):''}));
+        }],
+        [providerRow,()=>{
+            let group=null;
+            for(const p of data.providers){
+                if(p.group!==group){group=p.group;if(p.group)flyout.append(node('p','ui-mp-title',p.group));}
+                const selected=!p.action&&p.value===providerSelect.value;
+                flyout.append(choice(p.action?'+ '+p.label.replace(/…$/,''):p.label,selected,()=>{
+                    closeSub();
+                    if(p.action){picker.open=false;providerSelect.dispatchEvent(new CustomEvent('custom-select-action',{detail:p.action}));return;}
+                    if(p.value===providerSelect.value)return;
+                    // The menu stays open on the new provider's models.
+                    setValue(providerSelect,p.value);last='';refresh();providerRow.focus();
+                },{className:p.action?'is-action':''}));
+            }
+        }],
+        [moreRow,()=>{for(const m of data.extras)flyout.append(choice(m.label,m.value===modelSelect.value,()=>pickModel(m.value)));}],
+    ]);
+    function pickModel(value){setValue(modelSelect,value);picker.open=false;summary.focus();}
+    async function pickLevel(level){
+        const model=modelSelect.value;
+        await window.ZaalisWorkspace.refreshCapabilities();
+        if(model!==modelSelect.value)return;
+        state.reasoningLevel=Number(level.value);
+        window.ZaalisWorkspace.syncReasoning();last='';refresh();picker.open=false;summary.focus();
+    }
+    function closeSub(){
+        clearTimeout(hoverTimer);
+        if(flyout.matches(':popover-open'))flyout.hidePopover();
+        openRow?.setAttribute('aria-expanded','false');openRow?.classList.remove('is-open');openRow=null;
+    }
+    function openSub(row,focus=false){
+        clearTimeout(hoverTimer);
+        if(openRow!==row){
+            closeSub();
+            flyout.replaceChildren();submenus.get(row)();
+            openRow=row;row.setAttribute('aria-expanded','true');row.classList.add('is-open');
+            flyout.showPopover();placeSub(row);
+        }
+        if(focus)(flyout.querySelector('[aria-checked=true]')||flyout.querySelector('button'))?.focus();
+    }
+    function placeSub(row){
+        Object.assign(flyout.style,{left:'0px',top:'0px',maxHeight:(window.innerHeight-16)+'px'});
+        const box=menu.getBoundingClientRect(),line=row.getBoundingClientRect(),size=flyout.getBoundingClientRect();
+        const right=window.innerWidth-box.right-8,left=box.left-8;
+        const toRight=right>=size.width+6||right>left;
+        const x=toRight?Math.min(box.right+6,window.innerWidth-size.width-8):Math.max(8,box.left-size.width-6);
+        const y=Math.max(8,Math.min(line.top-7,window.innerHeight-size.height-8));
+        Object.assign(flyout.style,{left:x+'px',top:y+'px'});
+        flyout.dataset.side=toRight?'right':'left';
+    }
+    // Moving diagonally towards an open submenu crosses other rows: give the
+    // pointer time to get there before switching.
+    const heading=()=>openRow&&Math.abs(move.x)>Math.abs(move.y)*0.6&&(flyout.dataset.side==='right'?move.x>0:move.x<0);
+    function hover(row){
+        clearTimeout(hoverTimer);
+        if(row===openRow)return;
+        hoverTimer=setTimeout(()=>{move={x:0,y:0};if(submenus.has(row))openSub(row);else closeSub();},heading()?320:openRow?90:40);
+    }
+    menu.addEventListener('pointermove',event=>{
+        if(lastPoint)move={x:event.clientX-lastPoint.x,y:event.clientY-lastPoint.y};
+        lastPoint={x:event.clientX,y:event.clientY};
+    });
+    menu.addEventListener('pointerover',event=>{
+        const row=event.target.closest('.ui-mp-item');
+        if(row&&!row.contains(event.relatedTarget))hover(row);
+    });
+    flyout.addEventListener('pointerenter',()=>clearTimeout(hoverTimer));
+    for(const row of submenus.keys())row.addEventListener('click',()=>openSub(row));
+
+    // Arrows move, Right opens, Left and Escape come back, 1–9 pick a model.
+    picker.addEventListener('keydown',event=>{
+        if(!picker.open)return;
+        const inSub=flyout.contains(event.target);
+        const items=[...(inSub?flyout:menu).querySelectorAll('button')].filter(item=>!item.hidden&&item.offsetParent!==null);
+        const at=items.indexOf(event.target);
+        if(event.key==='ArrowDown'||event.key==='ArrowUp'){
+            event.preventDefault();
+            const step=event.key==='ArrowDown'?1:-1;
+            items[(at<0?(step>0?0:items.length-1):(at+step+items.length)%items.length)]?.focus();
+        }else if(event.key==='ArrowRight'&&submenus.has(event.target)){event.preventDefault();openSub(event.target,true);}
+        else if((event.key==='ArrowLeft'||event.key==='Escape')&&openRow){
+            event.preventDefault();event.stopPropagation();const row=openRow;closeSub();row.focus();
+        }else if(/^[1-9]$/.test(event.key)&&!event.ctrlKey&&!event.altKey&&!event.metaKey){
+            const item=modelList.children[Number(event.key)-1];
+            if(item?.matches('button')){event.preventDefault();item.click();}
+        }
+    });
 
     // ---- Context ring + usage card ----------------------------------------
     const usage=node('div','ui-usage');
@@ -140,41 +255,7 @@
     controls.append(picker,usage);right.prepend(controls);
     park.append(bar,original);picker.append(park);
 
-    // ---- Rendering ---------------------------------------------------------
-    let last='', preview=0;
-    const previewCache=new Map();
-    function showLevels(levels, model) {
-        reasonRow.replaceChildren();
-        reasonBlock.hidden=!levels.length;
-        for(const level of levels){
-            const selected=model===modelSelect.value&&Number(level.value)===Number(state.reasoningLevel);
-            const b=node('button','ui-mp-seg-btn'+(selected?' is-on':''),window.ZaalisUI.translate(names[level.id])||level.label||level.id);
-            b.type='button';b.setAttribute('role','radio');b.setAttribute('aria-checked',String(selected));
-            b.addEventListener('click',async()=>{
-                if(model!==modelSelect.value)setValue(modelSelect,model);
-                await window.ZaalisWorkspace.refreshCapabilities();
-                if(model!==modelSelect.value)return;
-                state.reasoningLevel=Number(level.value);
-                window.ZaalisWorkspace.syncReasoning();last='';refresh();picker.open=false;summary.focus();
-            });
-            reasonRow.append(b);
-        }
-    }
-    async function previewModel(model, item){
-        const request=++preview, provider=providerSelect.value, key=provider+'\n'+model;
-        for(const row of modelList.children)row.classList.toggle('is-preview',row===item);
-        let caps=window.ZaalisWorkspace.getCapabilities(provider,model)||previewCache.get(key);
-        if(!caps){
-            showLevels([],model);
-            try{
-                const response=await fetch('/api/model-capabilities?'+new URLSearchParams({provider,model}));
-                if(!response.ok)return;
-                caps=await response.json();previewCache.set(key,caps);
-            }catch{return;}
-        }
-        if(request!==preview||!picker.open||provider!==providerSelect.value)return;
-        showLevels(caps.reasoning?.supported ? caps.reasoning.levels || [] : [],model);
-    }
+    let last='';
     function refresh(){
         // The workspace can move the legacy controls while switching layouts.
         if(bar.parentElement!==park)park.append(bar);
@@ -185,50 +266,29 @@
         const levels=reasoningLevels();
         const providers=[...providerSelect.options].map(o=>({value:o.value,label:clean(o.textContent),action:o.dataset.action||'',group:o.parentElement.label||''}));
         const models=[...modelSelect.options].filter(o=>o.value).map(o=>({value:o.value,label:o.textContent.trim()}));
-        const key=JSON.stringify([providerSelect.value,modelSelect.value,state.reasoningLevel,levels,providers,models,state.language,document.getElementById('gguf-install-shortcut')?.hidden]);
+        const key=JSON.stringify([providerSelect.value,modelSelect.value,state.reasoningLevel,levels,providers,models,state.language,document.getElementById('gguf-install-shortcut')?.hidden,primaryModels()]);
         if(key===last)return;last=key;
+        closeSub();
 
-        providerRow.replaceChildren();
-        let lastGroup=null;
-        for(const p of providers){
-            if(p.group!==lastGroup){lastGroup=p.group;if(p.group)providerRow.append(node('p','ui-mp-title',p.group));}
-            const selected=!p.action&&p.value===providerSelect.value;
-            const item=node('button','ui-mp-item'+(selected?' is-on':'')+(p.action?' is-action':''));item.type='button';item.setAttribute('role','option');item.setAttribute('aria-selected',String(selected));
-            item.append(node('span','ui-mp-item-name',p.action?'+ '+p.label.replace(/…$/,''):p.label));
-            const mark=node('span','ui-mp-check');if(selected)mark.innerHTML=ICON_CHECK;item.append(mark);
-            item.addEventListener('click',()=>{
-                vendor.open=false;
-                if(p.action){providerSelect.dispatchEvent(new CustomEvent('custom-select-action',{detail:p.action}));return;}
-                const changed=p.value!==providerSelect.value;
-                setValue(providerSelect,p.value);
-                // A new provider leads straight to its model list; re-picking the
-                // current one just closes the menu.
-                if(changed){last='';refresh();}
-            });
-            providerRow.append(item);
-        }
-        vendorName.textContent=clean(providerSelect.selectedOptions[0]?.textContent)||text('Fournisseur','Provider');
-        modelList.replaceChildren();
-        if(!models.length)modelList.append(node('p','ui-mp-empty',text('Aucun modèle disponible pour ce fournisseur.','No model available for this provider.')));
-        for(const m of models){
-            const selected=m.value===modelSelect.value;
-            const item=node('button','ui-mp-item'+(selected?' is-on':''));item.type='button';item.setAttribute('role','option');item.setAttribute('aria-selected',String(selected));
-            item.append(node('span','ui-mp-item-name',m.label));
-            const mark=node('span','ui-mp-check');if(selected)mark.innerHTML=ICON_CHECK;item.append(mark);
-            item.addEventListener('click',()=>{setValue(modelSelect,m.value);picker.open=false;});
-            item.addEventListener('pointerenter',()=>previewModel(m.value,item));
-            item.addEventListener('focus',()=>previewModel(m.value,item));
-            modelList.append(item);
-        }
-        install.hidden=providerSelect.value!=='gguf'||!document.getElementById('gguf-install-shortcut');
-
-        ++preview;
-        showLevels(levels,modelSelect.value);
         const current=levels.find(l=>Number(l.value)===Number(state.reasoningLevel));
-        const effort=current?(window.ZaalisUI.translate(names[current.id])||current.label||current.id):'';
+        const effort=current?levelName(current):'';
+        const limit=primaryModels(),short=models.length>limit+1?models.slice(0,limit):models;
+        const chosen=models.find(m=>m.value===modelSelect.value);
+        const primary=chosen&&!short.includes(chosen)?[...short,chosen]:short;
+        data={levels,providers,extras:models.filter(m=>!primary.includes(m)),effort};
+
+        modelList.replaceChildren(...primary.map((m,index)=>choice(m.label,m.value===modelSelect.value,()=>pickModel(m.value),{hint:index<9?String(index+1):''})));
+        if(!models.length)modelList.append(node('p','ui-mp-empty',text('Aucun modèle disponible pour ce fournisseur.','No model available for this provider.')));
+        effortRow.hidden=!levels.length;effortRow.value_.textContent=effort;
+        const provider=clean(providerSelect.selectedOptions[0]?.textContent)||text('Choisir','Choose');
+        providerRow.value_.textContent=provider;
+        moreRow.hidden=!data.extras.length;moreRow.value_.textContent=data.extras.length?String(data.extras.length):'';
+        install.hidden=providerSelect.value!=='gguf'||!document.getElementById('gguf-install-shortcut');
+        moreSep.hidden=moreRow.hidden&&install.hidden;
+
         const model=modelSelect.selectedOptions[0]?.textContent.trim()||providerSelect.selectedOptions[0]?.textContent.trim()||text('Choisir un modèle','Choose model');
         sumModel.textContent=model;sumEffort.textContent=effort;sumEffort.hidden=!effort;
-        summary.title=model+(effort?' · '+text('Raisonnement : ','Reasoning: ')+effort:'');
+        summary.title=provider+' · '+model+(effort?' · '+text('Effort : ','Effort: ')+effort:'');
         updateRing();
     }
     // Menus open upward from the send row; when the composer sits high (the
@@ -260,7 +320,7 @@
     // The pills toggle their menu explicitly: a click on an open pill always
     // closes it, whatever was chosen inside before.
     summary.addEventListener('click',event=>{event.preventDefault();picker.open=!picker.open;});
-    picker.addEventListener('toggle',()=>{vendor.open=false;if(picker.open){toggleCard(false);last='';refresh();placeMenu(picker,menu);}else ++preview;});
+    picker.addEventListener('toggle',()=>{closeSub();if(picker.open){toggleCard(false);last='';refresh();placeMenu(picker,menu);}});
     new MutationObserver(refresh).observe(document.getElementById('reasoning-slider-bar'),{attributes:true,childList:true,subtree:true});
     new MutationObserver(refresh).observe(modelSelect,{childList:true,subtree:true,attributes:true});
     new MutationObserver(refresh).observe(providerSelect,{childList:true,subtree:true});
@@ -277,10 +337,9 @@
         const inside=el=>path.includes(el);
         // (The provider pill dismisses an auto-opened model list on its click.)
         if(!inside(picker)&&!path.some(n=>n.classList?.contains('custom-select-options')))picker.open=false;
-        if(!inside(vendor))vendor.open=false;
         if(!inside(usage))toggleCard(false);
     },true);
-    document.addEventListener('keydown',event=>{if(event.key==='Escape'){picker.open=false;vendor.open=false;toggleCard(false);}});
+    document.addEventListener('keydown',event=>{if(event.key==='Escape'){picker.open=false;toggleCard(false);}});
     document.addEventListener('zaalis-language-changed',()=>{last='';refresh();});
-    window.addEventListener('resize',refresh);window.ZaalisModelPicker={refresh};refresh();
+    window.addEventListener('resize',()=>{refresh();closeSub();});window.ZaalisModelPicker={refresh};refresh();
 })();

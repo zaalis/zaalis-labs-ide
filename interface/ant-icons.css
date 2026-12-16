@@ -1,0 +1,18 @@
+/* Pixel ants on a neutral grey tile (see script/ant-icons.js). */
+.zant{display:inline-grid;place-items:center;flex:none;width:var(--zant-size);height:var(--zant-size);border-radius:8px;background:#2c2c31;box-shadow:inset 0 0 0 1px #ffffff12}
+.zant>svg{width:calc(var(--zant-size) - 6px);height:calc(var(--zant-size) - 6px);display:block}
+body.theme-light .zant{background:#dedee3;box-shadow:inset 0 0 0 1px #0000000f}
+.zant-b{fill:var(--zant)}
+.zant-h{fill:color-mix(in srgb,var(--zant) 55%,#fff)}
+.zant-s{fill:color-mix(in srgb,var(--zant) 62%,#000)}
+.zant-a{fill:color-mix(in srgb,var(--zant) 74%,#000)}
+.zant-e{fill:#141417}
+.zant-m{fill:color-mix(in srgb,var(--zant) 55%,#000)}
+.zant-w{fill:#e8f4ff;opacity:.38}
+body.theme-light .zant-b{fill:color-mix(in srgb,var(--zant) 80%,#000)}
+body.theme-light .zant-w{fill:#6d8aa8;opacity:.4}
+.zant-walk-b{visibility:hidden}
+.zant.is-walking .zant-walk-a{animation:zant-step .42s steps(1,end) infinite}
+.zant.is-walking .zant-walk-b{animation:zant-step .42s steps(1,end) infinite;animation-delay:-.21s;visibility:visible}
+@keyframes zant-step{0%{opacity:1}50%{opacity:0}}
+@media(prefers-reduced-motion:reduce){.zant.is-walking .zant-walk-a{animation:none}.zant.is-walking .zant-walk-b{animation:none;visibility:hidden}}

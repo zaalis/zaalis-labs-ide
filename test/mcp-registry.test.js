@@ -195,7 +195,7 @@ test('the runtime entry of a stdio server names its secrets instead of carrying 
   const entry = runtimeMcpEntry(stdioServer(dir, { env: { API_TOKEN: 'secret-value', 'BAD NAME': 'x' }, deny: ['run_code'] }), 3, env);
   assert.deepEqual(entry, {
     transport: 'stdio', executable: fs.realpathSync.native(process.execPath), args: [path.join(dir, 'server.js')],
-    env_from: { API_TOKEN: 'ZAALIS_MCP_ENV_3_0' }, timeout_ms: 120000, name: 'Fixture', allow: [], deny: ['run_code'],
+    env_from: { API_TOKEN: 'ZAALIS_MCP_ENV_3_0' }, timeout_ms: 600000, name: 'Fixture', allow: [], deny: ['run_code'],
   });
   assert.deepEqual(env, { ZAALIS_MCP_ENV_3_0: 'secret-value' });
   assert.doesNotMatch(JSON.stringify(entry), /secret-value/);
@@ -210,6 +210,6 @@ test('the runtime entry of a stdio server names its secrets instead of carrying 
   assert.deepEqual(httpEnv, { ZAALIS_MCP_TOKEN_1: 'abc' });
   // A server whose calls run long asks for more than the runtime's 15 s, up to its maximum.
   assert.equal(runtimeMcpEntry({ id: 'slow', endpoint: 'http://127.0.0.1:8000/mcp', timeoutMs: 90000 }, 0, {}).timeout_ms, 90000);
-  assert.equal(runtimeMcpEntry({ id: 'slow', endpoint: 'http://127.0.0.1:8000/mcp', timeoutMs: 900000 }, 0, {}).timeout_ms, 120000);
+  assert.equal(runtimeMcpEntry({ id: 'slow', endpoint: 'http://127.0.0.1:8000/mcp', timeoutMs: 9000000 }, 0, {}).timeout_ms, 3600000);
   assert.equal(runtimeMcpEntry({ id: 'bad', endpoint: 'ftp://example.com' }, 2, {}), null);
 });

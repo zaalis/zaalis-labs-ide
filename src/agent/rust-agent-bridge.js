@@ -40,7 +40,7 @@ const MANAGED_SKILL_MARKER = '.zaalis-managed';
 
 // Tool calls to a local program (a render, a long script) outlast the 15 s the
 // runtime grants by default; this is the most its configuration accepts.
-const STDIO_MCP_TIMEOUT_MS = 120000;
+const STDIO_MCP_TIMEOUT_MS = 600000;
 
 // One `servers` entry of the runtime's mcp.json, or null when the server
 // cannot be started. Secrets never enter the file: the token and the values of
@@ -57,7 +57,7 @@ function runtimeMcpEntry(source, index, extensionEnv) {
     const tokenName = `ZAALIS_MCP_TOKEN_${index}`;
     if (source.token) extensionEnv[tokenName] = String(source.token);
     // A server whose calls run long (a render) says so; the runtime grants 15 s otherwise.
-    const timeout = Number(source.timeoutMs) > 0 ? { timeout_ms: Math.min(Math.round(Number(source.timeoutMs)), 120000) } : {};
+    const timeout = Number(source.timeoutMs) > 0 ? { timeout_ms: Math.min(Math.round(Number(source.timeoutMs)), 3600000) } : {};
     return { transport: 'streamable_http', endpoint: String(source.endpoint || ''), ...(source.token ? { oauth_env: tokenName } : {}), ...timeout, ...common };
   }
   let executable = mcpRegistry.resolveCommand(source.command);

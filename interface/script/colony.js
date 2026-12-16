@@ -82,15 +82,11 @@
             return;
         }
         contents.replaceChildren();
-        function ant(agent) {
-            const glyph = el('span', 'colony-ant');
-            const colors = ['ochre', 'mint', 'lilac', 'rust'];
-            const hash = [...String(agent?.id || '')].reduce((acc, character) => acc + character.charCodeAt(0), 0);
-            glyph.dataset.color = colors[agent?.galleryParent ? 1 + hash % (colors.length - 1) : 0];
-            glyph.setAttribute('aria-hidden', 'true');
-            glyph.append(el('i'), el('i'), el('i'));
-            return glyph;
-        }
+        // Pixel ants: the coordinator is the winged queen; a working ant walks.
+        const ant = (agent, size = 34, id = agent?.id) => window.ZaalisAnts.icon({
+            id, size, lead: !agent?.galleryParent,
+            running: Boolean(agent) && !terminal(agent.state), className: 'colony-ant',
+        });
         if (view.tab === 'board') {
             const labels = {
                 agent_spawned: L('Mission attribuée', 'Mission assigned'), agent_completed: L('Mission terminée', 'Mission completed'),
@@ -103,7 +99,9 @@
             for (const entry of [...entries].reverse()) {
                 const item = el('li');
                 const heading = el('div', 'colony-entry-head');
-                heading.append(el('strong', '', entry.agent || L('Fourmilière', 'Ant colony')),
+                const author = agents.find(agent => agent.id === entry.agentId);
+                const face = window.ZaalisAnts.icon({ id: entry.agentId, lead: !author?.galleryParent, size: 22 });
+                heading.append(face, el('strong', '', entry.agent || L('Fourmilière', 'Ant colony')),
                     el('span', '', labels[entry.type]), el('time', '', new Date(entry.time).toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' })));
                 item.append(heading);
                 if (entry.message) item.append(el('p', '', entry.message));
@@ -140,7 +138,7 @@
             return;
         }
         const summary = el('section', 'colony-summary');
-        summary.append(ant(agents.find(agent => !agent.galleryParent)), el('h3', '', live ? L('La colonie est en mouvement', 'The colony is at work') :
+        summary.append(ant(agents.find(agent => !agent.galleryParent), 52), el('h3', '', live ? L('La colonie est en mouvement', 'The colony is at work') :
             agents.length ? L('Bilan de la mission', 'Mission summary') : L('Confiez une mission à la colonie', 'Give the colony a mission')));
         if (!agents.length) summary.append(el('p', '', L('Choisissez votre équipe sous le chat, puis envoyez votre mission.', 'Choose your team below the chat, then send your mission.')));
         else {

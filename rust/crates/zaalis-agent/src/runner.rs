@@ -22,7 +22,7 @@ use zaalis_tools::{ToolContext, ToolDispatch, ToolInvocation};
 const MAX_RUNTIME_ROUNDS: u32 = 5_000;
 /// Consecutive provider failures (cut stream, 5xx, rate limit) retried before
 /// the turn gives up. A long autonomous task must survive a network blip.
-const MAX_ROUND_RETRIES: u32 = 6;
+const MAX_ROUND_RETRIES: u32 = 10;
 const COMPUTER_CAPTURE_PROMPT: &str =
     "[Capture actuelle du bureau — utilise cette image pour poursuivre le contrôle.]";
 /// Label of the vision message carrying images that tools other than the
@@ -45,6 +45,11 @@ const REDUCED_TOOLS_NOTE: &str = "\n\nCONTEXTE RÉDUIT : la fenêtre de contexte
 /// Corrections a model without native tools may get, in a row, for an
 /// unreadable tool call before the turn reports it to the user.
 const MAX_TOOL_REPAIRS: u32 = 2;
+/// Output allowed for one model call, and what it may grow to after an answer
+/// was cut: writing a large file must not fail at the same limit again.
+const BASE_OUTPUT_TOKENS: usize = 8_192;
+const LARGE_OUTPUT_TOKENS: usize = 32_768;
+const TRUNCATED_CALL_NOTE: &str = " Ta réponse précédente a été coupée par la limite de longueur : écris les gros contenus en plusieurs appels plus petits.";
 /// The same tool failing with the same error this many times in a row ends
 /// the turn: past that point the model is looping, not making progress.
 const MAX_REPEATED_TOOL_FAILURES: u32 = 3;
@@ -290,6 +295,7 @@ pub(crate) async fn run_agent(
     let mut stop_notice: Option<String> = None;
     let mut action_nudged = false;
     let mut round_retries = 0_u32;
+    let mut output_cap = BASE_OUTPUT_TOKENS;
     let mut envelope_extended = false;
     let mut open_todos: Vec<String> = Vec::new();
     let mut todo_nudges = 0_u32;
@@ -375,7 +381,7 @@ pub(crate) async fn run_agent(
         let capabilities = session.providers.metadata(node.model.provider)
             .map(|(_, caps)| caps.for_binding(&node.model)).unwrap_or_default();
         let context = capabilities.max_context as usize;
-        let output_reserve = (context / 5).clamp(256, 8192);
+        let output_reserve = (context / 5).clamp(256, output_cap);
         let overhead_of = |system: &str, tools: &[ToolSpec]| -> Result<usize> {
             Ok(system.len().div_ceil(3) + serde_json::to_string(tools)?.len().div_ceil(3) + 256)
         };
@@ -445,6 +451,13 @@ pub(crate) async fn run_agent(
                 telemetry.complete();
                 round_retries += 1;
                 wait_before_retry(&session, &node, &error, round_retries, &cancel).await?;
+                continue;
+            }
+            // The model refuses the larger output: go back to the usual one.
+            Err(_) if output_cap > BASE_OUTPUT_TOKENS => {
+                reservation.settle(None).await;
+                telemetry.complete();
+                output_cap = BASE_OUTPUT_TOKENS;
                 continue;
             }
             Err(error) => return Err(ZaalisError::from(error)),
@@ -518,6 +531,10 @@ pub(crate) async fn run_agent(
             continue;
         }
         round_retries = 0;
+        let truncated = stop_reason == StopReason::MaxTokens;
+        if truncated {
+            output_cap = (output_cap * 2).min(LARGE_OUTPUT_TOKENS);
+        }
         let pending_action = calls.is_empty() && !planning && has_tools
             && !action_nudged && stop_reason != StopReason::MaxTokens
             && announces_pending_action(&text);
@@ -543,7 +560,11 @@ pub(crate) async fn run_agent(
         if let Some(reason) = invalid_call.filter(|_| calls.is_empty()) {
             if tool_repairs < MAX_TOOL_REPAIRS {
                 tool_repairs += 1;
-                correction = Some(tool_repair_prompt(&reason));
+                let mut prompt = tool_repair_prompt(&reason);
+                if truncated {
+                    prompt.push_str(TRUNCATED_CALL_NOTE);
+                }
+                correction = Some(prompt);
             } else {
                 let notice = format!(
                     "{}Le modèle local a produit un appel d'outil invalide ({reason}). Aucune commande n'a été exécutée ; reformulez la demande ou réessayez.",
@@ -751,7 +772,36 @@ pub(crate) async fn run_agent(
                     if matches!(tool_category(&effective_name), ToolCategory::Mutate) {
                         collect_changed_files(&outcome, &mut files_changed);
                     }
+                    // The same follow-up as for calls run in parallel: the
+                    // todo list that keeps a long task going, and the stop
+                    // after the same failure in a row.
+                    if effective_name == "todo" {
+                        if let Some(open) = open_todo_items(&outcome) {
+                            open_todos = open;
+                        }
+                    }
                     let is_error = !outcome.is_ok();
+                    let streak = failure_streak.observe(&effective_name, &outcome);
+                    if streak >= 2 {
+                        if let ToolOutcome::Error { message, .. } = &mut outcome {
+                            message.push_str("\n\n");
+                            message.push_str(REPEATED_FAILURE_HINT);
+                        }
+                    }
+                    if streak >= MAX_REPEATED_TOOL_FAILURES && partial_reason.is_none() {
+                        let reason = format!(
+                            "l'outil {effective_name} a échoué {streak} fois de suite avec la même erreur"
+                        );
+                        let notice = format!(
+                            "\n\nArrêt automatique : {reason} ({}). Le tour est interrompu pour éviter une boucle ; reformulez la demande ou choisissez un autre modèle.",
+                            outcome_error_text(&outcome)
+                        );
+                        let segment_id = ensure_segment(&session, &node, &mut timeline, SegmentKind::Text);
+                        session.events.emit(Event::TextDelta { segment_id, text: notice.clone() });
+                        close_stream_segments(&session, &mut timeline);
+                        stop_notice = Some(notice);
+                        partial_reason = Some(reason);
+                    }
                     if !is_error {
                         match tool_category(&effective_name) {
                             ToolCategory::Mutate => {

@@ -21,6 +21,20 @@ const registry = (args) => new Promise((resolve) => {
   if (!windows) return resolve('');
   execFile('reg', ['query', ...args], { windowsHide: true, timeout: 10_000, maxBuffer: 1024 * 1024 }, (error, stdout) => resolve(error ? '' : String(stdout)));
 });
+// Every file of a folder the IDE ships, at any depth (the bridges bundle
+// third-party tools in sub-folders).
+function tree(dir, base = '') {
+  const found = [];
+  let names = [];
+  try { names = fs.readdirSync(path.join(dir, base), { withFileTypes: true }); } catch {}
+  for (const entry of names) {
+    if (entry.name === '__pycache__') continue;
+    const relative = path.join(base, entry.name);
+    if (entry.isDirectory()) found.push(...tree(dir, relative));
+    else found.push(relative);
+  }
+  return found;
+}
 const newestFirst = (a, b) => b.version.localeCompare(a.version, undefined, { numeric: true });
 
 function unique(found) {
@@ -75,7 +89,7 @@ const maya = {
     const pkg = path.join('scripts', 'zaalis_maya_bridge');
     return [
       [path.join(source, 'scripts', 'userSetup.py'), path.join('scripts', 'userSetup.py')],
-      ...entries(path.join(source, 'zaalis_maya_bridge')).filter((f) => f.endsWith('.py')).map((f) => [path.join(source, 'zaalis_maya_bridge', f), path.join(pkg, f)]),
+      ...tree(path.join(source, 'zaalis_maya_bridge')).map((f) => [path.join(source, 'zaalis_maya_bridge', f), path.join(pkg, f)]),
       ...['core.py', 'jobs.py'].map((f) => [path.join(common, f), path.join(pkg, f)]),
     ];
   },
@@ -128,7 +142,7 @@ const houdini = {
     const ui = entries(source).filter((f) => /^python3\.\d+libs$/.test(f)).map((f) => [path.join(source, f, 'uiready.py'), path.join(f, 'uiready.py')]);
     return [
       ...ui,
-      ...entries(path.join(source, pkg)).filter((f) => f.endsWith('.py')).map((f) => [path.join(source, pkg, f), path.join(pkg, f)]),
+      ...tree(path.join(source, pkg)).map((f) => [path.join(source, pkg, f), path.join(pkg, f)]),
       ...['core.py', 'jobs.py'].map((f) => [path.join(common, f), path.join(pkg, f)]),
     ];
   },

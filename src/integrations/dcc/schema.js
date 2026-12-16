@@ -27,4 +27,4 @@ function tool(name, write, description, props = {}, extra = {}) {
 const read = (name, description, props, extra) => tool(name, false, description, props, extra);
 const write = (name, description, props, extra) => tool(name, true, description, props, extra);
 
-module.exports = { read, write, s, n, i, b, any, vec, list, obj, pick };
+module.exports = { tool, read, write, s, n, i, b, any, vec, list, obj, pick };

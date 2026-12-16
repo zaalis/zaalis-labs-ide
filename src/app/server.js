@@ -39,6 +39,7 @@ const { runAgentRequest } = require('../services/agent-request');
 const { workspaceServiceAction } = require('../services/workspace-services');
 const { ErrorJournal } = require('../services/error-journal');
 const { rankSearchResults } = require('../services/search-ranking');
+const { createLiveCatalog, recommendQuant, splitParts, isContinuationPart } = require('../services/live-model-catalog');
 // QR generation for the phone remote-control pairing. Guarded so a missing
 // install never prevents the server from booting.
 let QRCode = null;
@@ -165,7 +166,7 @@ const continuation = new MessengerContinuation({ file: chatsFile, run: async (id
     mode: agent.role?.mutating === false ? 'read-only' : req.body.permissionMode } }));
   const res = new EventEmitter(); let result, failure;
   Object.assign(res, { status: () => res, setHeader: () => {}, flushHeaders: () => {},
-    write: line => { const event = JSON.parse(line); if (event.type === 'done') result = event.result; else if (event.type === 'error') failure = event.error; else onEvent?.(event); },
+    write: line => { if (!line.trim()) return; const event = JSON.parse(line); if (event.type === 'done') result = event.result; else if (event.type === 'error') failure = event.error; else onEvent?.(event); },
     end: () => { res.writableEnded = true; }, json: value => { result = value; } });
   const abort = () => req.emit('aborted');
   input.signal?.addEventListener('abort', abort, { once: true });
@@ -2030,6 +2031,15 @@ for (const [id, server] of Object.entries(dccServers)) {
   app.get(`/api/${id}/status`, async (req, res) => {
     try { res.json(state(req.user, await server.status())); } catch (error) { failed(res, error); }
   });
+  // Several Houdini or Maya windows can be open: which one the assistant drives.
+  if (server.select) {
+    app.post(`/api/${id}/session`, async (req, res) => {
+      try {
+        await server.select(Number(req.body && req.body.pid));
+        res.json(state(req.user, await server.status()));
+      } catch (error) { failed(res, error); }
+    });
+  }
   app.post(`/api/${id}/install`, async (req, res) => {
     try {
       // Installing writes into the application's settings: it only happens on
@@ -3287,10 +3297,11 @@ app.get('/api/ollama-models', async (req, res) => {
   try {
     const configured = sharedConfigForUser(req.user).ollamaUrl || 'http://127.0.0.1:11434';
     const url = (req.isMobile ? configured : (req.query.url || configured)).replace(/\/+$/, '');
-    const r = await fetch(`${url}/api/tags`);
+    const r = await fetch(`${url}/api/tags`, { signal: AbortSignal.timeout(4000) });
+    if (!r.ok) throw new Error('Ollama a répondu HTTP ' + r.status);
     const data = await r.json();
-    const models = (data.models || []).map((m) => m.name).filter(Boolean);
-    res.json({ models });
+    const list = (data.models || []).filter((m) => m.name);
+    res.json({ models: list.map((m) => m.name), sizes: Object.fromEntries(list.map((m) => [m.name, m.size || 0])) });
   } catch (err) {
     res.status(500).json({ error: err.message });
   }
@@ -3325,7 +3336,8 @@ app.get('/api/hf-search', async (req, res) => {
     const limit = Math.min(parseInt(req.query.limit, 10) || 40, 50);
     const searchParam = q ? `search=${encodeURIComponent(q)}&` : '';
     const u = `https://huggingface.co/api/models?${searchParam}filter=gguf&sort=${sort}&direction=-1&limit=${limit}&full=true`;
-    const r = await fetch(u, { headers: { 'User-Agent': 'zaalis-ide' } });
+    const r = await fetch(u, { headers: { 'User-Agent': 'zaalis-ide' }, signal: AbortSignal.timeout(15000) });
+    if (!r.ok) throw new Error('huggingface.co a répondu HTTP ' + r.status);
     const data = await r.json();
     const NOISE = new Set(['gguf', 'text-generation', 'transformers', 'region:us', 'endpoints_compatible', 'autotrain_compatible', 'conversational']);
     const models = (Array.isArray(data) ? data : []).map((m) => ({
@@ -3342,75 +3354,32 @@ app.get('/api/hf-search', async (req, res) => {
   }
 });
 
-// GET /api/hf-files?id=<repo>  -> available GGUF quantizations with sizes
+// GET /api/hf-files?id=<repo>  -> available GGUF quantizations with sizes.
+// Split models are one entry (all parts summed); vision projectors are left out.
 app.get('/api/hf-files', async (req, res) => {
   try {
-    const id = (req.query.id || '').toString();
-    if (!id) return res.status(400).json({ error: 'id required' });
-    const r = await fetch(`https://huggingface.co/api/models/${id}?blobs=true`, { headers: { 'User-Agent': 'zaalis-ide' } });
-    const d = await r.json();
-    const groups = {};
-    for (const s of (d.siblings || [])) {
-      const f = s.rfilename || '';
-      if (!/\.gguf$/i.test(f)) continue;
-      const m = f.match(/(IQ\d[A-Z0-9_]*|Q\d[A-Z0-9_]*K[A-Z0-9_]*|Q\d_\d|Q\d[A-Z0-9_]*|BF16|F16|F32)/i);
-      const quant = (m ? m[1] : 'default').toUpperCase();
-      if (!groups[quant]) groups[quant] = { size: 0, files: [], file: '' };
-      const size = s.size || 0;
-      groups[quant].size += size;
-      groups[quant].files.push({ file: f, size });
-      if (!groups[quant].file || size > (groups[quant]._bestSize || 0)) {
-        groups[quant].file = f;
-        groups[quant]._bestSize = size;
-      }
-    }
-    let quants = Object.entries(groups).map(([quant, info]) => ({
-      quant,
-      size: info.size,
-      file: info.file,
-      files: info.files,
-    })).filter((x) => x.size > 0);
-    // Drop the unlabelled (fp16/full) group when real quantizations exist.
-    if (quants.some((x) => x.quant !== 'DEFAULT')) quants = quants.filter((x) => x.quant !== 'DEFAULT');
-    quants.sort((a, b) => a.size - b.size);
-    res.json({ quants });
+    const quants = await liveCatalog.ggufFiles(String(req.query.id || ''), { force: req.query.refresh === '1' });
+    const best = recommendQuant(quants);
+    res.json({ quants: quants.map((q) => ({ ...q, recommended: q === best })) });
   } catch (err) {
-    res.status(500).json({ error: err.message });
+    res.status(err.status === 400 ? 400 : 502).json({ error: err.message });
   }
 });
 
-// GET /api/ollama-pull?name=...&url=...  -> streams Ollama's pull progress (NDJSON)
-app.get('/api/ollama-pull', async (req, res) => {
-  const name = req.query.name;
-  const url = (req.query.url || 'http://127.0.0.1:11434').replace(/\/+$/, '');
-  if (!name) return res.status(400).json({ error: 'name required' });
-  res.setHeader('Content-Type', 'application/x-ndjson');
-  res.setHeader('Cache-Control', 'no-store');
-  // If the client cancels (closes the request), abort the pull to Ollama.
-  const ac = new AbortController();
-  req.on('close', () => ac.abort());
-  try {
-    const r = await fetch(`${url}/api/pull`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ name, stream: true }),
-      signal: ac.signal,
-    });
-    if (!r.body) { res.end(); return; }
-    const reader = r.body.getReader();
-    for (;;) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      res.write(Buffer.from(value));
+// Installable models read live from Hugging Face and ollama.com.
+const liveCatalog = createLiveCatalog();
+function catalogRoute(read) {
+  return async (req, res) => {
+    try {
+      res.json(await read(req.query, { force: req.query.refresh === '1' }));
+    } catch (err) {
+      res.status(err.status === 400 ? 400 : 502).json({ error: err.message });
     }
-    res.end();
-  } catch (err) {
-    if (!ac.signal.aborted) {
-      try { res.write(JSON.stringify({ error: err.message }) + '\n'); } catch {}
-    }
-    try { res.end(); } catch {}
-  }
-});
+  };
+}
+app.get('/api/catalog/gguf', catalogRoute(async (query, options) => ({ ...await liveCatalog.gguf(options), memory: os.totalmem() })));
+app.get('/api/catalog/ollama', catalogRoute(async (query, options) => ({ ...await liveCatalog.ollama(options), memory: os.totalmem() })));
+app.get('/api/catalog/ollama-tags', catalogRoute(async (query, options) => ({ tags: await liveCatalog.ollamaTags(String(query.name || ''), options) })));
 
 // ---------------------------------------------------------------------------
 // LOCAL GGUF ENGINE (llama.cpp) — run GGUF models directly, NO Ollama needed.
@@ -3431,6 +3400,19 @@ function ggufModelPath(name) {
 
 function ensureDir(d) { try { fs.mkdirSync(d, { recursive: true }); } catch {} }
 ensureDir(MODELS_DIR);
+
+// Installed models: a split model is listed once, under its first part, with the
+// total size. A set with a missing part cannot load and is not offered.
+function listGgufModels() {
+  ensureDir(MODELS_DIR);
+  const files = fs.readdirSync(MODELS_DIR).filter((f) => f.toLowerCase().endsWith('.gguf'));
+  const present = new Set(files);
+  return files.filter((f) => !isContinuationPart(f) && splitParts(f).every((part) => present.has(part))).map((name) => {
+    let size = 0;
+    for (const part of splitParts(name)) { try { size += fs.statSync(path.join(MODELS_DIR, part)).size; } catch {} }
+    return { name, size };
+  });
+}
 
 // Detect the fastest engine variant available on this machine.
 let _gpuVariant = null;
@@ -3503,6 +3485,7 @@ function ggufPullSnapshot(task) {
 // Stream a URL to a file; calls onProgress(received, total). Abortable.
 async function downloadTo(url, dest, onProgress, signal) {
   const res = await fetch(url, { redirect: 'follow', signal });
+  if (res.status === 401 || res.status === 403) throw new Error('Modèle réservé : accepte ses conditions sur huggingface.co, ou choisis un autre dépôt.');
   if (!res.ok || !res.body) throw new Error(`Téléchargement échoué (HTTP ${res.status})`);
   const total = Number(res.headers.get('content-length')) || 0;
   ensureDir(path.dirname(dest));
@@ -3520,6 +3503,8 @@ async function downloadTo(url, dest, onProgress, signal) {
   } finally {
     await new Promise((r) => out.end(r));
   }
+  // A connection cut short must never leave a truncated file marked as installed.
+  if (total && received < total) throw new Error('Téléchargement interrompu avant la fin.');
 }
 
 const ggufPullTasks = new Map();
@@ -3533,13 +3518,15 @@ function sweepGgufPullTasks() {
 
 function startGgufPullTask({ repo, file, url }) {
   sweepGgufPullTasks();
-  if (!url && repo && file) url = `https://huggingface.co/${repo}/resolve/main/${file.split('/').map(encodeURIComponent).join('/')}?download=true`;
+  // A split model needs all of its parts; a direct URL points at a single file.
+  const parts = url || !repo || !file ? [] : splitParts(file);
+  const resolveUrl = (part) => `https://huggingface.co/${repo}/resolve/main/${part.split('/').map(encodeURIComponent).join('/')}?download=true`;
+  if (!url && repo && file) url = resolveUrl(parts[0]);
   if (!url) throw new Error('url, ou repo+file requis');
 
-  let base = path.basename((file || url).split('?')[0]) || `model-${Date.now()}.gguf`;
+  let base = path.basename((parts[0] || file || url).split('?')[0]) || `model-${Date.now()}.gguf`;
   if (!base.toLowerCase().endsWith('.gguf')) base += '.gguf';
   const dest = path.join(MODELS_DIR, base);
-  const tmp = dest + '.part';
 
   for (const task of ggufPullTasks.values()) {
     if (!terminalGgufPullStatus(task.status) && task.dest === dest) return task;
@@ -3553,7 +3540,6 @@ function startGgufPullTask({ repo, file, url }) {
     url,
     name: base,
     dest,
-    tmp,
     status: 'queued',
     completed: 0,
     total: 0,
@@ -3565,29 +3551,46 @@ function startGgufPullTask({ repo, file, url }) {
   };
   ggufPullTasks.set(task.id, task);
 
+  const downloads = parts.length > 1
+    ? parts.map((part) => ({ url: resolveUrl(part), dest: path.join(MODELS_DIR, path.basename(part)) }))
+    : [{ url, dest }];
+
   task.promise = (async () => {
     try {
       ensureDir(MODELS_DIR);
-      if (fs.existsSync(dest)) {
-        const size = fs.statSync(dest).size;
-        task.completed = size;
-        task.total = size;
-        task.status = 'success';
-        return;
+      let total = 0;
+      if (downloads.length > 1) {
+        try {
+          const quant = (await liveCatalog.ggufFiles(repo)).find((q) => q.file === parts[0]);
+          total = quant ? quant.size : 0;
+        } catch {}
       }
-      try { fs.unlinkSync(tmp); } catch {}
+      let finished = 0;
       task.status = 'downloading';
-      await downloadTo(url, tmp, (rec, tot) => {
-        task.completed = rec;
-        task.total = tot || task.total || 0;
-        task.status = 'downloading';
-        task.updatedAt = Date.now();
-      }, ac.signal);
-      fs.renameSync(tmp, dest);
-      task.completed = task.total || task.completed;
+      for (const item of downloads) {
+        if (fs.existsSync(item.dest)) {
+          finished += fs.statSync(item.dest).size;
+          task.completed = finished;
+          continue;
+        }
+        const tmp = item.dest + '.part';
+        try { fs.unlinkSync(tmp); } catch {}
+        try {
+          await downloadTo(item.url, tmp, (rec, tot) => {
+            task.completed = finished + rec;
+            task.total = total || (downloads.length === 1 ? tot : 0) || task.total || 0;
+            task.updatedAt = Date.now();
+          }, ac.signal);
+          fs.renameSync(tmp, item.dest);
+        } finally {
+          try { fs.unlinkSync(tmp); } catch {}
+        }
+        finished += fs.statSync(item.dest).size;
+        task.completed = finished;
+      }
+      task.total = finished;
       task.status = 'success';
     } catch (e) {
-      try { fs.unlinkSync(tmp); } catch {}
       task.status = ac.signal.aborted ? 'canceled' : 'error';
       task.error = ac.signal.aborted ? 'Téléchargement annulé.' : ((e && e.message) || String(e));
     } finally {
@@ -3733,12 +3736,7 @@ async function ensureEngine(modelFile, preferredVariant, opts) {
 // GET /api/gguf-models -> installed models + engine status
 app.get('/api/gguf-models', (req, res) => {
   try {
-    ensureDir(MODELS_DIR);
-    const files = fs.readdirSync(MODELS_DIR).filter((f) => f.toLowerCase().endsWith('.gguf'));
-    const models = files.map((f) => {
-      let size = 0; try { size = fs.statSync(path.join(MODELS_DIR, f)).size; } catch {}
-      return { name: f, size };
-    });
+    const models = listGgufModels();
     res.json({ models, variant: detectEngineVariant(), running: !!engineProc, current: engineModelFile });
   } catch (e) { res.status(500).json({ error: e.message }); }
 });
@@ -3791,7 +3789,9 @@ app.post('/api/gguf-delete', async (req, res) => {
     let target;
     try { target = ggufModelPath(name); } catch { return res.status(400).json({ error: 'Nom invalide.' }); }
     if (engineModelFile === name) await stopEngine();
+    const [first, ...others] = splitParts(name);
     fs.unlinkSync(target);
+    for (const part of others) { if (part !== first) { try { fs.unlinkSync(path.join(MODELS_DIR, part)); } catch {} } }
     res.json({ success: true });
   } catch (e) { res.status(500).json({ error: e.message }); }
 });
@@ -3957,8 +3957,7 @@ app.get('/api/codestrale/models', async (req, res) => {
   } catch {}
   let gguf = [];
   try {
-    ensureDir(MODELS_DIR);
-    gguf = fs.readdirSync(MODELS_DIR).filter((f) => f.toLowerCase().endsWith('.gguf'));
+    gguf = listGgufModels().map((m) => m.name);
   } catch {}
   res.json(modelCatalog.buildCatalog({
     keys: userApiKeys(req.user),
@@ -4230,6 +4229,13 @@ async function rustAgentHttp(req, res, next) {
     res.setHeader('Cache-Control', 'no-cache, no-transform');
     res.setHeader('X-Accel-Buffering', 'no');
     if (typeof res.flushHeaders === 'function') res.flushHeaders();
+    // A render or a long command says nothing for minutes: an empty line keeps
+    // proxies and tunnels from closing the connection in the middle of the task.
+    const heartbeat = setInterval(() => {
+      if (res.writableEnded || res.destroyed) return clearInterval(heartbeat);
+      try { res.write('\n'); } catch { clearInterval(heartbeat); }
+    }, 15_000);
+    heartbeat.unref();
   };
   const emit = (event) => {
     if (!wantsStream) return;

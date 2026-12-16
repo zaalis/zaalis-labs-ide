@@ -71,20 +71,17 @@ body[data-workspace-mode="editor"] .chat-input-area textarea{min-height:72px;fon
 .ws-composer-meta:empty{display:none}
 .ui-model-controls{display:flex;align-items:center;gap:0;min-width:0;flex:0 1 auto;margin-right:2px}
 .ui-model-controls>.ui-model-picker{flex:0 1 auto;min-width:0}
-.ui-model-controls .ui-vendor-picker{flex-shrink:2}
 .ui-model-controls>.ui-model-picker>summary.ui-mp-summary{max-width:100%;min-height:30px;padding:5px 8px;font-size:12px}
-.ui-model-controls .ui-vendor-picker>summary .ui-mp-model{font-weight:400;color:var(--text-1)}
 .ui-model-controls .ui-usage{flex:none;margin:0 2px}
 .ui-model-controls .opens-down>:is(.ui-menu,.ui-usage-card){bottom:auto;top:calc(100% + 8px)}
 .ui-model-controls .ui-mp-effort{flex:none;font-size:11px}
 .ui-model-controls .ui-mp-model{min-width:0}
-.ui-model-controls .ui-model-picker>.ui-menu{max-width:min(340px,calc(100vw - 32px))}
+.ui-model-controls .ui-model-picker>.ui-menu.ui-mp-menu{max-width:min(280px,calc(100vw - 32px))}
 /* The editor's AI panel is narrow: keep the reasoning level in the menu only. */
 body[data-workspace-mode="editor"] .ui-model-controls .ui-mp-effort{display:none}
 body[data-workspace-mode="editor"] .ui-model-controls>.ui-model-picker>summary.ui-mp-summary{padding:5px 6px;gap:0}
 body[data-workspace-mode="editor"] .ui-model-controls .ui-mp-caret{display:none}
-.ui-model-controls .ui-vendor-picker{min-width:52px}
-.ui-model-controls>.ui-model-picker:not(.ui-vendor-picker){min-width:72px}
+.ui-model-controls>.ui-model-picker{min-width:72px}
 /* In the editor, the permission mode shows its icon only (label in its menu
    and tooltip) so brand and model names stay readable beside the mic. */
 body[data-workspace-mode="editor"] #ai-panel .chat-input-bottom-left{gap:4px}

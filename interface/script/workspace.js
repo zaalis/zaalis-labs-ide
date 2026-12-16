@@ -16,7 +16,7 @@
         terminal: '<path d="m4 6 6 6-6 6M12 18h8"/>',
         vm: '<rect x="3" y="3" width="18" height="13" rx="2"/><path d="M8 21h8M12 16v5m-5-9 3-3-3-3m6 6h4"/>',
         artifacts: '<path d="m12 3 9 5-9 5-9-5zM3 8v9l9 5 9-5V8M12 13v9"/>',
-        agents: '<circle cx="8" cy="8" r="3"/><path d="M2 21v-3a6 6 0 0 1 12 0v3M16 5a3 3 0 0 1 0 6M17 15a5 5 0 0 1 5 5"/>',
+        agents: '<circle cx="12" cy="6.5" r="2.5"/><circle cx="12" cy="11.5" r="1.8"/><ellipse cx="12" cy="17.2" rx="3.2" ry="3.8"/><path d="M10.5 4.4 8 2m5.5 2.4L16 2M10.3 11 6 8.5 4 9m9.7 2L18 8.5l2 .5M10.2 12.2 5 13l-1.5 2.5M13.8 12.2 19 13l1.5 2.5M10 13.5 7 17v4m7-7.5L17 17v4"/>',
         memory: '<path d="M8 3h8v3h4v12h-4v3H8v-3H4V6h4zM9 9h6v6H9zM1 9h3m-3 6h3m16-6h3m-3 6h3"/>',
         chat: '<path d="M21 15a3 3 0 0 1-3 3H8l-5 4V6a3 3 0 0 1 3-3h12a3 3 0 0 1 3 3z"/>',
         plus: '<path d="M12 5v14M5 12h14"/>',
@@ -26,10 +26,11 @@
         chevron: '<path d="m9 5 7 7-7 7"/>',
         collapse: '<path d="m5 9 7-5 7 5m-14 6 7 5 7-5"/>',
         search: '<circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 4 4"/>',
+        history: '<path d="M3.5 12a8.5 8.5 0 1 0 2.6-6.1L3.5 8.5"/><path d="M3.5 3.8v4.7h4.7M12 7.5V12l3 2"/>',
         pin: '<path d="m16 3 5 5-4 1-3 5-4 1-1-4 5-3zM9 15l-6 6"/>',
         more: '<circle cx="5" cy="12" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/>',
         tasks: '<rect x="4" y="5" width="16" height="16" rx="2"/><path d="M8 3v4m8-4v4M4 11h16m-11 5 2 2 4-4"/>',
-        settings: '<path d="M9 4h6l1 3 3 1 2 5-3 2-1 4-5 2-2-3-4-1-2-5 3-2z"/><circle cx="12" cy="12" r="3"/>',
+        settings: '<circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.6 1.6 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.6 1.6 0 0 0-1.8-.3 1.6 1.6 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.6 1.6 0 0 0-1.1-1.5 1.6 1.6 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.6 1.6 0 0 0 .3-1.8 1.6 1.6 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.6 1.6 0 0 0 1.5-1.1 1.6 1.6 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.6 1.6 0 0 0 1.8.3H9a1.6 1.6 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.6 1.6 0 0 0 1 1.5 1.6 1.6 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.6 1.6 0 0 0-.3 1.8V9a1.6 1.6 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.6 1.6 0 0 0-1.5 1z"/>',
     };
     function icon(name) {
         const span = el('span', 'ws-icon');
@@ -96,13 +97,13 @@
     navPrimary.append(button(text('Nouveau chat', 'New chat'), 'plus', () => safelyNavigate(() => newConversation(activeKind())), 'ws-button ws-new-chat'));
     const searchBox = el('div', 'ws-nav-search');
     const searchInput = el('input'); searchInput.type = 'search';
-    searchInput.placeholder = text('Projets et conversations…', 'Projects and conversations…');
+    searchInput.placeholder = text('Rechercher…', 'Search…');
     searchInput.setAttribute('aria-label', text('Filtrer les projets et conversations', 'Filter projects and conversations'));
     searchInput.addEventListener('input', () => renderNavigation());
     searchInput.addEventListener('keydown', event => {
         if (event.key === 'Escape' && searchInput.value) { event.stopPropagation(); searchInput.value = ''; renderNavigation(); }
     });
-    searchBox.append(searchInput);
+    searchBox.append(icon('search'), searchInput);
     navToolbar.append(navPrimary, searchBox); navigation.before(navToolbar);
     const shortcuts = el('nav', 'ws-nav-footer');
     shortcuts.setAttribute('aria-label', text('Raccourcis', 'Shortcuts'));
@@ -110,10 +111,12 @@
         // No "Customize" shortcut: it only opened Settings, which the profile
         // menu and the settings button already do.
         button(text('Automatisations', 'Automations'), 'tasks', () => window.ZaalisTaskCenter?.open(), 'ws-nav-link'),
-        button(text('Historique', 'History'), 'search', () => window.ZaalisConversations?.open(searchInput.value), 'ws-nav-link'));
+        button(text('Historique', 'History'), 'history', () => window.ZaalisConversations?.open(searchInput.value), 'ws-nav-link'));
     navigation.before(shortcuts);
-    const preferences = button(text('Paramètres', 'Settings'), 'settings', () => byId('settings-btn').click(), 'ws-nav-link ws-nav-settings');
-    byId('sidebar-profile').before(preferences);
+    // Settings has its own zone, separated from the conversations and the profile.
+    const settingsZone = el('div', 'ws-nav-settings');
+    settingsZone.append(button(text('Paramètres', 'Settings'), 'settings', () => byId('settings-btn').click(), 'ws-nav-link'));
+    byId('sidebar-profile').before(settingsZone);
     const chatsTitle = el('span', 'ws-sidebar-title', text('Conversations', 'Conversations'));
     byId('project-btn').after(chatsTitle);
     const filesEmpty = el('div', 'ws-files-empty');
@@ -122,17 +125,26 @@
     viewSwitch.type = 'button';
     viewSwitch.hidden = !editorSurface;
     viewSwitch.addEventListener('click', () => setSidebarView(sidebarViews[mode] === 'files' ? 'chats' : 'files'));
-    byId('sidebar-profile').before(viewSwitch);
+    settingsZone.before(viewSwitch);
     const modeControl = el('div', 'workspace-modes');
     modeControl.setAttribute('role', 'group');
     modeControl.setAttribute('aria-label', text('Disposition', 'Workspace layout'));
     const windowMenu = el('details', 'ws-window-menu');
-    const windowTitle = el('summary', '', editorSurface ? text('Zaalis Labs Éditeur', 'Zaalis Labs Editor') : 'Zaalis Labs IDE');
+    const windowTitle = el('summary');
+    const windowChevron = el('span', 'ws-window-chevron');
+    windowChevron.innerHTML = '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>';
+    windowTitle.append(el('span', '', editorSurface ? text('Zaalis Labs Éditeur', 'Zaalis Labs Editor') : 'Zaalis Labs IDE'), windowChevron);
+    // Its own classes: the layout-switch styles (.workspace-modes .ws-button) make
+    // their buttons transparent, which would let the page show through this menu.
+    const windowPanel = el('div', 'ws-window-panel');
     const windowAction = button(editorSurface ? text('Afficher l’IDE', 'Show IDE') : text('Ouvrir l’éditeur', 'Open editor'), editorSurface ? 'chat' : 'editor', () => {
         windowMenu.open = false;
         setMode(editorSurface ? 'chat' : 'editor');
-    });
-    windowMenu.append(windowTitle, windowAction);
+    }, 'ws-window-item');
+    windowPanel.append(windowAction);
+    windowMenu.append(windowTitle, windowPanel);
+    // The native browser surface is painted above the page: hide it while open.
+    windowMenu.addEventListener('toggle', () => scheduleBrowserSync());
     modeControl.append(windowMenu);
     document.querySelector('.topbar-left > .logo')?.remove();
     document.addEventListener('pointerdown', event => { if (!windowMenu.contains(event.target)) windowMenu.open = false; });
@@ -605,7 +617,7 @@
     // its own computed display already reflects visibility).
     // The top bar's model loader drops its panel over the page as well.
     function browserOccluded() {
-        return document.hidden || document.body.classList.contains('ws-mobile-navigation') || [...document.querySelectorAll('.modal-overlay.active, #auth-overlay, .model-loader.open .model-loader-panel, dialog[open], .ui-action-menu:popover-open, .agent-select-popover:popover-open, .ui-model-picker[open], .mode-dropdown.open, .attach-menu.open')].some(node => {
+        return document.hidden || document.body.classList.contains('ws-mobile-navigation') || [...document.querySelectorAll('.modal-overlay.active, #auth-overlay, .model-loader.open .model-loader-panel, dialog[open], .ui-action-menu:popover-open, .agent-select-popover:popover-open, .ui-model-picker[open], .ws-window-menu[open], .mode-dropdown.open, .attach-menu.open')].some(node => {
             const style = getComputedStyle(node); return style.display !== 'none' && style.visibility !== 'hidden' && Number(style.opacity) !== 0 && node.getBoundingClientRect().height > 0;
         });
     }

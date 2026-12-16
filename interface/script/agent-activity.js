@@ -97,9 +97,7 @@
             const item = el('details', 'ws-agent-run'), summary = el('summary');
             const key = `${agent.sessionId || ''}:${agent.id}`;
             item.setAttribute('data-agent-key', key); item.open = expanded.has(key);
-            const icon = el('span', 'ws-agent-avatar'); icon.setAttribute('aria-hidden', 'true');
-            let hash = 0; for (const ch of agent.id) hash = (hash * 31 + ch.charCodeAt(0)) >>> 0;
-            icon.setAttribute('style', `--agent-hue:${hash % 360}`);
+            const icon = window.ZaalisAnts?.icon({ id: agent.id, lead: !(agent.parentId || agent.teamWorker), running: !terminal(agent.state), size: 30 }) || el('span', 'zant');
             const name = el('strong', 'ws-agent-name', agent.label);
             summary.append(icon, name, el('span', `ws-agent-status ws-status-${agent.state}`, labels[agent.state] || agent.state));
             const time = el('time', 'ws-agent-age', age(agent.finishedAt || agent.startedAt, text(false, true)));

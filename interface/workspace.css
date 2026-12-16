@@ -102,7 +102,6 @@ body:not(.project-open) #sidebar-stack{display:none}
 .ws-agent-group .ws-agent-run summary::-webkit-details-marker{display:none}
 .ws-agent-group .ws-agent-run summary:hover{background:var(--bg-3)}
 .ws-agent-group .ws-agent-run summary:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
-.ws-agent-avatar{width:20px;height:20px;border-radius:var(--radius-sm);flex:none;background:hsl(var(--agent-hue) 55% 58%);transform:rotate(45deg);box-shadow:inset 0 0 0 5px #ffffff26}
 .ws-agent-group .ws-agent-name{flex:1;min-width:0;font-size:13px}
 .ws-agent-age{font-size:11px;color:var(--text-1);white-space:nowrap}
 .ws-agent-group .ws-agent-status{font-size:10px}

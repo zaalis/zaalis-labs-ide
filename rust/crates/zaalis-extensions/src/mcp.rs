@@ -500,7 +500,8 @@ impl McpServerFile {
         server.allow = self.allow;
         server.deny = self.deny;
         if let Some(timeout) = self.timeout_ms {
-            server.timeout = Duration::from_millis(timeout.clamp(100, 120_000));
+            // Renders, caches and simulations answer after they are done: up to an hour.
+            server.timeout = Duration::from_millis(timeout.clamp(100, 3_600_000));
         }
         Ok(server)
     }

@@ -1,0 +1,1945 @@
+{
+ "source": "GG_MayaMCP 06862e0 (MIT)",
+ "tools": [
+  {
+   "help": "Set the current time.\n\nArgs:\n    time: The frame number to navigate to.\n    update: Whether to update the viewport.\n\nReturns:\n    Dictionary with time and errors.",
+   "name": "animation_set_time",
+   "upstream": "animation.set_time",
+   "group": "animation",
+   "write": true,
+   "slow": false,
+   "description": "Set the current time (go to a specific frame).",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "time": {
+      "type": "number",
+      "description": "The frame number to set as current time"
+     },
+     "update": {
+      "type": "boolean",
+      "description": "Whether to update the viewport (default True)"
+     }
+    },
+    "required": [
+     "time"
+    ],
+    "additionalProperties": false
+   }
+  },
+  {
+   "help": "Get playback range, animation range, and current time.\n\nReturns:\n    Dictionary with current_time, min_time, max_time,\n    animation_start, animation_end, fps, and errors.",
+   "name": "animation_get_time_range",
+   "upstream": "animation.get_time_range",
+   "group": "animation",
+   "write": false,
+   "slow": false,
+   "description": "Get playback range, animation range, and current time.",
+   "inputSchema": {
+    "type": "object",
+    "properties": {},
+    "required": [],
+    "additionalProperties": false
+   }
+  },
+  {
+   "help": "Set the playback and animation range.\n\nArgs:\n    min_time: Playback start time.\n    max_time: Playback end time.\n    animation_start: Animation range start.\n    animation_end: Animation range end.\n\nReturns:\n    Dictionary with min_time, max_time, animation_start,\n    animation_end, and errors.",
+   "name": "animation_set_time_range",
+   "upstream": "animation.set_time_range",
+   "group": "animation",
+   "write": true,
+   "slow": false,
+   "description": "Set the playback and animation range.",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "min_time": {
+      "type": "number",
+      "description": "Playback start time"
+     },
+     "max_time": {
+      "type": "number",
+      "description": "Playback end time"
+     },
+     "animation_start": {
+      "type": "number",
+      "description": "Animation range start (defaults to min_time)"
+     },
+     "animation_end": {
+      "type": "number",
+      "description": "Animation range end (defaults to max_time)"
+     }
+    },
+    "required": [
+     "min_time",
+     "max_time"
+    ],
+    "additionalProperties": false
+   }
+  },
+  {
+   "help": "Set keyframe on attribute(s).\n\nArgs:\n    node: Name of the node to keyframe.\n    attributes: Attribute names to keyframe.\n    time: Time to set keyframe at.\n    value: Value to set.\n    in_tangent_type: In-tangent type.\n    out_tangent_type: Out-tangent type.\n\nReturns:\n    Dictionary with node, attributes, time, keyframe_count, and errors.",
+   "name": "animation_set_keyframe",
+   "upstream": "animation.set_keyframe",
+   "group": "animation",
+   "write": true,
+   "slow": false,
+   "description": "Set keyframe on attribute(s) at current or specified time.",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "node": {
+      "type": "string",
+      "description": "Name of the node to keyframe"
+     },
+     "attributes": {
+      "type": "array",
+      "items": {
+       "type": "string"
+      },
+      "description": "Attribute names to keyframe (None = all keyable)"
+     },
+     "time": {
+      "type": "number",
+      "description": "Time/frame to set keyframe at (None = current time)"
+     },
+     "value": {
+      "type": "number",
+      "description": "Value to set (None = current value)"
+     },
+     "in_tangent_type": {
+      "description": "In-tangent type: auto, linear, flat, step, stepnext, spline, clamped, plateau, fast, slow"
+     },
+     "out_tangent_type": {
+      "description": "Out-tangent type: auto, linear, flat, step, stepnext, spline, clamped, plateau, fast, slow"
+     }
+    },
+    "required": [
+     "node"
+    ],
+    "additionalProperties": false
+   }
+  },
+  {
+   "help": "Query keyframes for attribute(s).\n\nArgs:\n    node: Name of the node to query.\n    attributes: Attribute names to query.\n    time_range_start: Start of time range.\n    time_range_end: End of time range.\n\nReturns:\n    Dictionary with node, keyframes, attribute_count,\n    total_keyframe_count, and errors.",
+   "name": "animation_get_keyframes",
+   "upstream": "animation.get_keyframes",
+   "group": "animation",
+   "write": false,
+   "slow": false,
+   "description": "Query keyframes for attribute(s) on a node within optional time range.",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "node": {
+      "type": "string",
+      "description": "Name of the node to query"
+     },
+     "attributes": {
+      "type": "array",
+      "items": {
+       "type": "string"
+      },
+      "description": "Attribute names to query (None = all animated attributes)"
+     },
+     "time_range_start": {
+      "type": "number",
+      "description": "Start of time range to query (None = all time)"
+     },
+     "time_range_end": {
+      "type": "number",
+      "description": "End of time range to query (None = all time)"
+     }
+    },
+    "required": [
+     "node"
+    ],
+    "additionalProperties": false
+   }
+  },
+  {
+   "help": "Delete keyframes in a time range.\n\nArgs:\n    node: Name of the node.\n    attributes: Attribute names.\n    time_range_start: Start of time range.\n    time_range_end: End of time range.\n\nReturns:\n    Dictionary with node, deleted_count, attributes, time_range, and errors.",
+   "name": "animation_delete_keyframes",
+   "upstream": "animation.delete_keyframes",
+   "group": "animation",
+   "write": true,
+   "slow": false,
+   "description": "Delete keyframes in a time range for attribute(s).",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "node": {
+      "type": "string",
+      "description": "Name of the node to delete keyframes from"
+     },
+     "attributes": {
+      "type": "array",
+      "items": {
+       "type": "string"
+      },
+      "description": "Attribute names (None = all animated attributes)"
+     },
+     "time_range_start": {
+      "type": "number",
+      "description": "Start of time range (None = all time)"
+     },
+     "time_range_end": {
+      "type": "number",
+      "description": "End of time range (None = all time)"
+     }
+    },
+    "required": [
+     "node"
+    ],
+    "additionalProperties": false
+   }
+  },
+  {
+   "help": "Get attribute values from a Maya node.\n\nArgs:\n    node: Node name to query.\n    attributes: List of attribute names to retrieve.\n\nReturns:\n    Dictionary with node, attributes (name-to-value map), count,\n    and errors (if any attributes failed).",
+   "name": "attributes_get",
+   "upstream": "attributes.get",
+   "group": "attributes",
+   "write": false,
+   "slow": false,
+   "description": "Get one or more attribute values from a Maya node. Supports batch queries to reduce tool call chaining.",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "node": {
+      "type": "string",
+      "description": "Node name to query"
+     },
+     "attributes": {
+      "type": "array",
+      "items": {
+       "type": "string"
+      },
+      "description": "Attribute names to get (e.g., ['translateX', 'visibility'])"
+     }
+    },
+    "required": [
+     "node",
+     "attributes"
+    ],
+    "additionalProperties": false
+   }
+  },
+  {
+   "help": "Set attribute values on a Maya node.\n\nArgs:\n    node: Node name to modify.\n    attributes: Dictionary mapping attribute names to values.\n\nReturns:\n    Dictionary with node, set (list of attrs set), count,\n    and errors (if any attributes failed).",
+   "name": "attributes_set",
+   "upstream": "attributes.set",
+   "group": "attributes",
+   "write": true,
+   "slow": false,
+   "description": "Set one or more attribute values on a Maya node. Supports batch operations to reduce tool call chaining.",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "node": {
+      "type": "string",
+      "description": "Node name to modify"
+     },
+     "attributes": {
+      "type": "object",
+      "description": "Map of attribute name to value"
+     }
+    },
+    "required": [
+     "node",
+     "attributes"
+    ],
+    "additionalProperties": false
+   }
+  },
+  {
+   "help": "List connections on a Maya node.\n\nArgs:\n    node: Node name to query.\n    direction: Filter by connection direction.\n    connections_type: Filter by connection type.\n    limit: Max connections to return.\n\nReturns:\n    Dictionary with connections list, count, and truncation info.",
+   "name": "connections_list",
+   "upstream": "connections.list",
+   "group": "connections",
+   "write": false,
+   "slow": false,
+   "description": "List connections on a Maya node with direction and type filters. Returns max 500 connections by default to limit response size.",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "node": {
+      "type": "string",
+      "description": "Node name to query connections for"
+     },
+     "direction": {
+      "type": "string",
+      "enum": [
+       "incoming",
+       "outgoing",
+       "both"
+      ],
+      "description": "Filter by direction: incoming, outgoing, or both"
+     },
+     "connections_type": {
+      "type": "string",
+      "description": "Filter by connection type (e.g., 'animCurve', 'shader')"
+     },
+     "limit": {
+      "type": "integer",
+      "description": "Max connections to return (default 500, use 0 for unlimited)"
+     }
+    },
+    "required": [
+     "node"
+    ],
+    "additionalProperties": false
+   }
+  },
+  {
+   "help": "Get connection details for specific attributes.\n\nArgs:\n    node: Node name to query.\n    attributes: List of attribute names to check, or None for all.\n\nReturns:\n    Dictionary with attribute connection details.",
+   "name": "connections_get",
+   "upstream": "connections.get",
+   "group": "connections",
+   "write": false,
+   "slow": false,
+   "description": "Get detailed connection information for specific attributes on a node.",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "node": {
+      "type": "string",
+      "description": "Node name to query"
+     },
+     "attributes": {
+      "type": "array",
+      "items": {
+       "type": "string"
+      },
+      "description": "Attribute names to check for connections (None = all connectable attrs)"
+     }
+    },
+    "required": [
+     "node"
+    ],
+    "additionalProperties": false
+   }
+  },
+  {
+   "help": "Connect two attributes.\n\nArgs:\n    source: Source plug (node.attribute).\n    destination: Destination plug (node.attribute).\n    force: Disconnect existing connections first.\n\nReturns:\n    Dictionary with connection result and any disconnected plugs.",
+   "name": "connections_connect",
+   "upstream": "connections.connect",
+   "group": "connections",
+   "write": true,
+   "slow": false,
+   "description": "Connect two attributes in Maya. Use force=True to disconnect existing connections first.",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "source": {
+      "type": "string",
+      "description": "Source plug in 'node.attribute' format"
+     },
+     "destination": {
+      "type": "string",
+      "description": "Destination plug in 'node.attribute' format"
+     },
+     "force": {
+      "type": "boolean",
+      "description": "If True, disconnect existing connections to destination first"
+     }
+    },
+    "required": [
+     "source",
+     "destination"
+    ],
+    "additionalProperties": false
+   }
+  },
+  {
+   "help": "Disconnect attributes.\n\nArgs:\n    source: Source plug (optional).\n    destination: Destination plug (optional).\n\nReturns:\n    Dictionary with disconnected connections list.",
+   "name": "connections_disconnect",
+   "upstream": "connections.disconnect",
+   "group": "connections",
+   "write": true,
+   "slow": false,
+   "description": "Disconnect attributes in Maya. Can disconnect a specific connection, all outgoing from a source, or all incoming to a destination.",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "source": {
+      "type": "string",
+      "description": "Source plug to disconnect from (None = use destination only)"
+     },
+     "destination": {
+      "type": "string",
+      "description": "Destination plug to disconnect from (None = use source only)"
+     }
+    },
+    "required": [],
+    "additionalProperties": false
+   }
+  },
+  {
+   "help": "List construction/deformation history.\n\nArgs:\n    node: Node name to query.\n    direction: Direction to traverse.\n    depth: Maximum traversal depth.\n    limit: Max history nodes to return.\n\nReturns:\n    Dictionary with history nodes list.",
+   "name": "connections_history",
+   "upstream": "connections.history",
+   "group": "connections",
+   "write": false,
+   "slow": false,
+   "description": "List construction/deformation history on a node. Traverses upstream (input) or downstream (output) dependency graph.",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "node": {
+      "type": "string",
+      "description": "Node name to query history for"
+     },
+     "direction": {
+      "type": "string",
+      "enum": [
+       "input",
+       "output",
+       "both"
+      ],
+      "description": "Direction to traverse: input (upstream), output (downstream), or both"
+     },
+     "depth": {
+      "type": "integer",
+      "description": "Maximum depth to traverse (default 10, max 50)"
+     },
+     "limit": {
+      "type": "integer",
+      "description": "Max history nodes to return (default 500)"
+     }
+    },
+    "required": [
+     "node"
+    ],
+    "additionalProperties": false
+   }
+  },
+  {
+   "help": "Get NURBS curve information.\n\nArgs:\n    node: Name of the curve node (transform or shape).\n\nReturns:\n    Dictionary with degree, spans, form, cv_count, knots, length,\n    bounding_box, and errors.",
+   "name": "curve_info",
+   "upstream": "curve.info",
+   "group": "curve",
+   "write": false,
+   "slow": false,
+   "description": "Get NURBS curve information: degree, spans, form, CV count, knots, length, bounding box.",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "node": {
+      "type": "string",
+      "description": "Name of the curve node (transform or shape)"
+     }
+    },
+    "required": [
+     "node"
+    ],
+    "additionalProperties": false
+   }
+  },
+  {
+   "help": "Query CV positions from a NURBS curve.\n\nArgs:\n    node: Name of the curve node.\n    offset: Starting CV index.\n    limit: Maximum CVs to return.\n\nReturns:\n    Dictionary with cvs list, cv_count, offset, count, and errors.",
+   "name": "curve_cvs",
+   "upstream": "curve.cvs",
+   "group": "curve",
+   "write": false,
+   "slow": false,
+   "description": "Query CV positions from a NURBS curve with offset/limit pagination. Returns CV positions as [x, y, z] arrays in world space.",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "node": {
+      "type": "string",
+      "description": "Name of the curve node (transform or shape)"
+     },
+     "offset": {
+      "type": "integer",
+      "description": "Starting CV index (0-based)"
+     },
+     "limit": {
+      "type": "integer",
+      "description": "Maximum CVs to return (default 1000, use 0 for unlimited)"
+     }
+    },
+    "required": [
+     "node"
+    ],
+    "additionalProperties": false
+   }
+  },
+  {
+   "help": "Get mesh statistics.\n\nArgs:\n    node: Name of the mesh node (transform or shape).\n\nReturns:\n    Dictionary with vertex_count, face_count, edge_count, bounding_box,\n    uv_sets, has_uvs, and errors.",
+   "name": "mesh_info",
+   "upstream": "mesh.info",
+   "group": "mesh",
+   "write": false,
+   "slow": false,
+   "description": "Get mesh statistics: vertex/face/edge counts, bounding box, UV status",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "node": {
+      "type": "string",
+      "description": "Name of the mesh node (transform or shape)"
+     }
+    },
+    "required": [
+     "node"
+    ],
+    "additionalProperties": false
+   }
+  },
+  {
+   "help": "Query vertex positions from a mesh.\n\nArgs:\n    node: Name of the mesh node.\n    offset: Starting vertex index.\n    limit: Maximum vertices to return.\n\nReturns:\n    Dictionary with vertices list, vertex_count, offset, count, and errors.",
+   "name": "mesh_vertices",
+   "upstream": "mesh.vertices",
+   "group": "mesh",
+   "write": false,
+   "slow": false,
+   "description": "Query vertex positions from a mesh with offset/limit pagination. Returns vertex positions as [x, y, z] arrays.",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "node": {
+      "type": "string",
+      "description": "Name of the mesh node (transform or shape)"
+     },
+     "offset": {
+      "type": "integer",
+      "description": "Starting vertex index (0-based)"
+     },
+     "limit": {
+      "type": "integer",
+      "description": "Maximum vertices to return (default 1000, use 0 for unlimited)"
+     }
+    },
+    "required": [
+     "node"
+    ],
+    "additionalProperties": false
+   }
+  },
+  {
+   "help": "Analyze mesh topology.\n\nArgs:\n    node: Name of the mesh node.\n    checks: List of checks to perform. Options:\n        non_manifold, lamina, holes, border. Default: all.\n    limit: Maximum components to return per check.\n    ctx: FastMCP request context, used for progress notifications.\n\nReturns:\n    Dictionary with topology analysis results and is_clean flag.",
+   "name": "mesh_evaluate",
+   "upstream": "mesh.evaluate",
+   "group": "mesh",
+   "write": false,
+   "slow": false,
+   "description": "Analyze mesh topology for issues: non-manifold edges, lamina faces, holes, and border edges.",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "node": {
+      "type": "string",
+      "description": "Name of the mesh node (transform or shape)"
+     },
+     "checks": {
+      "type": "array",
+      "items": {
+       "type": "string",
+       "enum": [
+        "non_manifold",
+        "lamina",
+        "holes",
+        "border"
+       ]
+      },
+      "description": "Checks to perform (default: all)"
+     },
+     "limit": {
+      "type": "integer",
+      "description": "Max components per check (default 500)"
+     }
+    },
+    "required": [
+     "node"
+    ],
+    "additionalProperties": false
+   }
+  },
+  {
+   "help": "Create a polygon primitive.\n\nArgs:\n    primitive_type: Type of primitive to create.\n    name: Optional name for the transform node.\n    width: Width of the primitive.\n    height: Height of the primitive.\n    depth: Depth of the primitive.\n    radius: Radius of the primitive.\n    subdivisions_width: Width subdivisions.\n    subdivisions_height: Height subdivisions.\n    subdivisions_depth: Depth subdivisions.\n    subdivisions_axis: Axis subdivisions.\n    axis: Up axis.\n\nReturns:\n    Dictionary with transform, shape, constructor, primitive_type,\n    vertex_count, face_count, and errors.",
+   "name": "modeling_create_polygon_primitive",
+   "upstream": "modeling.create_polygon_primitive",
+   "group": "modeling",
+   "write": true,
+   "slow": false,
+   "description": "Create a polygon primitive (cube, sphere, cylinder, cone, torus, plane) with configurable dimensions, subdivisions, and axis.",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "primitive_type": {
+      "type": "string",
+      "enum": [
+       "cube",
+       "sphere",
+       "cylinder",
+       "cone",
+       "torus",
+       "plane"
+      ],
+      "description": "Type of primitive to create"
+     },
+     "name": {
+      "type": "string",
+      "description": "Optional name for the transform node"
+     },
+     "width": {
+      "type": "number",
+      "description": "Width (cube/plane)"
+     },
+     "height": {
+      "type": "number",
+      "description": "Height (cube/cylinder/cone/plane)"
+     },
+     "depth": {
+      "type": "number",
+      "description": "Depth (cube)"
+     },
+     "radius": {
+      "type": "number",
+      "description": "Radius (sphere/cylinder/cone/torus)"
+     },
+     "subdivisions_width": {
+      "type": "integer",
+      "description": "Width subdivisions"
+     },
+     "subdivisions_height": {
+      "type": "integer",
+      "description": "Height subdivisions"
+     },
+     "subdivisions_depth": {
+      "type": "integer",
+      "description": "Depth subdivisions"
+     },
+     "subdivisions_axis": {
+      "type": "integer",
+      "description": "Axis subdivisions (sphere/cylinder/cone/torus)"
+     },
+     "axis": {
+      "type": "string",
+      "enum": [
+       "x",
+       "y",
+       "z"
+      ],
+      "description": "Up axis for the primitive"
+     }
+    },
+    "required": [
+     "primitive_type"
+    ],
+    "additionalProperties": false
+   }
+  },
+  {
+   "help": "Extrude polygon faces.\n\nArgs:\n    faces: Face component strings to extrude.\n    local_translate_z: Local Z translation.\n    local_translate_x: Local X translation.\n    local_translate_y: Local Y translation.\n    offset: Offset amount.\n    divisions: Number of divisions.\n    keep_faces_together: Keep faces together.\n\nReturns:\n    Dictionary with node, faces_extruded, new_face_count, and errors.",
+   "name": "modeling_extrude_faces",
+   "upstream": "modeling.extrude_faces",
+   "group": "modeling",
+   "write": true,
+   "slow": false,
+   "description": "Extrude polygon faces with local translation, offset, and division options.",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "faces": {
+      "type": "array",
+      "items": {
+       "type": "string"
+      },
+      "description": "Face components to extrude (e.g., ['pCube1.f[0]', 'pCube1.f[2]'])"
+     },
+     "local_translate_z": {
+      "type": "number",
+      "description": "Local Z translation (extrusion thickness)"
+     },
+     "local_translate_x": {
+      "type": "number",
+      "description": "Local X translation"
+     },
+     "local_translate_y": {
+      "type": "number",
+      "description": "Local Y translation"
+     },
+     "offset": {
+      "type": "number",
+      "description": "Offset amount for the extrusion"
+     },
+     "divisions": {
+      "type": "integer",
+      "description": "Number of extrusion divisions"
+     },
+     "keep_faces_together": {
+      "type": "boolean",
+      "description": "Keep faces together during extrusion"
+     }
+    },
+    "required": [
+     "faces"
+    ],
+    "additionalProperties": false
+   }
+  },
+  {
+   "help": "Perform a boolean operation on two meshes.\n\nArgs:\n    mesh_a: First mesh.\n    mesh_b: Second mesh.\n    operation: Boolean operation type.\n\nReturns:\n    Dictionary with result_mesh, operation, vertex_count, face_count, and errors.",
+   "name": "modeling_boolean",
+   "upstream": "modeling.boolean",
+   "group": "modeling",
+   "write": true,
+   "slow": false,
+   "description": "Perform a boolean operation (union, difference, intersection) on two meshes.",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "mesh_a": {
+      "type": "string",
+      "description": "First mesh (base)"
+     },
+     "mesh_b": {
+      "type": "string",
+      "description": "Second mesh (operand)"
+     },
+     "operation": {
+      "type": "string",
+      "enum": [
+       "union",
+       "difference",
+       "intersection"
+      ],
+      "description": "Boolean operation type"
+     }
+    },
+    "required": [
+     "mesh_a",
+     "mesh_b"
+    ],
+    "additionalProperties": false
+   }
+  },
+  {
+   "help": "Combine multiple meshes into one.\n\nArgs:\n    meshes: List of mesh names to combine.\n    name: Optional name for the result.\n\nReturns:\n    Dictionary with result_mesh, source_meshes, vertex_count, face_count, and errors.",
+   "name": "modeling_combine",
+   "upstream": "modeling.combine",
+   "group": "modeling",
+   "write": true,
+   "slow": false,
+   "description": "Combine multiple meshes into a single mesh.",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "meshes": {
+      "type": "array",
+      "items": {
+       "type": "string"
+      },
+      "description": "List of mesh names to combine (minimum 2)"
+     },
+     "name": {
+      "type": "string",
+      "description": "Optional name for the combined mesh"
+     }
+    },
+    "required": [
+     "meshes"
+    ],
+    "additionalProperties": false
+   }
+  },
+  {
+   "help": "Separate a combined mesh into individual meshes.\n\nArgs:\n    mesh: Name of the mesh to separate.\n\nReturns:\n    Dictionary with source_mesh, result_meshes, count, and errors.",
+   "name": "modeling_separate",
+   "upstream": "modeling.separate",
+   "group": "modeling",
+   "write": true,
+   "slow": false,
+   "description": "Separate a combined mesh into individual meshes.",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "mesh": {
+      "type": "string",
+      "description": "Name of the mesh to separate"
+     }
+    },
+    "required": [
+     "mesh"
+    ],
+    "additionalProperties": false
+   }
+  },
+  {
+   "help": "Merge vertices within a distance threshold.\n\nArgs:\n    mesh: Name of the mesh.\n    threshold: Distance threshold.\n    vertices: Optional specific vertices.\n\nReturns:\n    Dictionary with mesh, vertices_merged, vertex_count_before,\n    vertex_count_after, and errors.",
+   "name": "modeling_merge_vertices",
+   "upstream": "modeling.merge_vertices",
+   "group": "modeling",
+   "write": true,
+   "slow": false,
+   "description": "Merge vertices on a mesh within a distance threshold.",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "mesh": {
+      "type": "string",
+      "description": "Name of the mesh"
+     },
+     "threshold": {
+      "type": "number",
+      "description": "Distance threshold for merging (default 0.001)"
+     },
+     "vertices": {
+      "type": "array",
+      "items": {
+       "type": "string"
+      },
+      "description": "Optional specific vertex components to merge (None = all vertices)"
+     }
+    },
+    "required": [
+     "mesh"
+    ],
+    "additionalProperties": false
+   }
+  },
+  {
+   "help": "Bevel edges or vertices.\n\nArgs:\n    components: Edge or vertex components to bevel.\n    offset: Bevel offset distance.\n    segments: Number of segments.\n    fraction: Bevel fraction.\n\nReturns:\n    Dictionary with node, components_beveled, new_vertex_count,\n    new_face_count, and errors.",
+   "name": "modeling_bevel",
+   "upstream": "modeling.bevel",
+   "group": "modeling",
+   "write": true,
+   "slow": false,
+   "description": "Bevel edges or vertices with offset, segments, and fraction options.",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "components": {
+      "type": "array",
+      "items": {
+       "type": "string"
+      },
+      "description": "Edge or vertex components to bevel (e.g., ['pCube1.e[0:3]'])"
+     },
+     "offset": {
+      "type": "number",
+      "description": "Bevel offset distance (default 0.5)"
+     },
+     "segments": {
+      "type": "integer",
+      "description": "Number of bevel segments (default 1)"
+     },
+     "fraction": {
+      "type": "number",
+      "description": "Bevel fraction (default 0.5)"
+     }
+    },
+    "required": [
+     "components"
+    ],
+    "additionalProperties": false
+   }
+  },
+  {
+   "help": "Bridge between edge loops.\n\nArgs:\n    edge_loops: Edge components to bridge.\n    divisions: Number of divisions.\n    twist: Twist amount.\n    taper: Taper amount.\n\nReturns:\n    Dictionary with node, new_face_count, and errors.",
+   "name": "modeling_bridge",
+   "upstream": "modeling.bridge",
+   "group": "modeling",
+   "write": true,
+   "slow": false,
+   "description": "Bridge between edge loops to create connecting faces.",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "edge_loops": {
+      "type": "array",
+      "items": {
+       "type": "string"
+      },
+      "description": "Edge components for the edge loops to bridge"
+     },
+     "divisions": {
+      "type": "integer",
+      "description": "Number of divisions in the bridge (default 0)"
+     },
+     "twist": {
+      "type": "integer",
+      "description": "Twist amount (default 0)"
+     },
+     "taper": {
+      "type": "number",
+      "description": "Taper amount (default 1.0)"
+     }
+    },
+    "required": [
+     "edge_loops"
+    ],
+    "additionalProperties": false
+   }
+  },
+  {
+   "help": "Insert an edge loop.\n\nArgs:\n    edge: Single edge component.\n    divisions: Number of edge loops.\n    weight: Position weight.\n\nReturns:\n    Dictionary with node, edge, new_edge_count, new_vertex_count, and errors.",
+   "name": "modeling_insert_edge_loop",
+   "upstream": "modeling.insert_edge_loop",
+   "group": "modeling",
+   "write": true,
+   "slow": false,
+   "description": "Insert an edge loop at the specified edge using polySplitRing.",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "edge": {
+      "type": "string",
+      "description": "Single edge component (e.g., 'pCube1.e[4]')"
+     },
+     "divisions": {
+      "type": "integer",
+      "description": "Number of edge loops to insert (default 1)"
+     },
+     "weight": {
+      "type": "number",
+      "description": "Position weight along the edge (0-1, default 0.5)"
+     }
+    },
+    "required": [
+     "edge"
+    ],
+    "additionalProperties": false
+   }
+  },
+  {
+   "help": "Delete polygon faces.\n\nArgs:\n    faces: Face component strings to delete.\n\nReturns:\n    Dictionary with faces_deleted, mesh, remaining_face_count, and errors.",
+   "name": "modeling_delete_faces",
+   "upstream": "modeling.delete_faces",
+   "group": "modeling",
+   "write": true,
+   "slow": false,
+   "description": "Delete polygon faces from a mesh.",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "faces": {
+      "type": "array",
+      "items": {
+       "type": "string"
+      },
+      "description": "Face components to delete (e.g., ['pCube1.f[0]', 'pCube1.f[3]'])"
+     }
+    },
+    "required": [
+     "faces"
+    ],
+    "additionalProperties": false
+   }
+  },
+  {
+   "help": "Move mesh components.\n\nExactly one of translate or absolute must be provided.\n\nArgs:\n    components: Component strings to move.\n    translate: Relative translation.\n    absolute: Absolute position.\n    world_space: Use world space.\n\nReturns:\n    Dictionary with components_moved, translate/absolute, world_space, and errors.",
+   "name": "modeling_move_components",
+   "upstream": "modeling.move_components",
+   "group": "modeling",
+   "write": true,
+   "slow": false,
+   "description": "Move mesh components (vertices, edges, faces) by relative translation or to an absolute position.",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "components": {
+      "type": "array",
+      "items": {
+       "type": "string"
+      },
+      "description": "Component strings to move (e.g., ['pCube1.vtx[0:3]'])"
+     },
+     "translate": {
+      "type": "array",
+      "items": {
+       "type": "number"
+      },
+      "description": "Relative [x, y, z] translation (mutually exclusive with absolute)"
+     },
+     "absolute": {
+      "type": "array",
+      "items": {
+       "type": "number"
+      },
+      "description": "Absolute [x, y, z] position (mutually exclusive with translate)"
+     },
+     "world_space": {
+      "type": "boolean",
+      "description": "Use world space coordinates (default True)"
+     }
+    },
+    "required": [
+     "components"
+    ],
+    "additionalProperties": false
+   }
+  },
+  {
+   "help": "Freeze transforms on nodes.\n\nArgs:\n    nodes: Node names to freeze.\n    translate: Freeze translation.\n    rotate: Freeze rotation.\n    scale: Freeze scale.\n\nReturns:\n    Dictionary with frozen list, count, and errors.",
+   "name": "modeling_freeze_transforms",
+   "upstream": "modeling.freeze_transforms",
+   "group": "modeling",
+   "write": true,
+   "slow": false,
+   "description": "Freeze (reset) transforms on nodes, applying current values as identity.",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "nodes": {
+      "type": "array",
+      "items": {
+       "type": "string"
+      },
+      "description": "Node names to freeze transforms on"
+     },
+     "translate": {
+      "type": "boolean",
+      "description": "Freeze translation (default True)"
+     },
+     "rotate": {
+      "type": "boolean",
+      "description": "Freeze rotation (default True)"
+     },
+     "scale": {
+      "type": "boolean",
+      "description": "Freeze scale (default True)"
+     }
+    },
+    "required": [
+     "nodes"
+    ],
+    "additionalProperties": false
+   }
+  },
+  {
+   "help": "Delete construction history.\n\nArgs:\n    nodes: Node names to clean, or None if all_nodes is True.\n    all_nodes: Delete history from all scene nodes.\n\nReturns:\n    Dictionary with cleaned list, count, and errors.",
+   "name": "modeling_delete_history",
+   "upstream": "modeling.delete_history",
+   "group": "modeling",
+   "write": true,
+   "slow": false,
+   "description": "Delete construction history from nodes or the entire scene.",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "nodes": {
+      "type": "array",
+      "items": {
+       "type": "string"
+      },
+      "description": "Node names to delete history from"
+     },
+     "all_nodes": {
+      "type": "boolean",
+      "description": "If True, delete history from all nodes in the scene"
+     }
+    },
+    "required": [],
+    "additionalProperties": false
+   }
+  },
+  {
+   "help": "Center pivot on nodes.\n\nArgs:\n    nodes: Node names to center pivots on.\n\nReturns:\n    Dictionary with centered list, count, pivot_positions, and errors.",
+   "name": "modeling_center_pivot",
+   "upstream": "modeling.center_pivot",
+   "group": "modeling",
+   "write": true,
+   "slow": false,
+   "description": "Center the pivot point on nodes.",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "nodes": {
+      "type": "array",
+      "items": {
+       "type": "string"
+      },
+      "description": "Node names to center pivots on"
+     }
+    },
+    "required": [
+     "nodes"
+    ],
+    "additionalProperties": false
+   }
+  },
+  {
+   "help": "Set the pivot point of a node.\n\nArgs:\n    node: Node name.\n    position: [x, y, z] position.\n    world_space: Use world space.\n\nReturns:\n    Dictionary with node, pivot, world_space, and errors.",
+   "name": "modeling_set_pivot",
+   "upstream": "modeling.set_pivot",
+   "group": "modeling",
+   "write": true,
+   "slow": false,
+   "description": "Set the pivot point of a node to an explicit position.",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "node": {
+      "type": "string",
+      "description": "Node name to set pivot on"
+     },
+     "position": {
+      "type": "array",
+      "items": {
+       "type": "number"
+      },
+      "description": "[x, y, z] position for the pivot"
+     },
+     "world_space": {
+      "type": "boolean",
+      "description": "Position is in world space (default True)"
+     }
+    },
+    "required": [
+     "node",
+     "position"
+    ],
+    "additionalProperties": false
+   }
+  },
+  {
+   "help": "List Maya nodes.\n\nArgs:\n    node_type: Filter by node type (optional).\n    pattern: Name pattern with wildcards.\n    long_names: Return full DAG paths if True.\n    limit: Max nodes to return. Default 500. Set to 0 for unlimited.\n\nReturns:\n    Node list with nodes array, count. If truncated, includes\n    'truncated' (True) and 'total_count' fields.",
+   "name": "nodes_list",
+   "upstream": "nodes.list",
+   "group": "nodes",
+   "write": false,
+   "slow": false,
+   "description": "List nodes in the Maya scene, optionally filtered by type. Returns max 500 nodes by default to limit response size.",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "node_type": {
+      "type": "string",
+      "description": "Filter by node type (e.g., 'transform', 'mesh')"
+     },
+     "pattern": {
+      "type": "string",
+      "description": "Name pattern filter (supports wildcards)"
+     },
+     "long_names": {
+      "type": "boolean",
+      "description": "Return full DAG paths"
+     },
+     "limit": {
+      "type": "integer",
+      "description": "Max nodes to return (default 500, use 0 for unlimited)"
+     }
+    },
+    "required": [],
+    "additionalProperties": false
+   }
+  },
+  {
+   "help": "Create a new Maya node.\n\nArgs:\n    node_type: Type of node to create.\n    name: Desired node name (optional).\n    parent: Parent node to parent under (optional).\n    attributes: Initial attribute values (optional).\n\nReturns:\n    Dictionary with node name, type, parent, attributes_set list,\n    and attribute_errors (if any).",
+   "name": "nodes_create",
+   "upstream": "nodes.create",
+   "group": "nodes",
+   "write": true,
+   "slow": false,
+   "description": "Create a new node in Maya with optional name, parent, and initial attributes.",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "node_type": {
+      "type": "string",
+      "description": "Type of node to create (e.g., 'transform', 'locator', 'joint')"
+     },
+     "name": {
+      "type": "string",
+      "description": "Desired node name (Maya may modify for uniqueness)"
+     },
+     "parent": {
+      "type": "string",
+      "description": "Parent node to parent under"
+     },
+     "attributes": {
+      "type": "object",
+      "description": "Initial attribute values to set after creation"
+     }
+    },
+    "required": [
+     "node_type"
+    ],
+    "additionalProperties": false
+   }
+  },
+  {
+   "help": "Delete Maya nodes.\n\nArgs:\n    nodes: List of node names to delete.\n    hierarchy: If True, delete entire hierarchy below each node.\n\nReturns:\n    Dictionary with deleted list, count, and errors (if any nodes failed).",
+   "name": "nodes_delete",
+   "upstream": "nodes.delete",
+   "group": "nodes",
+   "write": true,
+   "slow": false,
+   "description": "Delete one or more nodes from the Maya scene.",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "nodes": {
+      "type": "array",
+      "items": {
+       "type": "string"
+      },
+      "description": "Node names to delete"
+     },
+     "hierarchy": {
+      "type": "boolean",
+      "description": "Delete entire hierarchy below each node"
+     }
+    },
+    "required": [
+     "nodes"
+    ],
+    "additionalProperties": false
+   }
+  },
+  {
+   "help": "Rename Maya nodes.\n\nArgs:\n    mapping: Dictionary mapping current node names to new names.\n\nReturns:\n    Dictionary with renamed list and errors (if any nodes failed).",
+   "name": "nodes_rename",
+   "upstream": "nodes.rename",
+   "group": "nodes",
+   "write": true,
+   "slow": false,
+   "description": "Rename one or more nodes in the Maya scene.",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "mapping": {
+      "type": "object",
+      "description": "Map of current node name to new name"
+     }
+    },
+    "required": [
+     "mapping"
+    ],
+    "additionalProperties": false
+   }
+  },
+  {
+   "help": "Reparent Maya nodes.\n\nArgs:\n    nodes: List of nodes to reparent.\n    parent: New parent node. If None, unparent.\n    relative: Preserve local transformations.\n\nReturns:\n    Dictionary with parented list and errors.",
+   "name": "nodes_parent",
+   "upstream": "nodes.parent",
+   "group": "nodes",
+   "write": true,
+   "slow": false,
+   "description": "Reparent one or more nodes in the Maya hierarchy.",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "nodes": {
+      "type": "array",
+      "items": {
+       "type": "string"
+      },
+      "description": "Nodes to reparent"
+     },
+     "parent": {
+      "type": "string",
+      "description": "New parent node. If None, unparent (parent to world)."
+     },
+     "relative": {
+      "type": "boolean",
+      "description": "Preserve existing local transformations"
+     }
+    },
+    "required": [
+     "nodes"
+    ],
+    "additionalProperties": false
+   }
+  },
+  {
+   "help": "Duplicate Maya nodes.\n\nArgs:\n    nodes: List of nodes to duplicate.\n    name: Name for new node (single only).\n    input_connections: Duplicate input connections.\n    upstream_nodes: Duplicate upstream nodes.\n    parent_only: Duplicate only the node.\n\nReturns:\n    Dictionary with duplicated map and errors.",
+   "name": "nodes_duplicate",
+   "upstream": "nodes.duplicate",
+   "group": "nodes",
+   "write": true,
+   "slow": false,
+   "description": "Duplicate one or more nodes.",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "nodes": {
+      "type": "array",
+      "items": {
+       "type": "string"
+      },
+      "description": "Nodes to duplicate"
+     },
+     "name": {
+      "type": "string",
+      "description": "Name for the new node (only valid when duplicating single node)"
+     },
+     "input_connections": {
+      "type": "boolean",
+      "description": "Duplicate input connections"
+     },
+     "upstream_nodes": {
+      "type": "boolean",
+      "description": "Duplicate upstream nodes"
+     },
+     "parent_only": {
+      "type": "boolean",
+      "description": "Duplicate only the specified node, not its children"
+     }
+    },
+    "required": [
+     "nodes"
+    ],
+    "additionalProperties": false
+   }
+  },
+  {
+   "help": "Get comprehensive information about a Maya node.\n\nArgs:\n    node: Name of the node to query.\n    info_category: What information to return. Options:\n        summary - node type, parent, children count\n        transform - translate, rotate, scale, visibility\n        hierarchy - parent, children list, full path\n        attributes - all keyable/user-defined attributes with values\n        shape - shape nodes, types, connection counts\n        all - everything combined\n\nReturns:\n    Dictionary with node information based on info_category.",
+   "name": "nodes_info",
+   "upstream": "nodes.info",
+   "group": "nodes",
+   "write": false,
+   "slow": false,
+   "description": "Get comprehensive information about a Maya node in a single call. Use info_category to choose: summary (default), transform, hierarchy, attributes, shape, or all. Reduces tool-call chaining.",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "node": {
+      "type": "string",
+      "description": "Node name to query"
+     },
+     "info_category": {
+      "type": "string",
+      "enum": [
+       "summary",
+       "transform",
+       "hierarchy",
+       "attributes",
+       "shape",
+       "all"
+      ],
+      "description": "Category of information to retrieve"
+     }
+    },
+    "required": [
+     "node"
+    ],
+    "additionalProperties": false
+   }
+  },
+  {
+   "help": "Create a new empty Maya scene.\n\nArgs:\n    force: If True, discard unsaved changes and create new scene.\n        If False (default), refuse when scene has unsaved changes.\n    ctx: FastMCP request context, used for capability-gated elicitation.\n\nReturns:\n    Dictionary with success, previous_file, was_modified, and error.",
+   "name": "scene_new",
+   "upstream": "scene.new",
+   "group": "scene",
+   "write": true,
+   "slow": false,
+   "description": "Create a new empty Maya scene. Checks for unsaved changes first and refuses by default if the scene was modified. Use force=True to discard unsaved changes. When a client supports form elicitation, the server may ask for confirmation instead of requiring an immediate retry.",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "force": {
+      "type": "boolean",
+      "description": "If True, discard unsaved changes. If False (default), refuse when scene has unsaved changes."
+     }
+    },
+    "required": [],
+    "additionalProperties": false
+   }
+  },
+  {
+   "help": "Save the current Maya scene.\n\nReturns:\n    Dictionary with success, file_path, and error.",
+   "name": "scene_save",
+   "upstream": "scene.save",
+   "group": "scene",
+   "write": true,
+   "slow": false,
+   "description": "Save the current scene. Saves to the current file path. Fails if the scene is untitled.",
+   "inputSchema": {
+    "type": "object",
+    "properties": {},
+    "required": [],
+    "additionalProperties": false
+   }
+  },
+  {
+   "help": "Save the scene to a new file path.\n\nArgs:\n    file_path: Path to save the scene to.\n\nReturns:\n    Dictionary with success, file_path, and error.",
+   "name": "scene_save_as",
+   "upstream": "scene.save_as",
+   "group": "scene",
+   "write": true,
+   "slow": false,
+   "description": "Save the scene to a new file path. Validates the path and saves as Maya ASCII or Binary based on extension.",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "file_path": {
+      "type": "string",
+      "description": "Absolute or relative path to save the scene to (.ma or .mb)"
+     }
+    },
+    "required": [
+     "file_path"
+    ],
+    "additionalProperties": false
+   }
+  },
+  {
+   "help": "Open a Maya scene file.\n\nArgs:\n    file_path: Path to the scene file (.ma or .mb).\n    force: If True, discard unsaved changes and open the file.\n        If False (default), refuse when scene has unsaved changes.\n    ctx: FastMCP request context, used for capability-gated elicitation.\n\nReturns:\n    Dictionary with success, file_path, previous_file, was_modified, and error.",
+   "name": "scene_open",
+   "upstream": "scene.open",
+   "group": "scene",
+   "write": true,
+   "slow": false,
+   "description": "Open a Maya scene file. Validates the file path and checks for unsaved changes before proceeding. Use force=True to discard unsaved changes. When a client supports form elicitation, the server may ask for confirmation instead of requiring an immediate retry. Supported formats: .ma (Maya ASCII), .mb (Maya Binary).",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "file_path": {
+      "type": "string",
+      "description": "Path to the Maya scene file to open (.ma or .mb)"
+     },
+     "force": {
+      "type": "boolean",
+      "description": "If True, discard unsaved changes. If False (default), refuse when scene has unsaved changes."
+     }
+    },
+    "required": [
+     "file_path"
+    ],
+    "additionalProperties": false
+   }
+  },
+  {
+   "help": "Undo the last Maya operation.\n\nReturns success status, description of undone action, and availability\nof further undo/redo operations.",
+   "name": "scene_undo",
+   "upstream": "scene.undo",
+   "group": "scene",
+   "write": true,
+   "slow": false,
+   "description": "Undo the last operation in Maya. Critical for LLM error recovery.",
+   "inputSchema": {
+    "type": "object",
+    "properties": {},
+    "required": [],
+    "additionalProperties": false
+   }
+  },
+  {
+   "help": "Redo the last undone Maya operation.\n\nReturns success status, description of redone action, and availability\nof further undo/redo operations.",
+   "name": "scene_redo",
+   "upstream": "scene.redo",
+   "group": "scene",
+   "write": true,
+   "slow": false,
+   "description": "Redo the last undone operation in Maya.",
+   "inputSchema": {
+    "type": "object",
+    "properties": {},
+    "required": [],
+    "additionalProperties": false
+   }
+  },
+  {
+   "help": "Import a file into the current Maya scene.\n\nArgs:\n    file_path: Path to the file to import.\n    namespace: Namespace behavior:\n        - None (default): Import without namespace\n        - \"\": Auto-generate namespace from filename\n        - \"myNs\": Use specified namespace\n    force: If True, replace existing namespace contents.\n\nReturns:\n    Dictionary with success, file_path, nodes (top-level parents),\n    count, and error.",
+   "name": "scene_import",
+   "upstream": "scene.import",
+   "group": "scene",
+   "write": true,
+   "slow": false,
+   "description": "Import a file into the current Maya scene. Supports multiple formats (.ma, .mb, .obj, .fbx, .abc, .usd, .usda, .usdc, .usdz). Returns only top-level parent transforms to protect token budget.",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "file_path": {
+      "type": "string",
+      "description": "Path to the file to import (.ma, .mb, .obj, .fbx, .abc, .usd, .usda, .usdc, .usdz)"
+     },
+     "namespace": {
+      "type": "string",
+      "description": "Namespace behavior: None = no namespace, '' = auto-generate, 'name' = use specified"
+     },
+     "force": {
+      "type": "boolean",
+      "description": "If True, replace existing namespace contents. If False (default), merge."
+     }
+    },
+    "required": [
+     "file_path"
+    ],
+    "additionalProperties": false
+   }
+  },
+  {
+   "help": "Export scene content to a file.\n\nArgs:\n    file_path: Path for the exported file.\n    export_mode: 'selected' to export selection, 'all' for entire scene.\n    animation: Include animation data (FBX only).\n    ctx: FastMCP request context, used for progress notifications.\n\nReturns:\n    Dictionary with success, file_path, nodes_exported, and error.",
+   "name": "scene_export",
+   "upstream": "scene.export",
+   "group": "scene",
+   "write": true,
+   "slow": false,
+   "description": "Export scene content to a file. Export selected nodes or entire scene. Supports multiple formats (.ma, .mb, .obj, .fbx, .abc, .usd, .usda, .usdc).",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "file_path": {
+      "type": "string",
+      "description": "Path for the exported file (.ma, .mb, .obj, .fbx, .abc, .usd, .usda, .usdc)"
+     },
+     "export_mode": {
+      "type": "string",
+      "enum": [
+       "selected",
+       "all"
+      ],
+      "description": "What to export: 'selected' (default) or 'all'"
+     },
+     "animation": {
+      "type": "boolean",
+      "description": "If True, include animation data (FBX only). If False (default), export static."
+     }
+    },
+    "required": [
+     "file_path"
+    ],
+    "additionalProperties": false
+   }
+  },
+  {
+   "help": "Get current Maya selection.\n\nReturns:\n    Selection list with selection array and count.",
+   "name": "selection_get",
+   "upstream": "selection.get",
+   "group": "selection",
+   "write": false,
+   "slow": false,
+   "description": "Get the current selection in Maya",
+   "inputSchema": {
+    "type": "object",
+    "properties": {},
+    "required": [],
+    "additionalProperties": false
+   }
+  },
+  {
+   "help": "Set Maya selection.\n\nArgs:\n    nodes: List of node names to operate on.\n    add: Add to existing selection instead of replacing.\n    deselect: Remove from selection instead of adding.\n\nReturns:\n    New selection state with selection array and count.",
+   "name": "selection_set",
+   "upstream": "selection.set",
+   "group": "selection",
+   "write": true,
+   "slow": false,
+   "description": "Set the Maya selection",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "nodes": {
+      "type": "array",
+      "items": {
+       "type": "string"
+      },
+      "description": "Node names to select"
+     },
+     "add": {
+      "type": "boolean",
+      "description": "Add to existing selection"
+     },
+     "deselect": {
+      "type": "boolean",
+      "description": "Remove from selection"
+     }
+    },
+    "required": [
+     "nodes"
+    ],
+    "additionalProperties": false
+   }
+  },
+  {
+   "help": "Clear Maya selection.\n\nDeselects all currently selected nodes.\n\nReturns:\n    Empty selection state with selection array and count of 0.",
+   "name": "selection_clear",
+   "upstream": "selection.clear",
+   "group": "selection",
+   "write": true,
+   "slow": false,
+   "description": "Clear the Maya selection (deselect all)",
+   "inputSchema": {
+    "type": "object",
+    "properties": {},
+    "required": [],
+    "additionalProperties": false
+   }
+  },
+  {
+   "help": "Select mesh components.\n\nArgs:\n    components: List of component specifications in Maya notation.\n    add: Add to existing selection.\n    deselect: Remove from selection.\n\nReturns:\n    Dictionary with selection list, count, and errors.",
+   "name": "selection_set_components",
+   "upstream": "selection.set_components",
+   "group": "selection",
+   "write": true,
+   "slow": false,
+   "description": "Select mesh components (vertices, edges, or faces) using Maya notation (e.g., 'pCube1.vtx[0:10]', 'pSphere1.e[5]', 'pPlane1.f[0:99]').",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "components": {
+      "type": "array",
+      "items": {
+       "type": "string"
+      },
+      "description": "Component specifications (e.g., ['pCube1.vtx[0:7]', 'pCube1.f[0]'])"
+     },
+     "add": {
+      "type": "boolean",
+      "description": "Add to existing selection"
+     },
+     "deselect": {
+      "type": "boolean",
+      "description": "Remove from selection"
+     }
+    },
+    "required": [
+     "components"
+    ],
+    "additionalProperties": false
+   }
+  },
+  {
+   "help": "Get selected mesh components.\n\nReturns:\n    Dictionary with selection, vertices, edges, faces lists and counts.",
+   "name": "selection_get_components",
+   "upstream": "selection.get_components",
+   "group": "selection",
+   "write": false,
+   "slow": false,
+   "description": "Get currently selected mesh components grouped by type (vertices, edges, faces).",
+   "inputSchema": {
+    "type": "object",
+    "properties": {},
+    "required": [],
+    "additionalProperties": false
+   }
+  },
+  {
+   "help": "Convert selection to different component type.\n\nArgs:\n    to_type: Target component type (vertex, edge, face).\n    nodes: Optional nodes to convert. If None, uses current selection.\n\nReturns:\n    Dictionary with converted selection list and count.",
+   "name": "selection_convert_components",
+   "upstream": "selection.convert_components",
+   "group": "selection",
+   "write": true,
+   "slow": false,
+   "description": "Convert the current selection to a different component type (vertex, edge, or face).",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "to_type": {
+      "type": "string",
+      "enum": [
+       "vertex",
+       "edge",
+       "face"
+      ],
+      "description": "Target component type"
+     },
+     "nodes": {
+      "type": "array",
+      "items": {
+       "type": "string"
+      },
+      "description": "Nodes to convert (None = use current selection)"
+     }
+    },
+    "required": [
+     "to_type"
+    ],
+    "additionalProperties": false
+   }
+  },
+  {
+   "help": "Create a new material with shading group.\n\nArgs:\n    material_type: Type of material shader.\n    name: Optional name.\n    color: Optional [r, g, b] color.\n\nReturns:\n    Dictionary with material, shading_group, material_type, and errors.",
+   "name": "shading_create_material",
+   "upstream": "shading.create_material",
+   "group": "shading",
+   "write": true,
+   "slow": false,
+   "description": "Create a material (lambert, blinn, phong, standardSurface) with an associated shading group and optional color.",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "material_type": {
+      "type": "string",
+      "enum": [
+       "lambert",
+       "blinn",
+       "phong",
+       "standardSurface"
+      ],
+      "description": "Type of material shader to create"
+     },
+     "name": {
+      "type": "string",
+      "description": "Optional name for the material node"
+     },
+     "color": {
+      "type": "array",
+      "items": {
+       "type": "number"
+      },
+      "description": "Optional [r, g, b] color (0-1 range)"
+     }
+    },
+    "required": [],
+    "additionalProperties": false
+   }
+  },
+  {
+   "help": "Assign a material to targets.\n\nArgs:\n    targets: Meshes or face components.\n    material: Material or shading group name.\n\nReturns:\n    Dictionary with assigned list, material, shading_group, and errors.",
+   "name": "shading_assign_material",
+   "upstream": "shading.assign_material",
+   "group": "shading",
+   "write": true,
+   "slow": false,
+   "description": "Assign a material to meshes or face components. Resolves the shading group from the material automatically.",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "targets": {
+      "type": "array",
+      "items": {
+       "type": "string"
+      },
+      "description": "Meshes or face components to assign the material to"
+     },
+     "material": {
+      "type": "string",
+      "description": "Name of the material (or shading group) to assign"
+     }
+    },
+    "required": [
+     "targets",
+     "material"
+    ],
+    "additionalProperties": false
+   }
+  },
+  {
+   "help": "Set a color attribute on a material.\n\nArgs:\n    material: Material node name.\n    color: [r, g, b] color values.\n    attribute: Color attribute name.\n\nReturns:\n    Dictionary with material, attribute, color, and errors.",
+   "name": "shading_set_material_color",
+   "upstream": "shading.set_material_color",
+   "group": "shading",
+   "write": true,
+   "slow": false,
+   "description": "Set a color attribute on a material (e.g., color, baseColor, transparency).",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "material": {
+      "type": "string",
+      "description": "Name of the material node"
+     },
+     "color": {
+      "type": "array",
+      "items": {
+       "type": "number"
+      },
+      "description": "[r, g, b] color values (0-1 range)"
+     },
+     "attribute": {
+      "type": "string",
+      "description": "Color attribute name (e.g., 'color', 'baseColor', 'transparency', 'incandescence')"
+     }
+    },
+    "required": [
+     "material",
+     "color"
+    ],
+    "additionalProperties": false
+   }
+  },
+  {
+   "help": "Bind mesh to skeleton.\n\nArgs:\n    mesh: Name of the mesh to bind.\n    joints: List of joint names to use as influences.\n    max_influences: Maximum influences per vertex.\n    bind_method: Binding algorithm to use.\n\nReturns:\n    Dictionary with mesh, skin_cluster, influences, influence_count, and errors.",
+   "name": "skin_bind",
+   "upstream": "skin.bind",
+   "group": "skin",
+   "write": true,
+   "slow": false,
+   "description": "Bind a mesh to a skeleton with influence options. Creates a skinCluster with configurable bind method and max influences.",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "mesh": {
+      "type": "string",
+      "description": "Name of the mesh to bind"
+     },
+     "joints": {
+      "type": "array",
+      "items": {
+       "type": "string"
+      },
+      "description": "List of joint names to use as influences"
+     },
+     "max_influences": {
+      "type": "integer",
+      "description": "Maximum influences per vertex (default 4)"
+     },
+     "bind_method": {
+      "type": "string",
+      "enum": [
+       "closestDistance",
+       "heatMap",
+       "geodesicVoxel"
+      ],
+      "description": "Binding algorithm: closestDistance (default), heatMap, or geodesicVoxel"
+     }
+    },
+    "required": [
+     "mesh",
+     "joints"
+    ],
+    "additionalProperties": false
+   }
+  },
+  {
+   "help": "Unbind skin cluster from mesh.\n\nArgs:\n    mesh: Name of the mesh to unbind.\n\nReturns:\n    Dictionary with mesh, unbound, skin_cluster, and errors.",
+   "name": "skin_unbind",
+   "upstream": "skin.unbind",
+   "group": "skin",
+   "write": true,
+   "slow": false,
+   "description": "Detach a skin cluster from a mesh, removing skin deformation.",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "mesh": {
+      "type": "string",
+      "description": "Name of the mesh to unbind"
+     }
+    },
+    "required": [
+     "mesh"
+    ],
+    "additionalProperties": false
+   }
+  },
+  {
+   "help": "List influences on a skin cluster.\n\nArgs:\n    skin_cluster: Name of the skinCluster to query.\n\nReturns:\n    Dictionary with skin_cluster, influences (name and index), count, and errors.",
+   "name": "skin_influences",
+   "upstream": "skin.influences",
+   "group": "skin",
+   "write": false,
+   "slow": false,
+   "description": "List influences (joints) on a skin cluster with index mapping.",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "skin_cluster": {
+      "type": "string",
+      "description": "Name of the skinCluster node"
+     }
+    },
+    "required": [
+     "skin_cluster"
+    ],
+    "additionalProperties": false
+   }
+  },
+  {
+   "help": "Get skin weights with pagination.\n\nArgs:\n    skin_cluster: Name of the skinCluster to query.\n    offset: Starting vertex index.\n    limit: Maximum vertices to return.\n    ctx: FastMCP request context, used for progress notifications.\n\nReturns:\n    Dictionary with skin_cluster, mesh, vertex_count, influences,\n    vertices (with per-vertex weight maps), offset, count, and errors.",
+   "name": "skin_weights_get",
+   "upstream": "skin.weights.get",
+   "group": "skin",
+   "write": false,
+   "slow": false,
+   "description": "Get per-vertex skin weights with offset/limit pagination. Default limit is 100 vertices (skin weight data is dense). Use offset to paginate through large meshes.",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "skin_cluster": {
+      "type": "string",
+      "description": "Name of the skinCluster node"
+     },
+     "offset": {
+      "type": "integer",
+      "description": "Starting vertex index (0-based)"
+     },
+     "limit": {
+      "type": "integer",
+      "description": "Maximum vertices to return (default 100, use 0 for unlimited)"
+     }
+    },
+    "required": [
+     "skin_cluster"
+    ],
+    "additionalProperties": false
+   }
+  },
+  {
+   "help": "Set skin weights on vertices.\n\nArgs:\n    skin_cluster: Name of the skinCluster to modify.\n    weights: List of vertex weight entries.\n    normalize: Whether to normalize weights.\n    ctx: FastMCP request context, used for progress notifications.\n\nReturns:\n    Dictionary with skin_cluster, set_count, and errors.",
+   "name": "skin_weights_set",
+   "upstream": "skin.weights.set",
+   "group": "skin",
+   "write": true,
+   "slow": false,
+   "description": "Set per-vertex skin weights with optional normalization. Accepts up to 1000 vertex entries per call.",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "skin_cluster": {
+      "type": "string",
+      "description": "Name of the skinCluster node"
+     },
+     "weights": {
+      "type": "array",
+      "items": {
+       "type": "object"
+      },
+      "description": "List of {vertex_id: int, weights: {joint: weight}} entries"
+     },
+     "normalize": {
+      "type": "boolean",
+      "description": "Normalize weights after setting (default True)"
+     }
+    },
+    "required": [
+     "skin_cluster",
+     "weights"
+    ],
+    "additionalProperties": false
+   }
+  },
+  {
+   "help": "Copy skin weights between meshes.\n\nArgs:\n    source_mesh: Source mesh with skin weights.\n    target_mesh: Target mesh to receive weights.\n    surface_association: Method for matching surface points.\n    influence_association: Method for matching influences.\n\nReturns:\n    Dictionary with source_mesh, target_mesh, skin cluster names,\n    success, and errors.",
+   "name": "skin_copy_weights",
+   "upstream": "skin.copy_weights",
+   "group": "skin",
+   "write": true,
+   "slow": false,
+   "description": "Copy skin weights from one mesh to another using surface and influence association methods.",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "source_mesh": {
+      "type": "string",
+      "description": "Source mesh (must have a skinCluster)"
+     },
+     "target_mesh": {
+      "type": "string",
+      "description": "Target mesh (must have a skinCluster)"
+     },
+     "surface_association": {
+      "type": "string",
+      "enum": [
+       "closestPoint",
+       "closestComponent",
+       "rayCast"
+      ],
+      "description": "Surface matching method (default: closestPoint)"
+     },
+     "influence_association": {
+      "type": "string",
+      "enum": [
+       "closestJoint",
+       "closestBone",
+       "oneToOne",
+       "name",
+       "label"
+      ],
+      "description": "Influence matching method (default: closestJoint)"
+     }
+    },
+    "required": [
+     "source_mesh",
+     "target_mesh"
+    ],
+    "additionalProperties": false
+   }
+  }
+ ]
+}

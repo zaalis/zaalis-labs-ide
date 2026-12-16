@@ -1,0 +1,1 @@
+TOOL_MODULES = ['animation', 'cache', 'chops', 'code', 'context', 'cops', 'dops', 'geometry', 'graph', 'hda', 'help', 'lops', 'materials', 'nodes', 'parameters', 'rendering', 'scene', 'shelf', 'takes', 'tops', 'vex', 'viewport', 'workflows']

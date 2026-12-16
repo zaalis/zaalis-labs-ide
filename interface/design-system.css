@@ -31,8 +31,6 @@ button,input,textarea,select{font-family:var(--font-sans)}
 .workspace-rail.is-collapsed>button:not(#workspace-tools-toggle){display:none}
 .workspace-rail.is-collapsed #workspace-tools-toggle{width:30px}
 .workspace-rail.is-collapsed #workspace-tools-toggle svg{transform:scaleX(-1)}
-.sidebar-project #clear-terminal{flex:none}
-#sidebar.collapsed #clear-terminal{display:none}
 #reasoning-slider-bar,.perm-badge{display:none!important}
 .send-btn,.send-btn.is-stop{width:36px;height:36px;border-radius:50%!important;flex-shrink:0}
 .ui-model-picker{position:relative;min-width:0}.ui-model-picker>summary{list-style:none;max-width:280px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-size:12px;cursor:pointer;padding:8px;border-radius:var(--radius-field)}.ui-model-picker>summary::-webkit-details-marker{display:none}

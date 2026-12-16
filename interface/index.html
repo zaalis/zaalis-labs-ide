@@ -6,8 +6,8 @@
     <title>zaalis IDE</title>
     <meta name="description" content="zaalis IDE - Multi-AI Development Environment">
     <link rel="stylesheet" href="base.css?v=20261015.7">
-    <link rel="stylesheet" href="app.css?v=20261119.3">
-    <link rel="stylesheet" href="workspace.css?v=20261118.1">
+    <link rel="stylesheet" href="app.css?v=20261216">
+    <link rel="stylesheet" href="workspace.css?v=20261216">
     <link rel="stylesheet" href="collaboration.css?v=20261015.7">
     <link rel="stylesheet" href="timeline.css?v=20261119.1">
     <link rel="stylesheet" href="splash.css?v=20261015.7">
@@ -908,6 +908,7 @@
                     <p class="form-hint">Pilotez Houdini depuis le chat : l’assistant lit le réseau de nœuds, le modifie et lance les rendus et simulations. La connexion est locale et authentifiée.</p>
                     <div class="opale-link" id="houdini-link">
                         <div class="settings-status-row"><span>État</span><strong id="houdini-status">Recherche de Houdini…</strong></div>
+                        <div class="dcc-live" id="houdini-live" hidden><span class="dcc-live-dot" aria-hidden="true"></span><span class="dcc-live-text" id="houdini-scene"></span><span class="dcc-live-sessions" id="houdini-sessions" role="group" aria-label="Session pilotée" hidden></span></div>
                         <div class="opale-actions">
                             <button class="btn btn-primary" id="houdini-install" type="button" hidden>Installer</button>
                             <button class="btn btn-primary" id="houdini-connect" type="button" hidden>Activer</button>
@@ -922,6 +923,7 @@
                     <p class="form-hint">Pilotez Maya depuis le chat : scène, matériaux, lumières, caméras, animation et rendu. La connexion est locale et authentifiée.</p>
                     <div class="opale-link" id="maya-link">
                         <div class="settings-status-row"><span>État</span><strong id="maya-status">Recherche de Maya…</strong></div>
+                        <div class="dcc-live" id="maya-live" hidden><span class="dcc-live-dot" aria-hidden="true"></span><span class="dcc-live-text" id="maya-scene"></span><span class="dcc-live-sessions" id="maya-sessions" role="group" aria-label="Session pilotée" hidden></span></div>
                         <div class="opale-actions">
                             <button class="btn btn-primary" id="maya-install" type="button" hidden>Installer</button>
                             <button class="btn btn-primary" id="maya-connect" type="button" hidden>Activer</button>
@@ -1302,6 +1304,8 @@
             <button class="modal-close" id="close-catalog">&times;</button>
         </div>
         <div class="modal-body">
+            <div class="catalog-downloads hidden" id="catalog-downloads" aria-live="polite"></div>
+
             <div class="catalog-targets">
                 <button class="catalog-target active" data-target="gguf" type="button" data-i18n="catalog-target-gguf">GGUF local</button>
                 <button class="catalog-target" data-target="ollama" type="button">Ollama</button>
@@ -1318,6 +1322,8 @@
                 <button class="catalog-tab" data-cat="hf" type="button">Hugging Face</button>
                 <button class="catalog-tab" data-cat="installed" type="button" data-i18n="catalog-installed">Modèles installés</button>
             </div>
+
+            <div class="catalog-status" id="catalog-status" role="status"></div>
 
             <div class="catalog-pane" id="catalog-pane-curated">
                 <div class="catalog-grid" id="catalog-grid"></div>
@@ -1537,7 +1543,6 @@
     </div>
 </div>
 
-<script src="catalog.js?v=1.0.17"></script>
 <script src="help.js?v=1.0.17"></script>
 <script src="script/state.js?v=1.0.17-20261120" defer></script>
 <script src="script/locale.js?v=1.0.17" defer></script>
@@ -1551,7 +1556,8 @@
 <script src="script/ai.js?v=1.0.17" defer></script>
 <script src="script/remote.js?v=20261015.7" defer></script>
 <script src="script/ui-foundation.js?v=20261015.7" defer></script>
-<script src="script/main.js?v=1.0.17-20261120" defer></script>
+<script src="script/main.js?v=20261216" defer></script>
+<script src="catalog.js?v=20261216" defer></script>
 <script src="script/agent-catalog.js?v=20261015.7" defer></script>
 <link rel="stylesheet" href="vendor/xterm/xterm.css">
 <link rel="stylesheet" href="vm.css?v=20261112.1">
@@ -1562,9 +1568,10 @@
 <script src="script/vm.js?v=20261113.1" defer></script>
 <link rel="stylesheet" href="correction-memory.css?v=20261015.7">
 <script src="script/correction-memory.js?v=20261015.7" defer></script>
-<script src="script/agent-activity.js?v=20261118.1" defer></script>
+<script src="script/ant-icons.js?v=20261216" defer></script>
+<script src="script/agent-activity.js?v=20261216" defer></script>
 <script src="script/action-menu.js?v=20261119.1" defer></script>
-<script src="script/workspace.js?v=1.0.17-20261120" defer></script>
+<script src="script/workspace.js?v=20261216" defer></script>
 <script src="script/conversation-actions.js?v=20261015.7" defer></script>
 <script src="script/task-center.js?v=20261120.1" defer></script>
 <link rel="stylesheet" href="profile-integrations.css?v=20261015.7">
@@ -1572,9 +1579,10 @@
 <script src="script/messengers.js?v=20261015.7" defer></script>
 <script src="script/token-profile.js?v=20261015.7" defer></script>
 <script src="script/welcome.js?v=20261015.7" defer></script>
-<link rel="stylesheet" href="design-system.css?v=20261112.1">
+<link rel="stylesheet" href="design-system.css?v=20261216">
 <link rel="stylesheet" href="interaction-polish.css?v=20261015.7">
-<link rel="stylesheet" href="model-picker.css?v=20261111.1">
+<link rel="stylesheet" href="model-picker.css?v=20261216">
+<link rel="stylesheet" href="ant-icons.css?v=20261216">
 <script src="script/settings-layout.js?v=20261113.1" defer></script>
 <script src="script/settings-persistence.js?v=20261120.1" defer></script>
 <link rel="stylesheet" href="memory-transfer.css?v=20261120.1">
@@ -1582,9 +1590,9 @@
 <script src="script/auth-backdrop.js?v=20261119.2" defer></script>
 <script src="script/inline-approval.js?v=20261015.7" defer></script>
 <script src="script/command-palette.js?v=20261015.7" defer></script>
-<script src="script/model-picker.js?v=20261119.1" defer></script>
+<script src="script/model-picker.js?v=20261216" defer></script>
 <script src="script/project-actions.js?v=20261015.7" defer></script>
-<script src="script/shell-layout.js?v=20261015.7" defer></script>
+<script src="script/shell-layout.js?v=20261216" defer></script>
 <script src="script/ui-accessibility.js?v=20261015.7" defer></script>
 <link rel="stylesheet" href="skills.css?v=20261113.1">
 <script src="script/skills.js?v=20261112.1" defer></script>
@@ -1592,9 +1600,9 @@
 <script src="script/chat-simple.js?v=20261110.1" defer></script>
 <link rel="stylesheet" href="glyphes-launcher.css?v=20261122.1">
 <script src="script/glyphes-launcher.js?v=20261119.1" defer></script>
-<link rel="stylesheet" href="workspace-polish.css?v=20261120.1">
-<link rel="stylesheet" href="workbench.css?v=20261130">
-<script src="script/colony.js?v=20261130" defer></script>
+<link rel="stylesheet" href="workspace-polish.css?v=20261216">
+<link rel="stylesheet" href="workbench.css?v=20261216">
+<script src="script/colony.js?v=20261216" defer></script>
 <script src="script/workbench.js?v=20261130" defer></script>
 </body>
 </html>

@@ -223,7 +223,7 @@ impl Tool for ExecTool {
             ExecKind::Run => (
                 "Exécuter une commande bornée dans le workspace et attendre son résultat.",
                 object(
-                    json!({"command":{"type":"string"},"timeout_ms":{"type":"integer","minimum":1,"maximum":1800000}}),
+                    json!({"command":{"type":"string"},"timeout_ms":{"type":"integer","minimum":1,"maximum":3600000}}),
                     &["command"],
                 ),
             ),
