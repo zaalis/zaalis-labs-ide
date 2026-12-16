@@ -4259,7 +4259,8 @@ async function rustAgentHttp(req, res, next) {
       if (req.isMobile) return res.status(403).json({ error: 'Action indisponible en mode mobile.' });
       computerSession = await automationManager.start({ userId: req.user.id, permissionMode: body.permissionMode || 'supervised',
         confirmSensitive: body.config?.computerConfirmSensitive === true,
-        engine: body.config?.computerPowerShellEngine === true ? 'powershell' : null });
+        engine: body.config?.computerPowerShellEngine === true ? 'powershell' : null,
+        showMe: body.computerShowMe === true });
       // « Arrêter le travail » (overlay, IDE) ends the whole turn: the agent,
       // its sub-agents and the background processes it started, not only the
       // computer tool. The stop completes once the core has the cancellation.
@@ -4312,6 +4313,7 @@ async function rustAgentHttp(req, res, next) {
       modelCapabilities: modelFacts && bindingCapabilities(modelFacts),
       message: remembered ? `${remembered}\n\nDEMANDE ACTUELLE :\n${message}` : message,
       systemPrompt: [body.systemPrompt || body.rolePrompt, `ÉTAT DE L'IDE : dossier des outils = ${root}. ${workspaceRun?.projectRoot ? 'Projet actif = ' + workspaceRun.projectRoot : 'Aucun projet sélectionné. Ce dossier est un espace de chat sans projet, pas le dossier d’installation de Zaalis.'} ${workspaceRun ? 'Utilise workspace list pour connaître les projets récents et le terminal avant de conclure qu’un projet est introuvable. Pour ouvrir un projet dans l’IDE et le terminal, utilise workspace open.' : ''}`,
+        computerSession && computerSession.showMe ? 'MODE « MONTRE-MOI » : l’utilisateur veut apprendre à faire lui-même. Avec l’outil computer, regarde (inspect) puis désigne à l’écran avec annotate (cercle, cadre, flèche, texte) et explique chaque étape ; ne clique pas, ne tape pas, ne lance rien à sa place (ces gestes sont refusés). Inspecte ensuite pour suivre ce qu’il a fait et guider l’étape suivante.' : '',
         workspaceRun ? 'MÉMOIRE ET SKILLS AUTOMATIQUES : quand l’utilisateur exprime une préférence durable ou une convention, ou que tu établis un fait stable utile plus tard (commande de build, piège, configuration), enregistre-le sans demander avec workspace memory save (titre court, tags), après une recherche memory search pour éviter les doublons ; jamais de secret ni de donnée personnelle sensible. Après une tâche réussie de plusieurs étapes que l’utilisateur pourrait redemander, propose une procédure réutilisable avec workspace skills propose (name, description, instructions : étapes vérifiées, pièges, vérifications) ; consulte skills list pour ne pas créer de doublon.' : '', finalReport].filter(Boolean).join('\n\n'),
       permissionMode: githubReadOnly ? 'read-only' : body.permissionMode || 'supervised',
       language: body.language || 'fr',

@@ -152,19 +152,29 @@ syncModeSelectorUI();
 
 // Desktop control is deliberately opt-in for the current task. It is not
 // persisted, so reopening the IDE never silently restores control of the PC.
+// Three states, in click order: off, control, "show me" (the AI points
+// things out on the screen and explains; the user makes the gestures).
 state.computerControl = false;
+state.computerShowMe = false;
 function syncComputerControlUI() {
     $$('.computer-control-btn').forEach(btn => {
         btn.setAttribute('aria-pressed', state.computerControl ? 'true' : 'false');
-        btn.title = state.computerControl
-            ? uiText('Contrôle du PC activé pour cette tâche (cliquer pour couper)')
-            : uiText('Activer le contrôle explicite du PC pour cette tâche');
+        btn.dataset.mode = !state.computerControl ? 'off' : state.computerShowMe ? 'show' : 'control';
+        btn.title = !state.computerControl
+            ? uiText('Activer le contrôle explicite du PC pour cette tâche')
+            : state.computerShowMe
+                ? uiText('Mode « montre-moi » : l’IA vous montre où agir à l’écran, sans agir (cliquer pour couper)')
+                : uiText('Contrôle du PC activé pour cette tâche (cliquer pour passer en mode « montre-moi »)');
     });
 }
 $$('.computer-control-btn').forEach(btn => btn.addEventListener('click', () => {
-    state.computerControl = !state.computerControl;
+    if (!state.computerControl) { state.computerControl = true; state.computerShowMe = false; }
+    else if (!state.computerShowMe) state.computerShowMe = true;
+    else { state.computerControl = false; state.computerShowMe = false; }
     syncComputerControlUI();
-    toast(state.computerControl ? uiText('Contrôle du PC activé : l’IA doit inspecter avant et après ses actions.') : uiText('Contrôle du PC désactivé.'));
+    toast(!state.computerControl ? uiText('Contrôle du PC désactivé.')
+        : state.computerShowMe ? uiText('Mode « montre-moi » : l’IA entoure et désigne à l’écran, vous faites les gestes.')
+        : uiText('Contrôle du PC activé : l’IA doit inspecter avant et après ses actions.'));
 }));
 syncComputerControlUI();
 
@@ -705,6 +715,7 @@ async function callAgentAI(model, submodel, message, images = [], signal = undef
             conversationId: options.conversationId,
             sessionId: options.sessionId,
             computerControl: options.computerControl === undefined ? !!state.computerControl : !!options.computerControl,
+            computerShowMe: options.computerControl === undefined && !!state.computerControl && !!state.computerShowMe,
             stream: wantsStream
         }),
         signal

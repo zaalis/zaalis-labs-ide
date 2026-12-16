@@ -4,7 +4,10 @@ const crypto = require('crypto');
 const os = require('os');
 
 const STATES = new Set(['running', 'waiting_user', 'stopping', 'stopped', 'failed', 'completed']);
-const ACTIONS = new Set(['observe', 'inspect', 'zoom', 'menus', 'cursor_position', 'move', 'click', 'double_click', 'triple_click', 'drag', 'mouse_down', 'mouse_up', 'scroll', 'type', 'key', 'hold_key', 'clipboard_read', 'clipboard_write', 'wait', 'wait_for', 'open_terminal', 'activate_app', 'batch', 'ask']);
+const ACTIONS = new Set(['observe', 'inspect', 'zoom', 'menus', 'cursor_position', 'move', 'click', 'double_click', 'triple_click', 'drag', 'mouse_down', 'mouse_up', 'scroll', 'type', 'key', 'hold_key', 'clipboard_read', 'clipboard_write', 'wait', 'wait_for', 'open_terminal', 'activate_app', 'batch', 'ask', 'annotate']);
+// What annotate draws on the user's screen (lot 4).
+const ANNOTATION_SHAPES = new Set(['circle', 'box', 'arrow', 'text']);
+const MAX_ANNOTATIONS = 8;
 const ALWAYS_CONFIRM = new Set(['open_terminal']);
 // Actions that point at the screen: their coordinates are in the pixels of
 // the last image the model received.
@@ -190,6 +193,32 @@ function normalizeAction(input) {
         : ((linuxApplications.some((dir) => out.path.startsWith(dir)) && /^[^\0\r\n]+\.desktop$/.test(out.path)) || /^(?:chrome|chromium|firefox|code|terminal|gnome-text-editor|gedit|kate|mousepad|nautilus|dolphin|thunar)(?:\.desktop)?$/i.test(out.path));
     if (!validPath) return null;
   }
+  if (action === 'annotate') {
+    // Draws over the screen (circle, box, arrow, text) without touching what
+    // is under it; `clear` takes everything away.
+    if (input.clear === true) { out.clear = true; return out; }
+    const shapes = Array.isArray(input.shapes) ? input.shapes : input.shape ? [input] : [];
+    if (!shapes.length || shapes.length > MAX_ANNOTATIONS) return null;
+    out.shapes = [];
+    for (const raw of shapes) {
+      const shape = text(raw && raw.shape, 12).toLowerCase();
+      if (!ANNOTATION_SHAPES.has(shape)) return null;
+      const x = finite(raw.x, 0, 20000), y = finite(raw.y, 0, 20000);
+      if (x == null || y == null) return null;
+      const item = { shape, x, y };
+      const width = finite(raw.width, 1, 20000), height = finite(raw.height, 1, 20000);
+      if ((shape === 'circle' || shape === 'box') && width != null && height != null) { item.width = width; item.height = height; }
+      if (shape === 'arrow') {
+        const fromX = finite(raw.from_x, 0, 20000), fromY = finite(raw.from_y, 0, 20000);
+        if (fromX != null && fromY != null) { item.from_x = fromX; item.from_y = fromY; }
+      }
+      const label = text(raw.text, 120).replace(/\s+/g, ' ').trim();
+      if (label) item.text = label;
+      if (shape === 'text' && !item.text) return null;
+      out.shapes.push(item);
+    }
+    out.seconds = finite(input.seconds, 0.5, 30) ?? 5;
+  }
   if (action === 'ask') {
     out.question = text(input.question, 1000); out.options = Array.isArray(input.options) ? input.options.map((v) => text(v, 160)).filter(Boolean).slice(0, 5) : [];
     if (!out.question) return null;
@@ -279,12 +308,14 @@ class AutomationManager {
 
   // `confirmSensitive`: in Auto/Bypass the user handed over the PC and is not
   // asked again by default; this option keeps the confirmations anyway.
-  async start({ userId, permissionMode, confirmSensitive = false, engine = null }) {
+  // `showMe` ("montre-moi"): the agent points things out (annotate) and
+  // explains; it never acts on the desktop in the user's place.
+  async start({ userId, permissionMode, confirmSensitive = false, engine = null, showMe = false }) {
     const platform = desktopLabel();
     if (this.active && ['running', 'waiting_user', 'paused', 'stopping'].includes(this.active.state)) throw new Error(`Une tâche de contrôle ${platform} est déjà active.`);
     const permissions = await this.status();
     if (!permissions.ok) throw new Error(permissions.error || `Pont ${platform} indisponible.`);
-    const session = { id: crypto.randomUUID(), userId, permissionMode, confirmSensitive: confirmSensitive === true, engine: engine === 'powershell' || engine === 'native' ? engine : null, state: 'running', events: [], lastAction: null, question: null, answer: null, answerResolve: null, lastPerception: null, pendingVerification: null, lastCapture: null,
+    const session = { id: crypto.randomUUID(), userId, permissionMode, confirmSensitive: confirmSensitive === true, engine: engine === 'powershell' || engine === 'native' ? engine : null, showMe: showMe === true, state: 'running', events: [], lastAction: null, question: null, answer: null, answerResolve: null, lastPerception: null, pendingVerification: null, lastCapture: null,
       // Stopping aborts this controller (gesture in flight, wait) and calls
       // every stop handler (the agent turn that drives this session).
       controller: new AbortController(), stopHandlers: new Set(), stopping: null,
@@ -570,6 +601,11 @@ class AutomationManager {
       // Questions go through the runtime's own tool, which every surface shows.
       return { name: 'computer', summary: 'computer ask', text: 'computer: pour poser une question à l’utilisateur ou obtenir son accord, utilise l’outil request_user_input : il reste disponible pendant le contrôle du PC.' };
     }
+    if (session.showMe && CHANGING.has(action.action)) {
+      this.record(session, 'show_me_blocked', `computer ${action.action} refusé (mode montre-moi)`, { action: action.action });
+      return { name: 'computer', blocked: true, summary: 'computer mode montre-moi', text: 'computer: mode « montre-moi » actif : l’utilisateur veut voir où agir, pas que tu agisses à sa place. Désigne l’endroit avec annotate (cercle, cadre, flèche, texte) et explique l’étape ; il fera le geste lui-même. Inspecte ensuite pour suivre ce qu’il a fait.' };
+    }
+    if (action.action === 'annotate') return this.annotate(session, action);
     // "Confirm anyway" keeps the confirming modes' guards in Auto/Bypass.
     const autonomous = AUTONOMOUS.has(session.permissionMode) && !session.confirmSensitive;
     if (carriesCardNumber(action)) {
@@ -633,6 +669,38 @@ class AutomationManager {
     const outcome = this.outcome(session, action, result);
     if (!after || outcome.error || outcome.blocked) return outcome;
     return this.withState(session, outcome, after);
+  }
+
+  // Draws on the user's screen, in the pixels of the last image like a click.
+  // The drawing never shows in the captures the model receives.
+  async annotate(session, action) {
+    this.record(session, 'action', `computer annotate${action.clear ? ' (effacer)' : ''}`, action);
+    const request = action.clear ? { action: 'annotate', clear: true } : {
+      action: 'annotate',
+      seconds: action.seconds,
+      shapes: action.shapes.map((shape) => {
+        const mapped = this.toScreenCoordinates(session, { x: shape.x, y: shape.y, ...(shape.width != null ? { width: shape.width, height: shape.height } : {}), ...(shape.from_x != null ? { to_x: shape.from_x, to_y: shape.from_y } : {}) });
+        const out = { shape: shape.shape, x: mapped.x, y: mapped.y };
+        if (mapped.width != null) { out.width = mapped.width; out.height = mapped.height; }
+        if (mapped.to_x != null) { out.from_x = mapped.to_x; out.from_y = mapped.to_y; }
+        if (shape.text) out.text = shape.text;
+        return out;
+      }),
+    };
+    let result;
+    try { result = await this.bridge(request, session); } catch (error) { result = { ok: false, error: error.message }; }
+    if (!result || typeof result !== 'object') result = { ok: false, error: 'computer-bridge-invalid-response' };
+    if (result.error === 'stopped') return this.stoppedResult();
+    if (!result.ok) {
+      const unsupported = /unsupported|inconnu|unknown/i.test(String(result.error || ''));
+      return { name: 'computer', error: true, summary: 'computer annotate indisponible', text: unsupported
+        ? `computer: annotate n’est pas disponible sur ce bureau (${desktopLabel()}). Décris l’endroit avec des mots (position, libellé du contrôle).`
+        : `computer: annotation impossible (${text(result.error, 300)}). Décris l’endroit avec des mots.` };
+    }
+    if (action.clear) return { name: 'computer', summary: 'computer annotate effacé', text: 'Annotations effacées.' };
+    const names = { circle: 'cercle', box: 'cadre', arrow: 'flèche', text: 'texte' };
+    const drawn = action.shapes.map((shape) => `${names[shape.shape]}${shape.text ? ` « ${shape.text} »` : ''}`).join(', ');
+    return { name: 'computer', summary: 'computer annotate', text: `Annotation affichée sur l’écran de l’utilisateur pendant ${action.seconds} s : ${drawn}. Elle n’apparaît pas dans tes captures ; rien n’a été cliqué ni tapé.` };
   }
 
   // The inspection a gesture's `after` (or wait_for) performs: the model's

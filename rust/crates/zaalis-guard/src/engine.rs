@@ -836,11 +836,13 @@ fn is_critical_path(raw: &str) -> bool {
     }
 }
 
-/// Everything but looking: a new gesture is a change until proven otherwise.
+/// Everything but looking (and pointing out, which draws over the screen
+/// without touching what is under it): a new gesture is a change until
+/// proven otherwise.
 fn computer_changes_the_desktop(target: &str) -> bool {
     !matches!(
         target,
-        "observe" | "inspect" | "zoom" | "menus" | "wait" | "cursor_position"
+        "observe" | "inspect" | "zoom" | "menus" | "wait" | "cursor_position" | "annotate"
     )
 }
 
@@ -960,6 +962,8 @@ mod tests {
         assert!(evaluate(PermissionMode::Semi, &request(AccessKind::Computer, "click")).needs_prompt());
         assert!(evaluate(PermissionMode::Semi, &request(AccessKind::Computer, "observe")).is_allow());
         assert!(evaluate(PermissionMode::Semi, &request(AccessKind::Computer, "zoom")).is_allow());
+        // Pointing something out draws over the screen, under nothing.
+        assert!(evaluate(PermissionMode::Semi, &request(AccessKind::Computer, "annotate")).is_allow());
         assert!(evaluate(PermissionMode::Semi, &request(AccessKind::Computer, "triple_click")).needs_prompt());
         assert!(evaluate(PermissionMode::Semi, &request(AccessKind::Computer, "batch")).needs_prompt());
         assert!(evaluate(PermissionMode::Auto, &request(AccessKind::Computer, "type").sensitive(true)).is_allow());

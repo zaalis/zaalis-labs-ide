@@ -47,6 +47,7 @@
 .attach-btn{width:30px;height:30px;display:flex;align-items:center;justify-content:center;border-radius:var(--radius);background:var(--bg-3);border:1px solid var(--border);color:var(--text-1);cursor:pointer;transition:background-color .18s,color .18s,border-color .18s,opacity .18s;}
 .attach-btn:hover{background:var(--bg-hover);color:var(--text-0);}
 .computer-control-btn[aria-pressed="true"]{color:var(--text-0);background:#b76516;border-color:#e4892d;box-shadow:0 0 0 2px rgba(228,137,45,.16);}
+.computer-control-btn[data-mode="show"]{background:#6d3fd1;border-color:#9d6bff;box-shadow:0 0 0 2px rgba(157,107,255,.18);}
 
 /* --- Integrated terminal (real PTY, docked at the bottom of the IDE) ------ */
 .integrated-terminal{

@@ -606,3 +606,63 @@ test('Arrêter pendant une pause libère l’appel en attente', async () => {
   assert.equal((await manager.pause(s)).state, 'stopped');
   assert.equal((await manager.resume(s)).state, 'stopped');
 });
+
+test('annotate : formes validées, coordonnées de la dernière image converties vers l’écran', async () => {
+  assert.equal(normalizeAction({ action: 'annotate', shapes: [] }), null);
+  assert.equal(normalizeAction({ action: 'annotate', shapes: [{ shape: 'star', x: 1, y: 1 }] }), null);
+  assert.equal(normalizeAction({ action: 'annotate', shapes: [{ shape: 'text', x: 1, y: 1 }] }), null, 'a text needs its text');
+  assert.equal(normalizeAction({ action: 'annotate', shapes: Array.from({ length: 9 }, () => ({ shape: 'circle', x: 1, y: 1 })) }), null);
+  assert.deepEqual(normalizeAction({ action: 'annotate', shape: 'box', x: 4, y: 5 }), { action: 'annotate', shapes: [{ shape: 'box', x: 4, y: 5 }], seconds: 5 });
+  assert.deepEqual(normalizeAction({ action: 'annotate', clear: true, shapes: 'ignored' }), { action: 'annotate', clear: true });
+  assert.equal(normalizeAction({ action: 'annotate', shapes: [{ shape: 'circle', x: 1, y: 1 }], seconds: 99 }).seconds, 5);
+
+  const { manager, sent, session: s } = await session({
+    inspect: { ok: true, capture: { x: 100, y: 50, width: 800, height: 600 }, image_width: 400, image_height: 300, image: 'png', foreground: { hwnd: '1' }, ui: { elements: [] }, ocr: [] },
+    annotate: { ok: true },
+  });
+  await manager.execute(s, { action: 'inspect' });
+  const shown = await manager.execute(s, { action: 'annotate', shapes: [
+    { shape: 'circle', x: 10, y: 20, width: 30, height: 40, text: 'Valider' },
+    { shape: 'arrow', x: 50, y: 60, from_x: 0, from_y: 0 },
+  ], seconds: 2 });
+  assert.ok(!shown.error && !shown.blocked, shown.text);
+  assert.match(shown.text, /2 s : cercle « Valider », flèche\. Elle n’apparaît pas dans tes captures/);
+  assert.deepEqual(sent.at(-1), { action: 'annotate', seconds: 2, shapes: [
+    { shape: 'circle', x: 120, y: 90, width: 60, height: 80, text: 'Valider' },
+    { shape: 'arrow', x: 200, y: 170, from_x: 100, from_y: 50 },
+  ] });
+  // Drawing is no gesture: nothing waits to be verified afterwards.
+  assert.equal(s.pendingVerification, null);
+  assert.match((await manager.execute(s, { action: 'annotate', clear: true })).text, /effacées/);
+  assert.deepEqual(sent.at(-1), { action: 'annotate', clear: true });
+});
+
+test('annotate : un bureau qui ne sait pas dessiner le dit, sans faire croire que c’est affiché', async () => {
+  const { manager, session: s } = await session({ annotate: { ok: false, error: 'unsupported-action:annotate' } });
+  const result = await manager.execute(s, { action: 'annotate', shapes: [{ shape: 'circle', x: 1, y: 1 }] });
+  assert.equal(result.error, true);
+  assert.match(result.text, /annotate n’est pas disponible .*Décris l’endroit/);
+});
+
+test('mode « montre-moi » : regarder et désigner, jamais agir à la place de l’utilisateur', async () => {
+  const sent = [];
+  const manager = new AutomationManager({ actionHandler: async (body) => { sent.push(body.action); return body.action === 'inspect' ? { ok: true, capture: { x: 0, y: 0, width: 10, height: 10 }, image_width: 10, image_height: 10, ui: { elements: [] }, ocr: [] } : { ok: true }; } });
+  const s = await manager.start({ userId: 'u', permissionMode: 'bypass', showMe: true });
+  for (const action of [
+    { action: 'click', x: 1, y: 1 }, { action: 'type', text: 'a' }, { action: 'key', key: 'enter' }, { action: 'scroll', dy: 3 },
+    { action: 'drag', x: 1, y: 1, to_x: 2, to_y: 2 }, { action: 'clipboard_write', text: 'a' }, { action: 'activate_app', path: 'notepad' },
+    { action: 'batch', actions: [{ action: 'move', x: 1, y: 1 }] },
+  ]) {
+    const result = await manager.execute(s, action);
+    assert.equal(result.blocked, true, action.action);
+    assert.match(result.text, /montre-moi.*annotate/, action.action);
+  }
+  assert.ok(!(await manager.execute(s, { action: 'inspect' })).blocked);
+  assert.ok(!(await manager.execute(s, { action: 'annotate', shapes: [{ shape: 'box', x: 1, y: 1 }] })).blocked);
+  assert.ok(!(await manager.execute(s, { action: 'cursor_position' })).blocked);
+  assert.deepEqual(sent.filter((name) => !['status', 'overlay_start'].includes(name)), ['inspect', 'annotate', 'cursor_position']);
+  // Without the mode, the same click goes through.
+  await manager.complete(s);
+  const plain = await manager.start({ userId: 'u', permissionMode: 'bypass' });
+  assert.ok(!(await manager.execute(plain, { action: 'click', x: 1, y: 1 })).blocked);
+});

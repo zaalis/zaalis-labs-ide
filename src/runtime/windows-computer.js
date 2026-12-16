@@ -36,6 +36,9 @@ public static class ZaalisOverlayNative {
   [DllImport("user32.dll", SetLastError=true)] public static extern int GetWindowLong(IntPtr hWnd, int nIndex);
   [DllImport("user32.dll", SetLastError=true)] public static extern int SetWindowLong(IntPtr hWnd, int nIndex, int dwNewLong);
   [DllImport("user32.dll", SetLastError=true)] public static extern bool SetWindowPos(IntPtr hWnd, IntPtr insertAfter, int x, int y, int cx, int cy, uint flags);
+  // WDA_EXCLUDEFROMCAPTURE (0x11, Windows 10 2004+) : visible a l'ecran,
+  // absent des captures (celles du modele comprises).
+  [DllImport("user32.dll", SetLastError=true)] public static extern bool SetWindowDisplayAffinity(IntPtr hWnd, uint affinity);
   [DllImport("shcore.dll")] public static extern int SetProcessDpiAwareness(int value);
   [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
 }
@@ -257,6 +260,9 @@ $window.add_SourceInitialized({
   # passer clics et survol, et n'apparait ni dans la barre des taches ni en Alt+Tab.
   $extended = [ZaalisOverlayNative]::GetWindowLong($source.Handle, -20)
   [void][ZaalisOverlayNative]::SetWindowLong($source.Handle, -20, ($extended -bor 0x20 -bor 0x80000))
+  # Le cadre se voyait dans les captures du modele (lot 4 : 33 % de la bordure
+  # de l'image en violet) : il en est exclu, l'utilisateur le voit toujours.
+  [void][ZaalisOverlayNative]::SetWindowDisplayAffinity($source.Handle, 0x11)
   # SWP_NOZORDER (0x4) + SWP_NOACTIVATE (0x10) : on ne fixe que la geometrie.
   [void][ZaalisOverlayNative]::SetWindowPos($source.Handle, [IntPtr]::Zero, $bounds.Left, $bounds.Top, $bounds.Width, $bounds.Height, 0x14)
 }.GetNewClosure())
@@ -303,6 +309,8 @@ $dock.add_SourceInitialized({
   $extended = [ZaalisOverlayNative]::GetWindowLong($source.Handle, -20)
   # WS_EX_NOACTIVATE seulement : la barre doit rester cliquable.
   [void][ZaalisOverlayNative]::SetWindowLong($source.Handle, -20, ($extended -bor 0x8000000))
+  # Hors des captures du modele : il ne doit ni la lire ni viser son bouton.
+  [void][ZaalisOverlayNative]::SetWindowDisplayAffinity($source.Handle, 0x11)
   # Sonde M11 : facteur d'echelle reel de CE moniteur, pour convertir les 320x58
   # unites logiques en pixels physiques attendus par SetWindowPos.
   $scale = $source.CompositionTarget.TransformToDevice.M11
@@ -354,6 +362,230 @@ function stopOverlay() {
     try { overlayProcess.kill(); } catch {}
   }
   overlayProcess = null;
+}
+
+// Annotations (lot 4): circles, boxes, arrows and labels drawn over the
+// user's screen by a resident WPF process (started on the first annotate,
+// then reused: the next drawings show in a few milliseconds). Each drawing is
+// a transparent, click-through, never-activated topmost window excluded from
+// screen captures (SetWindowDisplayAffinity WDA_EXCLUDEFROMCAPTURE), so the
+// model never sees its own marks and the user's clicks go through them.
+// Requests are JSON lines on stdin, answers JSON lines on stdout.
+// ZAALIS_ANNOTATE_CAPTURABLE=1 leaves them in captures (tests check where
+// they land).
+const ANNOTATE_SCRIPT = String.raw`
+$ErrorActionPreference = 'Stop'
+Add-Type -AssemblyName PresentationFramework,PresentationCore,WindowsBase
+Add-Type @'
+using System; using System.Collections.Concurrent; using System.Runtime.InteropServices; using System.Threading;
+public static class ZaalisAnnotate {
+  [DllImport("user32.dll")] public static extern int GetWindowLong(IntPtr h, int i);
+  [DllImport("user32.dll")] public static extern int SetWindowLong(IntPtr h, int i, int v);
+  [DllImport("user32.dll")] public static extern bool SetWindowPos(IntPtr h, IntPtr after, int x, int y, int cx, int cy, uint flags);
+  [DllImport("user32.dll")] public static extern bool SetWindowDisplayAffinity(IntPtr h, uint affinity);
+  [DllImport("user32.dll")] public static extern bool SetProcessDpiAwarenessContext(IntPtr context);
+  [DllImport("user32.dll")] public static extern int GetSystemMetrics(int index);
+  public static readonly ConcurrentQueue<string> Lines = new ConcurrentQueue<string>();
+  public static volatile bool Closed = false;
+  // stdin is read on its own thread: the WPF thread only drains the queue.
+  public static void Listen() {
+    var reader = new Thread(() => {
+      try { string line; while ((line = Console.In.ReadLine()) != null) Lines.Enqueue(line); } catch {}
+      Closed = true;
+    });
+    reader.IsBackground = true; reader.Start();
+  }
+}
+'@
+# Coordonnees en pixels physiques sur chaque ecran, comme le moteur.
+try { [void][ZaalisAnnotate]::SetProcessDpiAwarenessContext([IntPtr](-4)) } catch {}
+[ZaalisAnnotate]::Listen()
+$capturable = $env:ZAALIS_ANNOTATE_CAPTURABLE -eq '1'
+$app = New-Object Windows.Application
+$app.ShutdownMode = 'OnExplicitShutdown'
+$script:windows = New-Object System.Collections.ArrayList
+$violet = [Windows.Media.Color]::FromArgb(255, 179, 108, 255)
+$shade = [Windows.Media.Color]::FromArgb(150, 20, 8, 40)
+
+function Reply($value) { [Console]::Out.WriteLine(($value | ConvertTo-Json -Compress -Depth 4)); [Console]::Out.Flush() }
+
+function Stroke($shape, $color, $width) {
+  $shape.Stroke = New-Object Windows.Media.SolidColorBrush $color
+  $shape.StrokeThickness = $width
+  $shape.StrokeLineJoin = 'Round'; $shape.StrokeStartLineCap = 'Round'; $shape.StrokeEndLineCap = 'Round'
+  $shape
+}
+# Every mark twice: a dark wide stroke under the violet one, readable on light
+# and dark backgrounds alike.
+function Twice($canvas, $make) {
+  foreach ($pass in @(@($shade, 9), @($violet, 4))) { [void]$canvas.Children.Add((Stroke (& $make) $pass[0] $pass[1])) }
+}
+function Label($canvas, $text, $x, $y) {
+  $border = New-Object Windows.Controls.Border
+  $border.Background = New-Object Windows.Media.SolidColorBrush ([Windows.Media.Color]::FromArgb(235, 24, 14, 42))
+  $border.BorderBrush = New-Object Windows.Media.SolidColorBrush $violet
+  $border.BorderThickness = 2; $border.CornerRadius = 8; $border.Padding = '10,5,10,6'
+  $block = New-Object Windows.Controls.TextBlock
+  $block.Text = $text; $block.Foreground = [Windows.Media.Brushes]::White; $block.FontSize = 17; $block.FontWeight = 'SemiBold'
+  $border.Child = $block
+  [Windows.Controls.Canvas]::SetLeft($border, $x); [Windows.Controls.Canvas]::SetTop($border, $y)
+  [void]$canvas.Children.Add($border)
+}
+
+function Clear-All { foreach ($w in @($script:windows)) { try { $w.Close() } catch {} }; $script:windows.Clear() }
+
+# One window per drawing, sized to its shapes (+ room for strokes and labels):
+# canvas units are screen pixels whatever the display scaling, since the
+# canvas is stretched over the window's own pixel size.
+function Show-Drawing($request) {
+  $shapes = @($request.shapes)
+  $pad = 60
+  # A list, not pipeline output: with one shape PowerShell would flatten it.
+  $boxes = New-Object System.Collections.ArrayList
+  foreach ($s in $shapes) {
+    $w = if ($s.width) { [double]$s.width } else { 56 }; $h = if ($s.height) { [double]$s.height } else { 56 }
+    $cx = if ($s.width) { [double]$s.x + $w / 2 } else { [double]$s.x }; $cy = if ($s.height) { [double]$s.y + $h / 2 } else { [double]$s.y }
+    $left = $cx - $w / 2 - 14; $top = $cy - $h / 2 - 14; $right = $cx + $w / 2 + 14; $bottom = $cy + $h / 2 + 14
+    if ($s.shape -eq 'arrow') {
+      $fx = if ($null -ne $s.from_x) { [double]$s.from_x } else { [double]$s.x - 110 }; $fy = if ($null -ne $s.from_y) { [double]$s.from_y } else { [double]$s.y - 110 }
+      $left = [Math]::Min([double]$s.x, $fx); $top = [Math]::Min([double]$s.y, $fy); $right = [Math]::Max([double]$s.x, $fx); $bottom = [Math]::Max([double]$s.y, $fy)
+    }
+    if ($s.shape -eq 'text') { $left = [double]$s.x; $top = [double]$s.y; $right = $left + 20; $bottom = $top + 20 }
+    if ($s.text) { $right = [Math]::Max($right, $left + 14 * $s.text.Length + 40); $bottom = $bottom + 44 }
+    [void]$boxes.Add(@($left, $top, $right, $bottom))
+  }
+  $vx = [ZaalisAnnotate]::GetSystemMetrics(76); $vy = [ZaalisAnnotate]::GetSystemMetrics(77)
+  $vw = [ZaalisAnnotate]::GetSystemMetrics(78); $vh = [ZaalisAnnotate]::GetSystemMetrics(79)
+  $x0 = [int][Math]::Max($vx, ($boxes | ForEach-Object { $_[0] } | Measure-Object -Minimum).Minimum - $pad)
+  $y0 = [int][Math]::Max($vy, ($boxes | ForEach-Object { $_[1] } | Measure-Object -Minimum).Minimum - $pad)
+  $x1 = [int][Math]::Min($vx + $vw, ($boxes | ForEach-Object { $_[2] } | Measure-Object -Maximum).Maximum + $pad)
+  $y1 = [int][Math]::Min($vy + $vh, ($boxes | ForEach-Object { $_[3] } | Measure-Object -Maximum).Maximum + $pad)
+  $areaW = [Math]::Max(1, $x1 - $x0); $areaH = [Math]::Max(1, $y1 - $y0)
+
+  $canvas = New-Object Windows.Controls.Canvas
+  $canvas.Width = $areaW; $canvas.Height = $areaH
+  foreach ($s in $shapes) {
+    $x = [double]$s.x - $x0; $y = [double]$s.y - $y0
+    $w = if ($s.width) { [double]$s.width } else { 56 }; $h = if ($s.height) { [double]$s.height } else { 56 }
+    $cx = if ($s.width) { $x + $w / 2 } else { $x }; $cy = if ($s.height) { $y + $h / 2 } else { $y }
+    $labelX = $cx - $w / 2; $labelY = $cy + $h / 2 + 16
+    switch ($s.shape) {
+      'circle' {
+        $rw = $w / 2 + 12; $rh = $h / 2 + 12
+        Twice $canvas { $e = New-Object Windows.Shapes.Ellipse; $e.Width = 2 * $rw; $e.Height = 2 * $rh; [Windows.Controls.Canvas]::SetLeft($e, $cx - $rw); [Windows.Controls.Canvas]::SetTop($e, $cy - $rh); $e }
+      }
+      'box' {
+        Twice $canvas { $r = New-Object Windows.Shapes.Rectangle; $r.Width = $w + 16; $r.Height = $h + 16; $r.RadiusX = 6; $r.RadiusY = 6; [Windows.Controls.Canvas]::SetLeft($r, $cx - $w / 2 - 8); [Windows.Controls.Canvas]::SetTop($r, $cy - $h / 2 - 8); $r }
+      }
+      'arrow' {
+        $fx = $(if ($null -ne $s.from_x) { [double]$s.from_x } else { [double]$s.x - 110 }) - $x0
+        $fy = $(if ($null -ne $s.from_y) { [double]$s.from_y } else { [double]$s.y - 110 }) - $y0
+        $angle = [Math]::Atan2($y - $fy, $x - $fx); $len = 22
+        $ax = $x - $len * [Math]::Cos($angle - 0.45); $ay = $y - $len * [Math]::Sin($angle - 0.45)
+        $bx = $x - $len * [Math]::Cos($angle + 0.45); $by = $y - $len * [Math]::Sin($angle + 0.45)
+        Twice $canvas { $p = New-Object Windows.Shapes.Polyline; $p.Points = [Windows.Media.PointCollection]::Parse("$fx,$fy $x,$y"); $p }
+        Twice $canvas { $p = New-Object Windows.Shapes.Polyline; $p.Points = [Windows.Media.PointCollection]::Parse("$ax,$ay $x,$y $bx,$by"); $p }
+        $labelX = $fx - 20; $labelY = $fy - 44
+        if ($labelY -lt 0) { $labelY = $fy + 12 }
+      }
+      'text' { $labelX = $x; $labelY = $y }
+    }
+    if ($s.text) { Label $canvas $s.text ([Math]::Max(0, $labelX)) ([Math]::Max(0, $labelY)) }
+  }
+  $view = New-Object Windows.Controls.Viewbox
+  $view.Stretch = 'Fill'; $view.Child = $canvas
+  $window = New-Object Windows.Window
+  $window.WindowStyle = 'None'; $window.AllowsTransparency = $true; $window.Background = [Windows.Media.Brushes]::Transparent
+  $window.ShowInTaskbar = $false; $window.Topmost = $true; $window.ShowActivated = $false; $window.ResizeMode = 'NoResize'
+  $window.IsHitTestVisible = $false; $window.Title = 'zaalis annotation'
+  $window.Left = -32000; $window.Top = -32000; $window.Width = 10; $window.Height = 10
+  $window.Content = $view
+  $window.Opacity = 0
+  $window.add_SourceInitialized({
+    $handle = (New-Object Windows.Interop.WindowInteropHelper $this).Handle
+    # WS_EX_TRANSPARENT | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_LAYERED :
+    # les clics traversent, rien dans la barre des taches ni Alt+Tab.
+    [void][ZaalisAnnotate]::SetWindowLong($handle, -20, ([ZaalisAnnotate]::GetWindowLong($handle, -20) -bor 0x20 -bor 0x80000 -bor 0x8000000 -bor 0x80000))
+    if (-not $capturable) { [void][ZaalisAnnotate]::SetWindowDisplayAffinity($handle, 0x11) }
+    # SWP_NOACTIVATE (0x10) ; HWND_TOPMOST (-1).
+    [void][ZaalisAnnotate]::SetWindowPos($handle, [IntPtr](-1), $x0, $y0, $areaW, $areaH, 0x10)
+  }.GetNewClosure())
+  $window.Show()
+  $handle = (New-Object Windows.Interop.WindowInteropHelper $window).Handle
+  $fade = New-Object Windows.Media.Animation.DoubleAnimation(0.0, 1.0, (New-Object Windows.Duration ([TimeSpan]::FromMilliseconds(140))))
+  $window.BeginAnimation([Windows.Window]::OpacityProperty, $fade)
+  [void]$script:windows.Add($window)
+  $timer = New-Object Windows.Threading.DispatcherTimer
+  $timer.Interval = [TimeSpan]::FromSeconds([Math]::Max(0.5, [Math]::Min(30, [double]$request.seconds)))
+  $timer.add_Tick({ $this.Stop(); try { $window.Close() } catch {}; [void]$script:windows.Remove($window) }.GetNewClosure())
+  $timer.Start()
+  @{ x = $x0; y = $y0; width = $areaW; height = $areaH; hwnd = [string]$handle.ToInt64() }
+}
+
+$pump = New-Object Windows.Threading.DispatcherTimer
+$pump.Interval = [TimeSpan]::FromMilliseconds(15)
+$pump.add_Tick({
+  $line = $null
+  while ([ZaalisAnnotate]::Lines.TryDequeue([ref]$line)) {
+    $request = $null
+    try {
+      $request = $line | ConvertFrom-Json
+      if ($request.clear) { Clear-All; Reply @{ id = $request.id; ok = $true; cleared = $true } }
+      else { $frame = Show-Drawing $request; Reply @{ id = $request.id; ok = $true; window = $frame; capturable = $capturable } }
+    } catch {
+      $id = if ($request) { $request.id } else { $null }
+      Reply @{ id = $id; ok = $false; error = "annotate: $($_.Exception.Message)" }
+    }
+  }
+  if ([ZaalisAnnotate]::Closed) { Clear-All; $app.Shutdown() }
+})
+$pump.Start()
+Reply @{ ready = $true }
+[void]$app.Run()
+`;
+
+let annotator = null;
+// The resident drawing process, started once; null when it cannot start.
+function annotatorProcess() {
+  if (annotator && annotator.child.exitCode == null && !annotator.child.killed) return annotator;
+  const child = spawn('powershell.exe', ['-NoProfile', '-Sta', '-ExecutionPolicy', 'Bypass', '-Command', ANNOTATE_SCRIPT], { stdio: ['pipe', 'pipe', 'ignore'], windowsHide: true });
+  const state = { child, pending: new Map(), nextId: 1, ready: null };
+  state.ready = new Promise((resolve) => { state.markReady = resolve; });
+  child.stdin.on('error', () => {});
+  child.unref(); child.stdin.unref?.(); child.stdout.unref?.();
+  require('readline').createInterface({ input: child.stdout }).on('line', (line) => {
+    let message; try { message = JSON.parse(line.replace(/^\uFEFF/, '')); } catch { return; }
+    if (message.ready) { state.markReady(true); return; }
+    const entry = state.pending.get(message.id);
+    if (entry) { state.pending.delete(message.id); entry(message); }
+  });
+  const gone = () => {
+    if (annotator === state) annotator = null;
+    state.markReady(false);
+    for (const [id, entry] of state.pending) { state.pending.delete(id); entry({ ok: false, error: 'annotate: the drawing process stopped' }); }
+  };
+  child.once('exit', gone); child.once('error', gone);
+  annotator = state;
+  return state;
+}
+
+async function annotate(action) {
+  const state = annotatorProcess();
+  // First drawing: WPF takes a moment to start (about a second).
+  const ready = await Promise.race([state.ready, new Promise((resolve) => setTimeout(() => resolve(false), 15000).unref())]);
+  if (!ready) return { ok: false, error: 'annotate: the drawing process did not start' };
+  const id = state.nextId++;
+  return new Promise((resolve) => {
+    const timer = setTimeout(() => { state.pending.delete(id); resolve({ ok: false, error: 'annotate: no answer' }); }, 10000);
+    state.pending.set(id, (message) => { clearTimeout(timer); delete message.id; resolve(message); });
+    try { state.child.stdin.write(JSON.stringify(action.clear ? { id, clear: true } : { id, shapes: action.shapes, seconds: action.seconds }) + '\n'); }
+    catch { clearTimeout(timer); state.pending.delete(id); resolve({ ok: false, error: 'annotate: the drawing process stopped' }); }
+  });
+}
+
+function stopAnnotator() {
+  if (annotator) { try { annotator.child.kill(); } catch {} }
+  annotator = null;
 }
 
 // The action bridge, run by Windows PowerShell 5.1 for each action.
@@ -1360,7 +1592,8 @@ function nativeFor(action, options) {
 async function call(action, overlayConfig, options = {}) {
   if (process.platform !== 'win32') return { ok: false, error: 'unsupported-platform' };
   if (action && action.action === 'overlay_start') return startOverlay(overlayConfig || {});
-  if (action && action.action === 'overlay_stop') { stopOverlay(); return { ok: true }; }
+  if (action && action.action === 'overlay_stop') { stopOverlay(); stopAnnotator(); return { ok: true }; }
+  if (action && action.action === 'annotate') return annotate(action);
   if (nativeFor(action, options)) {
     const result = await computerd.request(action, { signal: options && options.signal, timeout: timeoutFor(action) });
     // A crash: a read is asked again of PowerShell, a gesture is not (it may
@@ -1404,4 +1637,4 @@ function createWindowsComputerAction({ port, secret }) {
   return function windowsComputerAction(action, options) { return call(action, { port, secret }, options); };
 }
 
-module.exports = { call, createWindowsComputerAction, timeoutFor, BRIDGE_SCRIPT };
+module.exports = { call, createWindowsComputerAction, timeoutFor, BRIDGE_SCRIPT, ANNOTATE_SCRIPT, stopAnnotator };

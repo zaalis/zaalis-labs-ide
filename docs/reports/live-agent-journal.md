@@ -382,3 +382,83 @@ Banc sur le secours PowerShell (`ZAALIS_COMPUTER_ENGINE=powershell`, 1 passage) 
 - Une fenêtre réellement administrateur (`input-blocked-elevated`) : le code est repris du pont, mais pas essayé.
 - Les sessions Windows verrouillées ou le bureau sécurisé (UAC), où `SendInput` est refusé : le contrôle de la réponse est en place, mais pas essayé.
 - Linux et macOS : rien ne change à l'exécution, et le client JS ne démarre le moteur que sous Windows. La crate ne compile son module `win` que sous Windows : `cargo check -p zaalis-computerd --target x86_64-apple-darwin` passe sans avertissement. Linux n'a pas été vérifié : sa cible n'est pas installée ici.
+
+## Lot 4 — annotations à l'écran et mode « montre-moi » (2026-12-16)
+
+### Ce qui a changé
+
+- Nouvelle action `annotate` de l'outil `computer`. C'est une action et non un outil séparé : elle reprend la conversion des coordonnées de la dernière image, la permission `computer` et les plateformes.
+  - Formes (1 à 8 par appel) :
+    - `circle` entoure un cadre `x, y, width, height`, ou un point `x, y` ;
+    - `box` encadre ;
+    - `arrow` pointe sur `x, y` (départ `from_x, from_y` facultatif) ;
+    - `text` affiche une étiquette.
+  - Chaque forme accepte un `text` court (120 caractères). `seconds` règle la durée (5 s par défaut, 30 au plus). `clear: true` efface tout.
+  - Schéma Rust : `annotate` ne peut pas être une étape de `batch`, et `seconds` monte à 30 seulement pour `annotate`.
+  - Garde : `annotate` ne compte pas comme un changement du bureau. Le mode Semi ne demande donc pas d'accord, comme pour `observe`.
+- Dessin sous Windows : un processus WPF permanent (`ANNOTATE_SCRIPT` dans `windows-computer.js`), lancé au premier appel puis réutilisé, qui reçoit du JSON par lignes. Chaque dessin est une fenêtre :
+  - transparente et toujours au premier plan ;
+  - traversée par les clics et jamais activée (`WS_EX_TRANSPARENT | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW`) ;
+  - exclue des captures (`SetWindowDisplayAffinity`, `WDA_EXCLUDEFROMCAPTURE`) ;
+  - dimensionnée en pixels physiques (`PER_MONITOR_AWARE_V2`, canevas étiré sur la taille réelle de la fenêtre) ;
+  - tracée en violet sur un contour sombre, pour rester lisible sur fond clair comme sur fond sombre.
+  - Avec `ZAALIS_ANNOTATE_CAPTURABLE=1`, les dessins restent dans les captures : c'est ce qui permet aux tests de vérifier où ils tombent.
+  - Le processus s'arrête avec le halo (`overlay_stop`). Linux et macOS répondent « annotate n'est pas disponible », et le modèle reçoit la consigne de décrire l'endroit avec des mots.
+- **Halo d'activité : il polluait les captures du modèle.** Mesure faite avant la correction : pendant une tâche, 33 % de la bordure de l'image envoyée au modèle était violette, sur les deux moteurs. Le cadre et la barre « Arrêter le travail » sont maintenant exclus des captures (`WDA_EXCLUDEFROMCAPTURE`). Mesure après : 0 %. La barre en était exclue elle aussi : le modèle ne doit ni la lire ni viser son bouton.
+- Mode « montre-moi » :
+  - le bouton de contrôle du PC a trois états, dans l'ordre des clics : désactivé, contrôle (orange), montre-moi (violet) ;
+  - la requête porte `computerShowMe`, puis `AutomationManager.start({showMe})` ;
+  - tout geste qui modifie le bureau (`CHANGING` : clic, frappe, touches, glisser, molette, presse-papiers en écriture, lancement d'application, `batch`) est refusé, et le message renvoie vers `annotate` ;
+  - regarder, désigner et `cursor_position` restent permis ;
+  - les consignes système du tour décrivent le mode dès le départ ;
+  - textes FR et EN (`locale.js`).
+- README : une ligne.
+
+### Mesures
+
+| | valeur |
+|---|---|
+| premier dessin (démarrage de WPF compris) | 575 à 663 ms |
+| dessins suivants | 57 à 70 ms |
+| centre du cercle (mode capturable) par rapport au centre du bouton « Valider » | 1 px |
+| pixels violets dans la capture, mode normal | 0 |
+| clic de l'utilisateur à travers le dessin | atteint le bouton (`validated` passe à `true`) |
+| bordure violette dans les captures pendant une tâche, avant / après | 33 % / 0 % |
+| banc lot4 | 30/30 ; somme des médianes 12,8 s (lot 3 : 12,9 s) ; 35 tours |
+
+### Tests
+
+- `test/live-agent-annotate.test.js` (nouveau, `ZAALIS_DESKTOP_TESTS=1`) :
+  - en mode montre-moi, un clic de l'IA est refusé, et l'application ne reçoit rien ;
+  - le cercle, dessiné en coordonnées de l'image du modèle, est centré sur « Valider » à ±4 px près ;
+  - une étiquette s'affiche sous le bouton ;
+  - `clear` efface tout ;
+  - une flèche part bien du coin indiqué ;
+  - en mode normal, aucun pixel violet dans la capture, et le clic traverse le dessin ;
+  - halo et barre absents des captures, sur les deux moteurs.
+  - **2/2 réussis.**
+- `test/automation-manager.test.js` (+3) :
+  - validation des formes, conversion vers l'écran (échelle et origine de la capture), `clear` ;
+  - message honnête quand le bureau ne sait pas dessiner ;
+  - mode montre-moi : 8 gestes refusés, regarder et désigner permis.
+- Rust :
+  - schéma : `annotate` est proposé, mais pas comme étape de `batch`, et les limites sont vérifiées ;
+  - `annotate` n'est pas sensible ;
+  - garde : `annotate` est permis en mode Semi.
+- Interface vérifiée dans le serveur de démonstration : les trois états du bouton, ses titres, ses couleurs (orange, puis violet) et les messages affichés.
+- Tests de bureau, tous en série : **9/9**.
+- Suites :
+  - `cargo test --workspace` : 551 réussis, 0 échec, 8 ignorés ;
+  - `npm test` : 313 tests, 299 réussis, 12 ignorés, 2 échecs. Ce sont les deux mêmes qu'au lot 3, liés à l'environnement : la compétence Opale, et la variable `ZAALIS_AGENTD_PATH`.
+
+### « Validé quand »
+
+- L'entourage tombe sur le bon bouton : **oui**, mesuré à 1 px près dans une capture faite exprès en mode capturable.
+- Il n'apparaît pas dans la capture : **oui**, 0 pixel violet, sur les deux moteurs.
+
+### Non vérifié
+
+- **La visibilité réelle pour l'utilisateur** : aucune capture ne peut la montrer, puisque l'exclusion vaut pour toutes les captures, y compris celles des outils d'enregistrement d'écran et de partage. C'est un essai manuel : les annotations doivent être visibles à l'écran, et absentes d'une capture Win+Maj+S.
+- L'affichage à 150 % et sur deux écrans : le code travaille en pixels physiques, mais seulement vérifié sur l'écran unique de ce PC (4K à 100 %).
+- Le mode montre-moi avec un vrai modèle : seuls le refus des gestes et les consignes sont testés, pas la qualité des explications.
+- Conséquence de l'exclusion : les annotations n'apparaissent pas non plus dans un partage d'écran (Teams, OBS). C'est voulu pour le modèle, mais à savoir.
