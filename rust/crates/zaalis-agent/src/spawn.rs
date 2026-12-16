@@ -7,7 +7,7 @@ use std::path::Path;
 use std::sync::{Arc, Weak};
 use tokio_util::sync::CancellationToken;
 use zaalis_core::{
-    now_ms, AccessKind, AgentId, AgentNode, AgentState, Budget, ModelBinding, PermissionSet,
+    now_ms, AccessKind, AgentId, AgentNode, AgentState, Budget, PermissionSet,
     Result, RoleSpec, Workspace as AgentWorkspace, ZaalisError,
 };
 use zaalis_fs::{read_text, Transaction, Workspace, ALWAYS_SKIPPED_DIRS};
@@ -41,20 +41,37 @@ impl NativeSpawnTool {
     }
 }
 
+/// Unknown keys are ignored rather than refused: a small model that adds a
+/// `title` or `description` should still get its sub-agent.
 #[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
 struct SpawnInput {
+    #[serde(alias = "prompt", alias = "task")]
     objective: String,
     #[serde(default)]
     background: bool,
     #[serde(default)]
     role: Option<RoleSpec>,
-    #[serde(default)]
-    model: Option<ModelBinding>,
-    #[serde(default)]
+    /// Accepted for compatibility but never used: a sub-agent always runs on
+    /// its parent's provider and model (see `prepare_child`).
+    #[serde(default, rename = "model")]
+    _model: Option<Value>,
+    /// Narrowed by the parent's set anyway; a malformed value (`{}`, a string)
+    /// falls back to the parent's instead of failing the whole call.
+    #[serde(default, deserialize_with = "lenient")]
     permissions: Option<PermissionSet>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "lenient")]
     budget: Option<Budget>,
+}
+
+/// An optional field read leniently: a value that does not match its type is
+/// treated as absent, so the default derived from the parent applies.
+fn lenient<'de, D, T>(deserializer: D) -> std::result::Result<Option<T>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: serde::de::DeserializeOwned,
+{
+    let value = Option::<Value>::deserialize(deserializer)?;
+    Ok(value.and_then(|value| serde_json::from_value(value).ok()))
 }
 
 #[derive(Debug, Deserialize)]
@@ -73,12 +90,11 @@ const MAX_REVIEWED_REPORT_CHARS: usize = 12_000;
 
 fn child_properties() -> Value {
     json!({
-        "objective":{"type":"string"},
-        "role":{"type":"object","properties":{
+        "objective":{"type":"string","description":"Tâche complète et autonome du sous-agent."},
+        "role":{"type":"object","description":"Rôle du sous-agent ; name est déduit de label s'il manque.","properties":{
             "name":{"type":"string"},"label":{"type":"string"},
             "instructions":{"type":"string"},"mutating":{"type":"boolean"}
-        },"required":["name","label"],"additionalProperties":false},
-        "model":{"type":"object"},
+        },"required":["label"],"additionalProperties":false},
         "permissions":{"type":"object"},
         "budget":{"type":"object"}
     })
@@ -117,7 +133,10 @@ async fn prepare_child(
             .with_label("Sous-agent")
             .with_instructions("Rends un rapport concis et vérifiable au parent.")
     });
-    let model = args.model.unwrap_or_else(|| parent.model.inherited());
+    // A sub-agent runs on exactly the parent's provider, model and reasoning,
+    // local (GGUF, Ollama) or cloud alike: a model cannot move work to another
+    // provider, and the child reaches the same tool registry as its parent.
+    let model = parent.model.inherited();
     let permissions = args
         .permissions
         .unwrap_or_else(|| parent.permissions.clone());
@@ -369,7 +388,6 @@ impl BatchReview {
 }
 
 #[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
 struct BatchInput {
     tasks: Vec<SpawnInput>,
     #[serde(default)]
@@ -415,7 +433,7 @@ fn reviewer_input(label: &str, objective: String) -> SpawnInput {
                 .with_label(label)
                 .with_instructions(REVIEW_INSTRUCTIONS),
         ),
-        model: None,
+        _model: None,
         // Intersected with the parent's: a reviewer can read and verify, never
         // change the project.
         permissions: Some(PermissionSet::read_only()),
@@ -808,7 +826,7 @@ mod tests {
     use super::*;
     use std::process::Command;
     use tempfile::TempDir;
-    use zaalis_core::{PermissionMode, ProviderId, SessionId};
+    use zaalis_core::{ModelBinding, PermissionMode, ProviderId, SessionId};
 
     fn git(root: &Path, args: &[&str]) {
         let output = Command::new("git")

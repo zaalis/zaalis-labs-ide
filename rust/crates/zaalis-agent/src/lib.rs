@@ -197,6 +197,7 @@ mod tests {
         }
         let mut tools = ToolRuntime::new(Guard::new());
         register_filesystem_tools(&mut tools).expect("tools");
+        zaalis_tools::register_todo_tool(&mut tools).expect("todo tool");
         let config = SessionConfig::new(workspace, mode);
         Fixture {
             _dir: dir,
@@ -1219,6 +1220,100 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_small_model_batch_without_role_names_runs_on_the_parent_model() {
+        let text = |value: &str| {
+            vec![
+                TurnEvent::TextDelta { text: value.into() },
+                TurnEvent::Completed { reason: StopReason::EndTurn },
+            ]
+        };
+        // The exact shape a q4 GGUF model sent: roles with a label but no
+        // name, plus keys and a model the schema does not ask for.
+        let provider = Arc::new(ScriptedProvider::new(
+            ProviderId::Mistral,
+            vec![
+                vec![
+                    TurnEvent::ToolCallCompleted {
+                        call: ProviderToolCall {
+                            id: "batch_gguf".into(),
+                            name: "spawn_agents".into(),
+                            arguments: serde_json::json!({
+                                "tasks":[
+                                    {"objective":"Rassemble la documentation","title":"Docs",
+                                     "role":{"label":"Researcher","instructions":"Cherche les sources."},
+                                     "model":{"provider":"openai","model":"gpt-x"},"budget":{}},
+                                    {"prompt":"Analyse les formats de fichiers","role":"Reverse Engineer"}
+                                ]
+                            }),
+                        },
+                    },
+                    TurnEvent::Completed { reason: StopReason::ToolUse },
+                ],
+                text("Rapport enfant"),
+                text("Rapport enfant"),
+                text("Conclusion du parent"),
+            ],
+        ));
+        let fixture = fixture(SessionRunMode::Chat, vec![provider.clone()]);
+        let parent = fixture
+            .session
+            .add_root(node(&fixture.session, ProviderId::Mistral, PermissionMode::Bypass))
+            .await
+            .unwrap();
+        fixture.session.run_turn("Lance des sous-agents").await.unwrap();
+
+        let tree = fixture.session.tree().await;
+        let parent_model = tree.iter().find(|agent| agent.id == parent).unwrap().model.clone();
+        let children: Vec<_> = tree
+            .iter()
+            .filter(|agent| agent.parent_id.as_ref() == Some(&parent))
+            .collect();
+        assert_eq!(children.len(), 2, "both sub-agents start");
+        assert!(children.iter().all(|agent| matches!(agent.state, zaalis_core::AgentState::Done)));
+        assert!(children.iter().any(|agent| agent.role.name == "researcher" && agent.role.label == "Researcher"));
+        assert!(children.iter().any(|agent| agent.objective == "Analyse les formats de fichiers"));
+        for child in &children {
+            assert_eq!(child.model.provider, parent_model.provider);
+            assert_eq!(child.model.model, parent_model.model);
+        }
+    }
+
+    #[tokio::test]
+    async fn the_same_failing_call_repeated_ends_the_turn() {
+        let failing = || {
+            vec![
+                TurnEvent::ToolCallCompleted {
+                    call: ProviderToolCall {
+                        id: format!("loop_{}", zaalis_core::now_ms()),
+                        name: "spawn_agent".into(),
+                        arguments: serde_json::json!({"role":{"label":"Docs"}}),
+                    },
+                },
+                TurnEvent::Completed { reason: StopReason::ToolUse },
+            ]
+        };
+        let provider = Arc::new(ScriptedProvider::new(
+            ProviderId::Mistral,
+            (0..6).map(|_| failing()).collect(),
+        ));
+        let fixture = fixture(SessionRunMode::Chat, vec![provider.clone()]);
+        fixture
+            .session
+            .add_root(node(&fixture.session, ProviderId::Mistral, PermissionMode::Bypass))
+            .await
+            .unwrap();
+        fixture.session.run_turn("Lis le fichier").await.unwrap();
+
+        let requests = provider.requests.lock().expect("requests lock");
+        assert_eq!(requests.len(), 3, "stops after three identical failures");
+        let last = format!("{:?}", requests[2].messages);
+        assert!(last.contains("arguments invalides pour l'outil « spawn_agent » : missing field `objective`"), "{last}");
+        drop(requests);
+        assert_eq!(fixture.session.tree().await.len(), 1, "no phantom sub-agent");
+        assert!(last.contains("Ne le renvoie pas tel quel"), "{last}");
+    }
+
+    #[tokio::test]
     async fn spawn_agents_rejects_oversized_batches_and_background_review() {
         let fixture = fixture(SessionRunMode::Chat, vec![]);
         let parent = fixture
@@ -1509,13 +1604,14 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn an_announced_action_without_a_call_is_nudged_once() {
+    async fn an_announced_action_is_nudged_once_per_stretch_without_a_call() {
         let provider = Arc::new(ScriptedProvider::new(
             ProviderId::Gguf,
             vec![
                 turn(vec![text("Je vais analyser le projet.\n\nCommençons par lister le dossier principal.")], StopReason::EndTurn),
                 turn(vec![read_call()], StopReason::ToolUse),
                 turn(vec![text("Je vais maintenant lire la suite.")], StopReason::EndTurn),
+                turn(vec![text("Je vais encore lire la suite.")], StopReason::EndTurn),
             ],
         ));
         let fixture = fixture(SessionRunMode::Chat, vec![provider.clone()]);
@@ -1523,19 +1619,24 @@ mod tests {
         fixture.session.run_turn("analyse et dit moi que contien le projet").await.unwrap();
 
         let requests = provider.requests.lock().expect("requests");
-        // Nudged after the first announcement only: the second one ends the turn.
-        assert_eq!(requests.len(), 3);
+        // A tool call between two announcements re-arms the nudge; two
+        // announcements in a row without a call end the turn.
+        assert_eq!(requests.len(), 4);
         assert!(last_user_text(&requests[1]).contains("annoncé une action sans l'exécuter"));
-        let nudges = requests[2].messages.iter().filter(|message| matches!(message,
+        assert!(last_user_text(&requests[3]).contains("annoncé une action sans l'exécuter"));
+        let nudges = requests[3].messages.iter().filter(|message| matches!(message,
             Message::User { text, .. } if text.contains("annoncé une action"))).count();
-        assert_eq!(nudges, 1);
+        assert_eq!(nudges, 2);
     }
 
     #[tokio::test]
-    async fn a_model_with_native_tools_is_never_nudged() {
+    async fn a_model_with_native_tools_gets_a_native_nudge() {
         let provider = Arc::new(ScriptedProvider::new(
             ProviderId::Mistral,
-            vec![turn(vec![text("Je vais lister le dossier.")], StopReason::EndTurn)],
+            vec![
+                turn(vec![text("Je vais lister le dossier.")], StopReason::EndTurn),
+                turn(vec![text("Le dossier contient trois fichiers.")], StopReason::EndTurn),
+            ],
         ));
         let fixture = fixture(SessionRunMode::Chat, vec![provider.clone()]);
         fixture
@@ -1544,7 +1645,71 @@ mod tests {
             .await
             .unwrap();
         fixture.session.run_turn("Liste le dossier").await.unwrap();
-        assert_eq!(provider.requests.lock().expect("requests").len(), 1);
+        let requests = provider.requests.lock().expect("requests");
+        assert_eq!(requests.len(), 2);
+        let nudge = last_user_text(&requests[1]);
+        assert!(nudge.contains("appelle-le maintenant"));
+        assert!(!nudge.contains("tool_call"));
+    }
+
+    fn todo_call(id: &str, status: &str) -> TurnEvent {
+        TurnEvent::ToolCallCompleted {
+            call: ProviderToolCall {
+                id: id.into(),
+                name: "todo".into(),
+                arguments: serde_json::json!({"items":[
+                    {"id":"1","text":"Écrire le module","status":"completed"},
+                    {"id":"2","text":"Lancer les tests","status":status}
+                ]}),
+            },
+        }
+    }
+
+    #[tokio::test]
+    async fn stopping_with_open_todos_relaunches_the_model() {
+        let provider = Arc::new(ScriptedProvider::new(
+            ProviderId::Mistral,
+            vec![
+                turn(vec![todo_call("todo-1", "pending")], StopReason::ToolUse),
+                turn(vec![text("Le module est écrit.")], StopReason::EndTurn),
+                turn(vec![todo_call("todo-2", "completed")], StopReason::ToolUse),
+                turn(vec![text("Tout est fait et testé.")], StopReason::EndTurn),
+            ],
+        ));
+        let fixture = fixture(SessionRunMode::Chat, vec![provider.clone()]);
+        fixture
+            .session
+            .add_root(node(&fixture.session, ProviderId::Mistral, PermissionMode::Bypass))
+            .await
+            .unwrap();
+        fixture.session.run_turn("Écris le module et teste-le").await.unwrap();
+        let requests = provider.requests.lock().expect("requests");
+        // Relaunched once for the open item, then ends once the list is done.
+        assert_eq!(requests.len(), 4);
+        let reminder = last_user_text(&requests[2]);
+        assert!(reminder.contains("1 étape(s) non terminée(s)"));
+        assert!(reminder.contains("Lancer les tests"));
+    }
+
+    #[tokio::test]
+    async fn open_todos_relaunch_at_most_twice_in_a_row() {
+        let provider = Arc::new(ScriptedProvider::new(
+            ProviderId::Mistral,
+            vec![
+                turn(vec![todo_call("todo-1", "pending")], StopReason::ToolUse),
+                turn(vec![text("Arrêt.")], StopReason::EndTurn),
+                turn(vec![text("Toujours arrêté.")], StopReason::EndTurn),
+                turn(vec![text("Bloqué : pas d'environnement de test.")], StopReason::EndTurn),
+            ],
+        ));
+        let fixture = fixture(SessionRunMode::Chat, vec![provider.clone()]);
+        fixture
+            .session
+            .add_root(node(&fixture.session, ProviderId::Mistral, PermissionMode::Bypass))
+            .await
+            .unwrap();
+        fixture.session.run_turn("Écris le module et teste-le").await.unwrap();
+        assert_eq!(provider.requests.lock().expect("requests").len(), 4);
     }
 
     #[test]

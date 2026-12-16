@@ -6,7 +6,7 @@
     <title>zaalis IDE</title>
     <meta name="description" content="zaalis IDE - Multi-AI Development Environment">
     <link rel="stylesheet" href="base.css?v=20261015.7">
-    <link rel="stylesheet" href="app.css?v=20261119.2">
+    <link rel="stylesheet" href="app.css?v=20261119.3">
     <link rel="stylesheet" href="workspace.css?v=20261118.1">
     <link rel="stylesheet" href="collaboration.css?v=20261015.7">
     <link rel="stylesheet" href="timeline.css?v=20261119.1">
@@ -857,6 +857,7 @@
                     <h3 id="account-subscriptions-title">Compatibles abonnement</h3>
                     <p class="form-hint">Connectez votre compte directement sur le site du fournisseur. L’IDE garde les jetons chiffrés sur ce PC et affiche les modèles après la connexion. L’accès dépend du forfait et des droits accordés par le fournisseur.</p>
                     <div id="account-subscriptions" class="account-subscriptions"></div>
+                    <div id="vertex-subscription" class="account-subscriptions"></div>
                 </section>
 
                 <section class="settings-card settings-pane" data-settings-pane="skills">
@@ -994,6 +995,17 @@
                             <option value="20">20</option>
                             <option value="35">35</option>
                             <option value="50">50</option>
+                        </select>
+                    </div>
+                    <div class="form-group settings-row-group">
+                        <div class="settings-row-copy">
+                            <label for="gguf-tools-select" data-i18n="settings-gguf-tools-label">Appels d'outils GGUF</label>
+                            <p data-i18n="settings-gguf-tools-hint">Auto : appels natifs si le modèle chargé les prend en charge, sinon protocole texte. Les modèles cloud ne sont pas concernés.</p>
+                        </div>
+                        <select id="gguf-tools-select">
+                            <option value="auto" data-i18n="settings-gguf-tools-auto">Auto (recommandé)</option>
+                            <option value="native" data-i18n="settings-gguf-tools-native">Natif (forcé)</option>
+                            <option value="text" data-i18n="settings-gguf-tools-text">Texte JSON (forcé)</option>
                         </select>
                     </div>
                     <input type="hidden" id="ollama-url" value="http://127.0.0.1:11434">
@@ -1527,7 +1539,7 @@
 
 <script src="catalog.js?v=1.0.17"></script>
 <script src="help.js?v=1.0.17"></script>
-<script src="script/state.js?v=1.0.17" defer></script>
+<script src="script/state.js?v=1.0.17-20261120" defer></script>
 <script src="script/locale.js?v=1.0.17" defer></script>
 <script src="script/ui.js?v=1.0.17" defer></script>
 <script src="script/commands.js?v=20261027.1" defer></script>
@@ -1539,7 +1551,7 @@
 <script src="script/ai.js?v=1.0.17" defer></script>
 <script src="script/remote.js?v=20261015.7" defer></script>
 <script src="script/ui-foundation.js?v=20261015.7" defer></script>
-<script src="script/main.js?v=1.0.17" defer></script>
+<script src="script/main.js?v=1.0.17-20261120" defer></script>
 <script src="script/agent-catalog.js?v=20261015.7" defer></script>
 <link rel="stylesheet" href="vendor/xterm/xterm.css">
 <link rel="stylesheet" href="vm.css?v=20261112.1">
@@ -1552,9 +1564,9 @@
 <script src="script/correction-memory.js?v=20261015.7" defer></script>
 <script src="script/agent-activity.js?v=20261118.1" defer></script>
 <script src="script/action-menu.js?v=20261119.1" defer></script>
-<script src="script/workspace.js?v=1.0.17" defer></script>
+<script src="script/workspace.js?v=1.0.17-20261120" defer></script>
 <script src="script/conversation-actions.js?v=20261015.7" defer></script>
-<script src="script/task-center.js?v=20261115.1" defer></script>
+<script src="script/task-center.js?v=20261120.1" defer></script>
 <link rel="stylesheet" href="profile-integrations.css?v=20261015.7">
 <script src="script/integrations.js?v=20261118.1" defer></script>
 <script src="script/messengers.js?v=20261015.7" defer></script>
@@ -1564,7 +1576,9 @@
 <link rel="stylesheet" href="interaction-polish.css?v=20261015.7">
 <link rel="stylesheet" href="model-picker.css?v=20261111.1">
 <script src="script/settings-layout.js?v=20261113.1" defer></script>
-<script src="script/settings-persistence.js?v=20261119.1" defer></script>
+<script src="script/settings-persistence.js?v=20261120.1" defer></script>
+<link rel="stylesheet" href="memory-transfer.css?v=20261120.1">
+<script src="script/memory-transfer.js?v=20261120.1" defer></script>
 <script src="script/auth-backdrop.js?v=20261119.2" defer></script>
 <script src="script/inline-approval.js?v=20261015.7" defer></script>
 <script src="script/command-palette.js?v=20261015.7" defer></script>
@@ -1578,6 +1592,9 @@
 <script src="script/chat-simple.js?v=20261110.1" defer></script>
 <link rel="stylesheet" href="glyphes-launcher.css?v=20261122.1">
 <script src="script/glyphes-launcher.js?v=20261119.1" defer></script>
-<link rel="stylesheet" href="workspace-polish.css?v=20261115.1">
+<link rel="stylesheet" href="workspace-polish.css?v=20261120.1">
+<link rel="stylesheet" href="workbench.css?v=20261130">
+<script src="script/colony.js?v=20261130" defer></script>
+<script src="script/workbench.js?v=20261130" defer></script>
 </body>
 </html>

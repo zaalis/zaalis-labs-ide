@@ -43,6 +43,12 @@ static const wchar_t* SERVER_EXE   = L"zaalis-server.exe";
 
 static ComPtr<ICoreWebView2Controller> g_controller;
 static ComPtr<ICoreWebView2>           g_webview;
+static ComPtr<ICoreWebView2Environment> g_environment;
+static ComPtr<ICoreWebView2Controller> g_editorController;
+static ComPtr<ICoreWebView2> g_editorView;
+static HWND g_editor = nullptr;
+static HWND g_main = nullptr;
+static std::wstring g_editorRequest;
 static HANDLE                          g_job = nullptr;
 
 static void ReportNativeCapabilities() {
@@ -143,6 +149,92 @@ static bool WaitForServer(int timeoutMs) {
     return up;
 }
 
+static bool g_editorClosing = false;
+static LRESULT CALLBACK EditorWndProc(HWND hwnd, UINT msg, WPARAM w, LPARAM l) {
+    if (msg == WM_SIZE && g_editorController) {
+        RECT bounds; GetClientRect(hwnd, &bounds);
+        g_editorController->put_Bounds(bounds);
+        return 0;
+    }
+    if (msg == WM_CLOSE && g_editorView) {
+        if (g_editorClosing) return 0;
+        g_editorClosing = true;
+        const HRESULT result = g_editorView->ExecuteScript(
+            L"typeof state !== 'undefined' && Object.values(state.openFiles).some(file => file.unsaved)",
+            Callback<ICoreWebView2ExecuteScriptCompletedHandler>(
+                [hwnd](HRESULT result, LPCWSTR value) -> HRESULT {
+                    g_editorClosing = false;
+                    if (g_editor != hwnd) return S_OK;
+                    const bool dirty = SUCCEEDED(result) && value && std::wstring(value) == L"true";
+                    if (!dirty || MessageBoxW(hwnd, L"Des fichiers ne sont pas enregistrés. Fermer l’éditeur ?",
+                            L"Zaalis Labs Éditeur", MB_ICONWARNING | MB_YESNO | MB_DEFBUTTON2) == IDYES) DestroyWindow(hwnd);
+                    return S_OK;
+                }).Get());
+        if (SUCCEEDED(result)) return 0;
+        g_editorClosing = false;
+    }
+    if (msg == WM_DESTROY) {
+        if (g_editorController) g_editorController->Close();
+        g_editorView.Reset();
+        g_editorController.Reset();
+        g_editor = nullptr;
+        if (g_main && !IsWindowVisible(g_main)) DestroyWindow(g_main);
+        return 0;
+    }
+    return DefWindowProcW(hwnd, msg, w, l);
+}
+
+static void OpenEditor(const std::wstring& query) {
+    if (!g_environment || query.size() > 32768 ||
+        query.find_first_not_of(L"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789%&=+._~-*") != std::wstring::npos) return;
+    g_editorRequest = query;
+    if (g_editor) {
+        ShowWindow(g_editor, IsIconic(g_editor) ? SW_RESTORE : SW_SHOW);
+        SetForegroundWindow(g_editor);
+        if (g_editorView) g_editorView->PostWebMessageAsString(query.c_str());
+        return;
+    }
+    const HINSTANCE instance = GetModuleHandleW(nullptr);
+    WNDCLASSW wc = {};
+    wc.lpfnWndProc = EditorWndProc;
+    wc.hInstance = instance;
+    wc.lpszClassName = L"ZaalisEditorWindow";
+    wc.hIcon = LoadIconW(instance, MAKEINTRESOURCEW(1));
+    wc.hCursor = LoadCursor(nullptr, IDC_ARROW);
+    RegisterClassW(&wc);
+    const HWND editor = g_editor = CreateWindowExW(0, wc.lpszClassName, L"Zaalis Labs Éditeur",
+        WS_OVERLAPPEDWINDOW, CW_USEDEFAULT, CW_USEDEFAULT, 1200, 800, nullptr, nullptr, instance, nullptr);
+    if (!editor) return;
+    BOOL dark = TRUE;
+    DwmSetWindowAttribute(editor, DWMWA_USE_IMMERSIVE_DARK_MODE, &dark, sizeof(dark));
+    ShowWindow(editor, SW_SHOW);
+    const HRESULT result = g_environment->CreateCoreWebView2Controller(editor,
+        Callback<ICoreWebView2CreateCoreWebView2ControllerCompletedHandler>(
+            [editor](HRESULT, ICoreWebView2Controller* controller) -> HRESULT {
+                if (g_editor != editor) { if (controller) controller->Close(); return S_OK; }
+                if (!controller) { DestroyWindow(editor); return S_OK; }
+                g_editorController = controller;
+                controller->get_CoreWebView2(&g_editorView);
+                RECT bounds; GetClientRect(editor, &bounds); controller->put_Bounds(bounds);
+                EventRegistrationToken token;
+                g_editorView->add_WebMessageReceived(Callback<ICoreWebView2WebMessageReceivedEventHandler>(
+                    [](ICoreWebView2*, ICoreWebView2WebMessageReceivedEventArgs* args) -> HRESULT {
+                        LPWSTR source = nullptr, message = nullptr;
+                        args->get_Source(&source);
+                        if (source && IsAppSource(source) && SUCCEEDED(args->TryGetWebMessageAsString(&message)) &&
+                            message && std::wstring(message) == L"show-ide" && g_main) {
+                            ShowWindow(g_main, IsIconic(g_main) ? SW_RESTORE : SW_SHOW);
+                            SetForegroundWindow(g_main);
+                        }
+                        CoTaskMemFree(source); CoTaskMemFree(message);
+                        return S_OK;
+                    }).Get(), &token);
+                g_editorView->Navigate((APP_URL + L"/?surface=editor&" + g_editorRequest).c_str());
+                return S_OK;
+            }).Get());
+    if (FAILED(result)) DestroyWindow(editor);
+}
+
 static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM w, LPARAM l) {
     switch (msg) {
     case WM_SIZE:
@@ -160,7 +252,11 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM w, LPARAM l) {
         ZaalisBrowser::UpdateDpi();
         return 0;
     }
+    case WM_CLOSE:
+        if (g_editor) { ShowWindow(hwnd, SW_HIDE); return 0; }
+        break;
     case WM_DESTROY:
+        g_main = nullptr;
         ZaalisBrowser::Shutdown();
         if (g_controller) g_controller->Close();
         g_webview.Reset();
@@ -208,6 +304,7 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int) {
         0, wc.lpszClassName, WINDOW_TITLE, WS_OVERLAPPEDWINDOW,
         CW_USEDEFAULT, CW_USEDEFAULT, 1280, 800,
         nullptr, nullptr, hInst, nullptr);
+    g_main = hwnd;
 
     // Match the title bar to the IDE's dark background (Windows 10 2004+/11).
     BOOL dark = TRUE;
@@ -227,6 +324,7 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int) {
         Callback<ICoreWebView2CreateCoreWebView2EnvironmentCompletedHandler>(
             [hwnd](HRESULT, ICoreWebView2Environment* env) -> HRESULT {
                 if (!env) return S_OK;
+                g_environment = env;
                 env->CreateCoreWebView2Controller(hwnd,
                     Callback<ICoreWebView2CreateCoreWebView2ControllerCompletedHandler>(
                         [hwnd](HRESULT, ICoreWebView2Controller* controller) -> HRESULT {
@@ -262,6 +360,14 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int) {
                                         bool trusted = source && IsAppSource(source);
                                         CoTaskMemFree(source);
                                         if (!trusted) return S_OK;
+                                        LPWSTR message = nullptr;
+                                        if (SUCCEEDED(args->TryGetWebMessageAsString(&message)) && message) {
+                                            const std::wstring command(message);
+                                            CoTaskMemFree(message);
+                                            const std::wstring prefix = L"open-editor:";
+                                            if (command.rfind(prefix, 0) == 0) OpenEditor(command.substr(prefix.size()));
+                                            return S_OK;
+                                        }
                                         LPWSTR json = nullptr;
                                         if (SUCCEEDED(args->get_WebMessageAsJson(&json)) && json) {
                                             ZaalisBrowser::Dispatch(json);
@@ -306,6 +412,7 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int) {
 
     // 5) Closing the job kills the server (also happens on process exit).
     if (g_job) CloseHandle(g_job);
+    g_environment.Reset();
     CoUninitialize();
     return 0;
 }

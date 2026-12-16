@@ -738,7 +738,7 @@ async function handleRustInteractiveEvent(event) {
         body = { kind: 'clarification', answers };
     } else if (event.type === 'budget_required') {
         const allow = await requestApproval(lang === 'en' ? 'The agent budget is exhausted. Continue?' : "Le budget de l'agent est atteint. Continuer ?", event.limit || '', { host: event.approvalHost });
-        body = { kind: 'budget', stop: !allow, additionalTokens: allow ? 50000 : undefined };
+        body = { kind: 'budget', stop: !allow };
     }
     if (!body) return;
     const response = await fetch('/api/rust-core/decision', {

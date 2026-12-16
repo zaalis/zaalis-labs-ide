@@ -2559,11 +2559,11 @@ async function terminalDecision(event) {
   if (process.stdin.isTTY) {
     if (inputMode === 'answering') {
       decisionActive = true; boxActive = false;
-      const chosen = await rawSelect({title:event.summary || event.content || 'Prolonger le budget de 10 000 tokens ?',items:[{label:'Refuser'},{label:'Autoriser une fois'}]});
+      const chosen = await rawSelect({title:event.summary || event.content || 'Le budget est atteint. Continuer ?',items:[{label:'Refuser'},{label:'Autoriser une fois'}]});
       allow = chosen === 1; decisionActive = false; boxActive = true; repaint();
     } else allow = /^o(ui)?$/i.test((await prompt((event.summary || event.content || 'Prolonger le budget ?')+' [o/n] ')).trim());
   }
-  const r = await authed('POST','/api/rust-core/decision',{sessionId:event.sessionId,requestId:event.requestId,kind,allow,scope:'once',additionalTokens:allow?10000:undefined,stop:!allow});
+  const r = await authed('POST','/api/rust-core/decision',{sessionId:event.sessionId,requestId:event.requestId,kind,allow,scope:'once',stop:!allow});
   if(r.status!==200) throw new Error(r.json?.error || 'Décision refusée');
 }
 

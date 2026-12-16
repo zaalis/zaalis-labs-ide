@@ -95,6 +95,7 @@ impl AgentState {
 /// nothing here names a model, and nothing in the runtime may infer a provider
 /// from a role.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(from = "RoleSpecWire")]
 pub struct RoleSpec {
     /// Stable key (`architect`, `explore`, `implement`, `tests`, `review`, or
     /// anything the user types).
@@ -112,6 +113,63 @@ pub struct RoleSpec {
     /// Optional allowlist of MCP server names this role may invoke.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub allowed_mcp_servers: Option<Vec<String>>,
+}
+
+/// What a role may look like on the wire. Models, small local ones above all,
+/// often write only a `label` (or only a `name`, or a bare string): a missing
+/// key is derived from the other instead of rejecting the whole call.
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum RoleSpecWire {
+    Text(String),
+    Fields {
+        #[serde(default)]
+        name: String,
+        #[serde(default)]
+        label: String,
+        #[serde(default)]
+        instructions: String,
+        #[serde(default)]
+        mutating: bool,
+        #[serde(default)]
+        allowed_mcp_servers: Option<Vec<String>>,
+    },
+}
+
+impl From<RoleSpecWire> for RoleSpec {
+    fn from(wire: RoleSpecWire) -> Self {
+        let (name, label, instructions, mutating, allowed_mcp_servers) = match wire {
+            RoleSpecWire::Text(text) => (text, String::new(), String::new(), false, None),
+            RoleSpecWire::Fields { name, label, instructions, mutating, allowed_mcp_servers } => {
+                (name, label, instructions, mutating, allowed_mcp_servers)
+            }
+        };
+        let name = name.trim();
+        let label = label.trim();
+        let name = if !name.is_empty() {
+            name.to_owned()
+        } else if !label.is_empty() {
+            role_key(label)
+        } else {
+            "subagent".to_owned()
+        };
+        let label = if label.is_empty() { name.clone() } else { label.to_owned() };
+        Self { name, label, instructions, mutating, allowed_mcp_servers }
+    }
+}
+
+/// A stable key from a free label: "Reverse Engineer" → "reverse-engineer".
+fn role_key(label: &str) -> String {
+    let mut key = String::with_capacity(label.len());
+    for c in label.chars() {
+        if c.is_alphanumeric() {
+            key.extend(c.to_lowercase());
+        } else if !key.ends_with('-') && !key.is_empty() {
+            key.push('-');
+        }
+    }
+    let key = key.trim_end_matches('-').to_owned();
+    if key.is_empty() { "subagent".to_owned() } else { key }
 }
 
 impl RoleSpec {
@@ -182,12 +240,18 @@ impl Budget {
     };
 
     /// Defaults for a top-level agent.
+    ///
+    /// A real task (a refactor, a feature, a long debugging session) runs for
+    /// hours and hundreds of rounds, like a Codex session: tokens, tool calls
+    /// and rounds are not capped here. The runner's own safety ceiling on
+    /// rounds still stops a runaway loop, and the wall-time limit only makes a
+    /// supervised task check in with the user after a long stretch of work.
     pub fn default_root() -> Self {
         Budget {
-            max_tokens: Some(400_000),
-            max_wall_time_ms: Some(30 * 60 * 1_000),
-            max_tool_calls: Some(300),
-            max_rounds: Some(24),
+            max_tokens: None,
+            max_wall_time_ms: Some(3 * 60 * 60 * 1_000),
+            max_tool_calls: None,
+            max_rounds: None,
             max_depth: Some(3),
         }
     }
@@ -827,6 +891,27 @@ mod tests {
     use super::*;
     use crate::model::ProviderId;
     use crate::permission::PermissionMode;
+
+    #[test]
+    fn a_role_without_name_takes_it_from_its_label() {
+        let role: RoleSpec = serde_json::from_value(serde_json::json!({
+            "label": "Reverse Engineer", "instructions": "Analyse les fichiers."
+        }))
+        .expect("role with label only");
+        assert_eq!(role.name, "reverse-engineer");
+        assert_eq!(role.label, "Reverse Engineer");
+        assert_eq!(role.instructions, "Analyse les fichiers.");
+
+        let role: RoleSpec = serde_json::from_value(serde_json::json!("Researcher")).expect("bare role");
+        assert_eq!((role.name.as_str(), role.label.as_str()), ("Researcher", "Researcher"));
+
+        let role: RoleSpec = serde_json::from_value(serde_json::json!({})).expect("empty role");
+        assert_eq!(role.name, "subagent");
+
+        let full = RoleSpec::new("review").with_label("Relecture").mutating();
+        let back: RoleSpec = serde_json::from_value(serde_json::to_value(&full).unwrap()).unwrap();
+        assert_eq!(back, full);
+    }
 
     fn tree_with_root() -> (AgentTree, AgentId, SessionId) {
         let session = SessionId::new();

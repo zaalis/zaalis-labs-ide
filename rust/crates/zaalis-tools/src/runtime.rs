@@ -227,7 +227,10 @@ impl ToolRuntime {
 
         let access = match tool.access(&invocation.input, &context) {
             Ok(access) => access,
-            Err(error) => return complete_error(invocation.call_id, error, 0),
+            Err(error) => {
+                let error = explain_argument_error(&invocation.name, error, || tool.definition().input_schema);
+                return complete_error(invocation.call_id, error, 0);
+            }
         };
         let evaluation = self.guard.lock().expect("guard lock poisoned").evaluate(
             &access,
@@ -459,6 +462,36 @@ async fn run_tool(
         },
         Err(error) => complete_error(call_id, error, duration_ms),
     }
+}
+
+/// Characters of a tool schema quoted back to the model with an argument error.
+const MAX_SCHEMA_HINT_CHARS: usize = 1500;
+
+/// Turn a bare decoding error (`missing field \`name\``) into one a model can
+/// act on: which tool rejected the call, what is wrong and the expected
+/// schema. Without that, a model often resends the very same call.
+pub(crate) fn explain_argument_error(
+    tool: &str,
+    error: ZaalisError,
+    schema: impl FnOnce() -> serde_json::Value,
+) -> ZaalisError {
+    const DECODING: [&str; 6] = [
+        "missing field", "unknown field", "invalid type", "invalid value", "unknown variant",
+        "invalid length",
+    ];
+    if error.code != zaalis_core::ErrorCode::InvalidRequest
+        || !DECODING.iter().any(|prefix| error.message.starts_with(prefix))
+    {
+        return error;
+    }
+    let mut schema = schema().to_string();
+    if schema.chars().count() > MAX_SCHEMA_HINT_CHARS {
+        schema = schema.chars().take(MAX_SCHEMA_HINT_CHARS).collect::<String>() + "…";
+    }
+    ZaalisError::invalid(format!(
+        "arguments invalides pour l'outil « {tool} » : {}. Ne renvoie pas le même appel : corrige les arguments selon ce schéma (les champs imbriqués comptent aussi) : {schema}",
+        error.message
+    ))
 }
 
 fn complete_error(call_id: ToolCallId, error: ZaalisError, duration_ms: u64) -> ToolDispatch {

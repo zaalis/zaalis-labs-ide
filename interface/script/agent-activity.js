@@ -15,6 +15,8 @@
         if (frame.type === 'agent_spawned') {
             const node = frame.agent;
             agent.parentId = node.parent_id || null;
+            agent.role = node.role?.name || '';
+            agent.dependsOn = Array.isArray(node.depends_on) ? node.depends_on.map(String) : [];
             agent.label = node.role?.label || node.role?.name || (agent.parentId ? 'Sous-agent' : 'Assistant');
             agent.objective = node.objective || '';
             agent.state = stateName(node.state) || agent.state;
@@ -35,9 +37,9 @@
         return agent;
     }
     function groups(agents) {
-        const children = agents.filter(agent => agent.parentId);
+        const children = agents.filter(agent => agent.parentId || agent.teamWorker);
         const recent = list => [...list].sort((a, b) => Date.parse(b.finishedAt || b.startedAt) - Date.parse(a.finishedAt || a.startedAt));
-        return { active: recent(children.filter(agent => !terminal(agent.state))), completed: recent(children.filter(agent => terminal(agent.state))), roots: agents.filter(agent => !agent.parentId) };
+        return { active: recent(children.filter(agent => !terminal(agent.state))), completed: recent(children.filter(agent => terminal(agent.state))), roots: agents.filter(agent => !agent.parentId && !agent.teamWorker) };
     }
     function age(value, english, now = Date.now()) {
         const seconds = Math.max(0, Math.floor((now - Date.parse(value)) / 1000));
@@ -103,10 +105,11 @@
             const time = el('time', 'ws-agent-age', age(agent.finishedAt || agent.startedAt, text(false, true)));
             time.setAttribute('datetime', agent.finishedAt || agent.startedAt); summary.append(time); item.append(summary);
             if (agent.objective) item.append(el('p', 'ws-meta', agent.objective));
+            if (agent.activity) item.append(el('p', 'ws-meta', agent.activity));
             if (agent.report) item.append(el('pre', 'ws-agent-report', agent.report));
             if (agent.error) item.append(el('p', 'ws-error', String(agent.error)));
             if (!terminal(agent.state)) {
-                const cancel = el('button', 'ws-button', agent.parentId ? text('Arrêter cet agent', 'Stop this agent') : text('Arrêter la session', 'Stop session'));
+                const cancel = el('button', 'ws-button', agent.parentId || agent.teamWorker ? text('Arrêter cet agent', 'Stop this agent') : text('Arrêter la session', 'Stop session'));
                 cancel.type = 'button'; cancel.addEventListener('click', () => stop(agent)); item.append(cancel);
             }
             return item;

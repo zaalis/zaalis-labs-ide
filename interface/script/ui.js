@@ -1441,7 +1441,31 @@ function showAuthOverlay() {
 
 // Reopen the last project once the user is authenticated.
 function openSavedProject() {
+    const query = new URLSearchParams(location.search);
+    if (query.get('surface') === 'editor' && query.has('root')) {
+        history.replaceState(null, '', '/?surface=editor');
+        return applyEditorRequest(query);
+    }
     if (state.projectRoot) openProject(state.projectRoot, false, { preserveConversation: true });
+}
+
+async function applyEditorRequest(query) {
+    const root = query.get('root');
+    if (normalizeProjectPath(root) !== normalizeProjectPath(state.projectRoot) &&
+        Object.values(state.openFiles).some(file => file.unsaved) &&
+        !confirm(uiText('Changer de projet et abandonner les modifications non enregistrées ?'))) return;
+    if (!root) { if (state.projectRoot) clearProject(); return; }
+    const file = query.get('file');
+    if (await openProject(root, false) && file) {
+        await window.openFile(file, file.split(/[\\/]/).pop());
+    }
+}
+
+if (new URLSearchParams(location.search).get('surface') === 'editor') {
+    window.chrome?.webview?.addEventListener('message', event => {
+        if (typeof event.data !== 'string') return;
+        window.ZaalisWorkspace?.safelyNavigate(() => applyEditorRequest(new URLSearchParams(event.data)));
+    });
 }
 
 // All authenticated entry points use the same initialization. A guest load
@@ -1459,7 +1483,7 @@ function initializeAuthenticatedApp(data) {
         migrateRetiredModelState();
         restoreConfiguredModelSelection();
         window.ZaalisWorkspace?.refreshCapabilities(true);
-        openSavedProject();
+        await openSavedProject();
         syncOllamaModels(); setTimeout(syncOllamaModels, 3000);
         if (typeof loadGgufModels === 'function') loadGgufModels();
     })().finally(() => { authenticatedInit = null; });

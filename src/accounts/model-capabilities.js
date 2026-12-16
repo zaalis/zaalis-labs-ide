@@ -48,9 +48,11 @@ function modelCapabilities(provider, model, options = {}) {
     result.vision = hasLocalFact('vision');
     result.reasoning.mode = hasLocalFact('thinking') ? 'native' : 'none';
   } else if (id === 'gguf') {
-    // llama.cpp's OpenAI-compatible endpoint is used with the text tool
-    // fallback. A GGUF filename alone cannot prove vision or thinking support.
-    result.tools = false;
+    // Native tools only when the running llama.cpp engine reports that this
+    // model's template supports them (or the user forced it); otherwise the
+    // Rust core uses its text tool protocol. A GGUF filename alone cannot
+    // prove vision or thinking support.
+    result.tools = hasLocalFact('tools');
     result.reasoning.mode = 'effort';
     result.reasoning.supported = true;
     result.reasoning.levels = [

@@ -33,7 +33,9 @@
     const install=node('button','ui-mp-install',text('Installer un modèle GGUF','Install a GGUF model'));install.type='button';
     install.addEventListener('click',()=>{document.getElementById('gguf-install-shortcut')?.click();picker.open=false;});
     const reasonBlock=node('div','ui-mp-block');reasonBlock.append(reasonTitle,reasonRow);
-    menu.append(modelTitle,modelList,install,reasonBlock);
+    const modelColumn=node('div','ui-mp-model-column');
+    modelColumn.append(modelTitle,modelList,install);
+    menu.append(vendor,modelColumn,reasonBlock);
     picker.append(summary,menu);
 
     const setValue=(select,value)=>{select.value=value;select.dispatchEvent(new Event('change',{bubbles:true}));};
@@ -126,7 +128,7 @@
     }
     function toggleCard(open){
         card.hidden=!open;ring.setAttribute('aria-expanded',String(open));
-        if(open){renderCard();loadLimits();picker.open=false;vendor.open=false;placeMenu(usage,card);}
+        if(open){renderCard();loadLimits();picker.open=false;placeMenu(usage,card);}
     }
     ring.addEventListener('click',()=>toggleCard(card.hidden));
 
@@ -135,11 +137,44 @@
     controls.setAttribute('aria-label',text('Modèle et contexte','Model and context'));
     // Same row as the microphone: brand · model · context ring · mic · send,
     // in Chat IDE and in the editor's AI panel alike.
-    controls.append(vendor,picker,usage);right.prepend(controls);
+    controls.append(picker,usage);right.prepend(controls);
     park.append(bar,original);picker.append(park);
 
     // ---- Rendering ---------------------------------------------------------
-    let last='';
+    let last='', preview=0;
+    const previewCache=new Map();
+    function showLevels(levels, model) {
+        reasonRow.replaceChildren();
+        reasonBlock.hidden=!levels.length;
+        for(const level of levels){
+            const selected=model===modelSelect.value&&Number(level.value)===Number(state.reasoningLevel);
+            const b=node('button','ui-mp-seg-btn'+(selected?' is-on':''),window.ZaalisUI.translate(names[level.id])||level.label||level.id);
+            b.type='button';b.setAttribute('role','radio');b.setAttribute('aria-checked',String(selected));
+            b.addEventListener('click',async()=>{
+                if(model!==modelSelect.value)setValue(modelSelect,model);
+                await window.ZaalisWorkspace.refreshCapabilities();
+                if(model!==modelSelect.value)return;
+                state.reasoningLevel=Number(level.value);
+                window.ZaalisWorkspace.syncReasoning();last='';refresh();picker.open=false;summary.focus();
+            });
+            reasonRow.append(b);
+        }
+    }
+    async function previewModel(model, item){
+        const request=++preview, provider=providerSelect.value, key=provider+'\n'+model;
+        for(const row of modelList.children)row.classList.toggle('is-preview',row===item);
+        let caps=window.ZaalisWorkspace.getCapabilities(provider,model)||previewCache.get(key);
+        if(!caps){
+            showLevels([],model);
+            try{
+                const response=await fetch('/api/model-capabilities?'+new URLSearchParams({provider,model}));
+                if(!response.ok)return;
+                caps=await response.json();previewCache.set(key,caps);
+            }catch{return;}
+        }
+        if(request!==preview||!picker.open||provider!==providerSelect.value)return;
+        showLevels(caps.reasoning?.supported ? caps.reasoning.levels || [] : [],model);
+    }
     function refresh(){
         // The workspace can move the legacy controls while switching layouts.
         if(bar.parentElement!==park)park.append(bar);
@@ -147,7 +182,6 @@
         if(controls.parentElement!==right)right.prepend(controls);
         if(!controls.contains(usage))controls.append(usage);
         if(!controls.contains(picker))controls.prepend(picker);
-        if(!controls.contains(vendor))controls.prepend(vendor);
         const levels=reasoningLevels();
         const providers=[...providerSelect.options].map(o=>({value:o.value,label:clean(o.textContent),action:o.dataset.action||'',group:o.parentElement.label||''}));
         const models=[...modelSelect.options].filter(o=>o.value).map(o=>({value:o.value,label:o.textContent.trim()}));
@@ -169,7 +203,7 @@
                 setValue(providerSelect,p.value);
                 // A new provider leads straight to its model list; re-picking the
                 // current one just closes the menu.
-                if(changed){autoOpened=true;picker.open=true;}
+                if(changed){last='';refresh();}
             });
             providerRow.append(item);
         }
@@ -182,20 +216,14 @@
             item.append(node('span','ui-mp-item-name',m.label));
             const mark=node('span','ui-mp-check');if(selected)mark.innerHTML=ICON_CHECK;item.append(mark);
             item.addEventListener('click',()=>{setValue(modelSelect,m.value);picker.open=false;});
+            item.addEventListener('pointerenter',()=>previewModel(m.value,item));
+            item.addEventListener('focus',()=>previewModel(m.value,item));
             modelList.append(item);
         }
         install.hidden=providerSelect.value!=='gguf'||!document.getElementById('gguf-install-shortcut');
 
-        reasonRow.replaceChildren();
-        const usable=levels.length>1;
-        reasonBlock.hidden=!levels.length;
-        for(const level of levels){
-            const b=node('button','ui-mp-seg-btn'+(Number(level.value)===Number(state.reasoningLevel)?' is-on':''),window.ZaalisUI.translate(names[level.id])||level.label||level.id);
-            b.type='button';b.disabled=!usable;b.setAttribute('role','radio');
-            // Choosing the reasoning level is a final choice, like a model: the menu closes.
-            b.addEventListener('click',()=>{state.reasoningLevel=Number(level.value);window.ZaalisWorkspace.syncReasoning();last='';refresh();picker.open=false;});
-            reasonRow.append(b);
-        }
+        ++preview;
+        showLevels(levels,modelSelect.value);
         const current=levels.find(l=>Number(l.value)===Number(state.reasoningLevel));
         const effort=current?(window.ZaalisUI.translate(names[current.id])||current.label||current.id):'';
         const model=modelSelect.selectedOptions[0]?.textContent.trim()||providerSelect.selectedOptions[0]?.textContent.trim()||text('Choisir un modèle','Choose model');
@@ -231,17 +259,8 @@
     }
     // The pills toggle their menu explicitly: a click on an open pill always
     // closes it, whatever was chosen inside before.
-    let autoOpened=false;
     summary.addEventListener('click',event=>{event.preventDefault();picker.open=!picker.open;});
-    vendorSummary.addEventListener('click',event=>{
-        event.preventDefault();
-        // The model list opened by itself after a provider choice: the provider
-        // pill dismisses it rather than stacking a second menu.
-        if(picker.open&&autoOpened){picker.open=false;return;}
-        vendor.open=!vendor.open;
-    });
-    picker.addEventListener('toggle',()=>{if(picker.open){vendor.open=false;toggleCard(false);last='';refresh();placeMenu(picker,menu);}else autoOpened=false;});
-    vendor.addEventListener('toggle',()=>{if(vendor.open){picker.open=false;toggleCard(false);last='';refresh();placeMenu(vendor,vendorMenu);}});
+    picker.addEventListener('toggle',()=>{vendor.open=false;if(picker.open){toggleCard(false);last='';refresh();placeMenu(picker,menu);}else ++preview;});
     new MutationObserver(refresh).observe(document.getElementById('reasoning-slider-bar'),{attributes:true,childList:true,subtree:true});
     new MutationObserver(refresh).observe(modelSelect,{childList:true,subtree:true,attributes:true});
     new MutationObserver(refresh).observe(providerSelect,{childList:true,subtree:true});
@@ -257,7 +276,7 @@
         const path=event.composedPath();
         const inside=el=>path.includes(el);
         // (The provider pill dismisses an auto-opened model list on its click.)
-        if(!inside(picker)&&!(autoOpened&&inside(vendorSummary))&&!path.some(n=>n.classList?.contains('custom-select-options')))picker.open=false;
+        if(!inside(picker)&&!path.some(n=>n.classList?.contains('custom-select-options')))picker.open=false;
         if(!inside(vendor))vendor.open=false;
         if(!inside(usage))toggleCard(false);
     },true);

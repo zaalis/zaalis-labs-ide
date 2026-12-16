@@ -20,6 +20,14 @@ if not exist dist\whisper\whisper-cli.exe goto :nowhisper
 if not exist dist\blender\zaalis-bridge-1.0.1.zip goto :noblender
 if not exist dist\vm\images\debian.qcow2 goto :novm
 
+REM The server serves the interface from {app}\interface on disk, so the copy
+REM that ships must be the current one (build_shell.bat is the only other place
+REM that refreshes it, and is easy to forget after an interface-only change).
+if exist dist\interface rmdir /S /Q dist\interface
+mkdir dist\interface
+xcopy "..\interface\*" "dist\interface\" /E /Y /I /Q >nul
+if errorlevel 1 goto :failed
+
 "%ISCC%" installer.iss
 if errorlevel 1 goto :failed
 echo.

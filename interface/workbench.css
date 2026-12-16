@@ -1,0 +1,89 @@
+/* Zaalis desktop surfaces */
+.workspace-modes:has(.ws-window-menu){padding:0;background:none;border:0;isolation:auto}
+.ws-window-menu{position:relative;z-index:105}
+.ws-window-menu summary{list-style:none;cursor:pointer;font-size:13px;font-weight:650;white-space:nowrap;padding:8px 10px;border-radius:8px;color:var(--text-0)}
+.ws-window-menu summary::after{content:"⌄";margin-left:10px;color:var(--text-2)}
+.ws-window-menu[open] summary,.ws-window-menu summary:hover{background:var(--bg-2)}
+.ws-window-menu>.ws-button{position:absolute;top:calc(100% + 7px);left:0;min-width:190px;min-height:38px;justify-content:flex-start;background:var(--bg-2)!important;border:1px solid var(--border);box-shadow:0 12px 28px #0005;color:var(--text-0)}
+body[data-workspace-mode="chat"] .ws-view-switch,#reasoning-slider-bar,#agents-collapse[hidden]{display:none!important}
+body[data-workspace-mode="chat"] :is(#editor-panel,#resizer-right){display:none!important}
+.ws-nav-footer{margin-top:0;padding:2px 14px 9px;border:0}
+.ws-nav-settings{flex:none;margin:0 12px 6px}
+@media(min-width:901px){#sidebar.collapsed .ws-nav-settings{display:none}}
+body[data-workspace-mode="chat"] #ai-panel .chat-input-area{border:1px solid var(--border);box-shadow:0 12px 32px #0002}
+body[data-workspace-mode="chat"] #ai-panel .chat-input-bottom{gap:4px;min-height:36px}
+body[data-workspace-mode="chat"] #ai-panel .chat-input-bottom-left{flex:1 1 auto;min-width:0;flex-wrap:wrap}
+.wb-branch,.wb-team-trigger,.wb-colony-trigger{display:inline-flex;align-items:center;gap:6px;min-width:0;min-height:28px;padding:4px 7px;border-radius:8px;color:var(--text-1);font-size:12px;white-space:nowrap}
+.wb-branch span{max-width:145px;overflow:hidden;text-overflow:ellipsis}
+.wb-branch svg{flex:none;color:var(--accent)}
+.wb-branch:hover,.wb-team-trigger:hover,.wb-colony-trigger:hover{background:var(--bg-hover);color:var(--text-0)}
+.wb-colony-trigger{border:1px solid var(--border)}
+.wb-popover{position:fixed;margin:0;inset:auto;overflow:auto;color:var(--text-0);background:var(--bg-1);border:1px solid var(--border);border-radius:14px;box-shadow:0 18px 50px #0007}
+.wb-branch-menu{width:min(310px,calc(100vw - 20px));padding:8px}
+.wb-menu-heading,.wb-menu-note,.wb-error{margin:0;padding:9px 10px;color:var(--text-1);font-size:12px;overflow-wrap:anywhere}
+.wb-menu-heading{font-weight:700}
+.wb-error:empty{display:none}
+.wb-error{color:var(--text-0);border-left:2px solid #e28972}
+.wb-menu-row{display:block;padding:9px 10px;width:100%;border-radius:8px;text-align:left;color:var(--text-0);overflow-wrap:anywhere}
+.wb-menu-row:hover,.wb-menu-row[aria-current]{background:var(--bg-2)}
+.wb-menu-row[aria-current]::after{content:"✓";float:right;color:var(--accent)}
+.wb-worktree{margin-top:5px;border-top:1px solid var(--border)}
+.wb-worktree small{display:block;margin-top:3px;color:var(--text-2)}
+.wb-team{width:min(460px,calc(100vw - 20px));padding:8px}
+.wb-team .agents-list{max-height:none;border:0}
+.wb-team .agents-header{padding:8px 12px 12px}
+.wb-team .agent-card{min-width:0}
+.ui-model-picker[open]>.ui-mp-menu{display:grid;grid-template-columns:minmax(0,1fr) minmax(90px,.5fr);gap:8px;width:min(456px,calc(100vw - 32px))}
+body[data-workspace-mode="chat"] .ui-model-controls>.ui-model-picker>.ui-menu{max-width:min(456px,calc(100vw - 32px))}
+.ui-mp-menu>.ui-vendor-picker{grid-column:1/-1;border-bottom:1px solid var(--border);padding-bottom:6px}
+.ui-mp-menu>.ui-vendor-picker .ui-mp-menu{display:block;position:static;max-height:170px;width:100%;box-shadow:none;padding:3px}
+.ui-mp-menu>.ui-vendor-picker:not([open]) .ui-mp-menu{display:none}
+.ui-model-picker[open]>.ui-mp-menu>.ui-mp-block{margin-top:4px;padding:0 0 0 8px;border-left:1px solid var(--border);align-self:start}
+.ui-mp-seg{flex-direction:column}
+.ui-mp-seg-btn{text-align:left;padding:7px}
+.ui-mp-item.is-preview{outline:1px solid var(--accent);outline-offset:-1px}
+.ui-mp-model-column{min-width:0}
+.ui-mp-list{margin-top:4px}
+.ui-mp-effort{white-space:nowrap}
+@media(max-width:650px){.wb-branch span{max-width:90px}.ui-model-picker[open]>.ui-mp-menu{grid-template-columns:minmax(0,1fr) minmax(80px,.5fr)}}
+
+/* The colony uses branching tunnels and Zaalis' own ant glyphs. */
+.ws-pane-agents{--colony-gold:#cfaa72;--colony-mint:#79d3b0;padding-inline:14px}
+.colony-head{display:flex;align-items:start;justify-content:space-between;gap:8px;padding:12px 0 14px}
+.colony-head h2{font-size:17px;margin:0;overflow-wrap:anywhere}
+.colony-status{font:11px var(--font-mono);white-space:nowrap;color:var(--text-1);border:1px solid var(--border);border-radius:999px;padding:4px 7px}
+.colony-status.is-live{color:var(--colony-mint);border-color:#79d3b060}
+.colony-tabs{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:3px;padding:4px;background:var(--bg-0);border:1px solid var(--border);border-radius:10px;margin-bottom:12px}
+.colony-tabs button{min-height:30px;font-size:12px;color:var(--text-1);border-radius:6px}
+.colony-tabs button[aria-pressed=true]{background:var(--bg-3);color:var(--text-0)}
+.colony-filter{width:100%;padding:9px 10px;margin-bottom:12px;border:1px solid var(--border);border-radius:8px;background:var(--bg-2);color:var(--text-0)}
+.colony-summary{padding:14px;border:1px solid #cfaa7255;border-radius:13px;background:radial-gradient(ellipse at 20% 0%,#cfaa7223,transparent 70%),var(--bg-1)}
+.colony-summary h3{margin:10px 0;font-size:15px}
+.colony-summary p,.colony-empty{margin:4px 0;color:var(--text-1);font-size:13px;line-height:1.5}
+.colony-stats{display:grid;grid-template-columns:repeat(3,1fr);gap:6px}
+.colony-stats div{display:grid;gap:5px;padding:8px;background:var(--bg-2);border-radius:8px}
+.colony-stats strong{font:19px var(--font-mono);color:var(--colony-gold)}
+.colony-stats span{font-size:11px;color:var(--text-1)}
+.colony-tunnels,.colony-branch,.colony-journal{list-style:none;margin:0;padding:0}
+.colony-tunnels{margin-top:12px;display:grid;gap:8px}
+.colony-branch{margin-left:13px;padding:7px 0 0 13px;border-left:1px dashed #cfaa7277;display:grid;gap:7px}
+.colony-branch>li{position:relative}
+.colony-branch>li::before{content:"";position:absolute;top:18px;left:-13px;width:13px;border-top:1px dashed #cfaa7277}
+.colony-chamber{display:grid;grid-template-columns:auto minmax(0,1fr);gap:3px 8px;align-items:center;padding:7px;border:1px solid var(--border);background:var(--bg-2);border-radius:10px}
+.colony-chamber .colony-ant{grid-row:span 2}
+.colony-chamber strong{font-size:12px;overflow-wrap:anywhere}
+.colony-chamber small{font-size:11px;color:var(--text-1);overflow-wrap:anywhere}
+.colony-chamber[data-state=done]{border-color:#79d3b055}
+.colony-ant{--ant-color:#cfaa72;display:inline-flex;width:38px;height:30px;align-items:center;justify-content:center;gap:1px;background:color-mix(in srgb,var(--ant-color) 16%,var(--bg-2));color:var(--ant-color);border-radius:7px}
+.colony-ant[data-color=mint]{--ant-color:#79d3b0}
+.colony-ant[data-color=lilac]{--ant-color:#bb9eea}
+.colony-ant[data-color=rust]{--ant-color:#dc9077}
+.colony-ant i{display:block;background:currentColor;position:relative;border-radius:50%;width:7px;height:8px}
+.colony-ant i:first-child{width:10px;height:12px}
+.colony-ant i:last-child::before,.colony-ant i:last-child::after,.colony-ant i:nth-child(2)::before,.colony-ant i:nth-child(2)::after{content:"";position:absolute;width:1px;height:6px;background:currentColor;left:4px;top:-4px;transform:rotate(34deg)}
+.colony-ant i:last-child::after,.colony-ant i:nth-child(2)::after{top:6px;transform:rotate(-34deg)}
+.colony-journal li{padding:12px 0;border-bottom:1px solid var(--border)}
+.colony-journal p{margin:5px 0 0;font-size:13px;line-height:1.5;color:var(--text-1);white-space:pre-wrap;overflow-wrap:anywhere}
+.colony-entry-head{display:flex;align-items:baseline;flex-wrap:wrap;gap:5px;font-size:12px;color:var(--text-1)}
+.colony-entry-head strong{color:var(--text-0)}
+.colony-entry-head time{margin-left:auto;font:11px var(--font-mono)}

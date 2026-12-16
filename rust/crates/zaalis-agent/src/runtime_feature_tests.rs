@@ -22,7 +22,8 @@ async fn tool_budget_extension_keeps_the_token_ceiling_and_resumes_the_batch() {
     assert_eq!(snapshot.histories.get(&id).unwrap().iter().filter(|m| matches!(m, Message::Tool { is_error: false, .. })).count(), 2);
     let tree = f.session.tree().await;
     assert_eq!(tree.get(&id).unwrap().budget.max_tokens, Some(100_000));
-    assert_eq!(tree.get(&id).unwrap().budget.max_tool_calls, Some(101));
+    // "Continue" lifts the limit that was reached, not a small tranche.
+    assert_eq!(tree.get(&id).unwrap().budget.max_tool_calls, None);
 }
 
 #[tokio::test]

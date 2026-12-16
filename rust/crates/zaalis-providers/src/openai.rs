@@ -268,14 +268,14 @@ impl ModelProvider for OpenAiProvider {
             self.config.provider.is_local(),
         )
         .await?;
-        Ok(transport::stream_response(
-            response,
-            cancel,
-            StreamParser::for_provider(self.config.provider).with_fallback_tools(
-                !self.config.capabilities.for_binding(&request.binding).native_tools
-                    && !request.tools.is_empty(),
-            ),
-        ))
+        let native = self.config.capabilities.for_binding(&request.binding).native_tools;
+        let parser = StreamParser::for_provider(self.config.provider);
+        let parser = if self.config.provider == ProviderId::Gguf {
+            parser.for_gguf(native, &request.tools)
+        } else {
+            parser.with_fallback_tools(!native && !request.tools.is_empty())
+        };
+        Ok(transport::stream_response(response, cancel, parser))
     }
 }
 
@@ -534,14 +534,36 @@ enum FallbackAnswer {
 /// text that merely ends with JSON, not an action.
 const MAX_FALLBACK_PREFACE_CHARS: usize = 4000;
 
-/// Where a tool envelope starts: the `<tool_call>` tag some templates train
-/// models to write, or a `{` whose first key is `"tool_call"`.
-fn envelope_start(text: &str) -> Option<usize> {
-    let tagged = text.find("<tool_call>");
+/// Tags local chat templates train models to wrap a call in. `<tool_call>` is
+/// the Hermes/Qwen convention; the others are what small models improvise.
+const CALL_TAGS: [(&str, &str); 4] = [
+    ("<tool_call>", "</tool_call>"),
+    ("<function_calls>", "</function_calls>"),
+    ("<function_call>", "</function_call>"),
+    // Qwen templates list the tool definitions inside `<tools>`; a small
+    // model sometimes echoes that tag around its call. Loose mode only.
+    ("<tools>", "</tools>"),
+];
+
+/// The call tags in effect: `<tools>` is only read in loose (GGUF) mode.
+fn call_tags(loose: bool) -> impl Iterator<Item = &'static (&'static str, &'static str)> {
+    CALL_TAGS.iter().filter(move |(open, _)| loose || *open != "<tools>")
+}
+
+/// Closing braces a small model may forget at the very end of a call.
+const MAX_MISSING_CLOSERS: usize = 3;
+
+/// Fences a model may put around a call; the longest spelling comes first.
+const CALL_FENCES: [&str; 6] = ["```json", "```JSON", "```Json", "```xml", "```XML", "```"];
+
+/// Where a tool envelope starts: one of [`CALL_TAGS`], a `{` whose first key
+/// is `"tool_call"`, or — only when `loose` — a `{` whose first key is
+/// `"name"`, the bare `{"name":…,"arguments":…}` a local model often writes.
+fn envelope_start(text: &str, loose: bool) -> Option<usize> {
+    let tagged = call_tags(loose).filter_map(|(open, _)| text.find(open)).min();
     let bare = text.match_indices('{').map(|(index, _)| index).find(|&index| {
-        text[index + 1..]
-            .trim_start()
-            .starts_with("\"tool_call\"")
+        let after = text[index + 1..].trim_start();
+        after.starts_with("\"tool_call\"") || (loose && after.starts_with("\"name\""))
     });
     match (tagged, bare) {
         (Some(a), Some(b)) => Some(a.min(b)),
@@ -549,25 +571,161 @@ fn envelope_start(text: &str) -> Option<usize> {
     }
 }
 
-/// Read a model answer under the fallback protocol.
+/// Read a model answer under the fallback protocol (strict form only).
+#[cfg(test)]
+fn classify_fallback(text: &str) -> FallbackAnswer {
+    classify_text_call(text, &[], false)
+}
+
+/// Where the announcement before a call ends: at the call, or at the fence
+/// opened just before it.
+fn announcement_end(text: &str, start: usize, loose: bool) -> usize {
+    let mut before = text[..start].trim_end();
+    // Loose mode: an improvised wrapper tag (`<xml>`, `<response>`) opened just
+    // before the call belongs to the call, not to the announcement.
+    if loose {
+        if let Some(open) = trailing_tag(before, false) {
+            before = before[..before.len() - open].trim_end();
+        }
+    }
+    CALL_FENCES
+        .iter()
+        .find_map(|fence| before.strip_suffix(fence))
+        .map(str::len)
+        .unwrap_or(before.len())
+}
+
+/// Length of a simple tag (`<word>` or, with `closing`, `</word>`) at the end
+/// of `text`; letters, digits, `_` and `-` only, no attributes.
+fn trailing_tag(text: &str, closing: bool) -> Option<usize> {
+    let inner = text.strip_suffix('>')?;
+    let open = inner.rfind('<')?;
+    let name = &inner[open + 1..];
+    let name = if closing { name.strip_prefix('/')? } else { name };
+    (!name.is_empty()
+        && name.len() <= 32
+        && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-'))
+    .then_some(text.len() - open)
+}
+
+/// A simple closing tag at the start of `text`, returning what follows it.
+fn leading_closing_tag(text: &str) -> Option<&str> {
+    let end = text.find('>')?;
+    trailing_tag(&text[..=end], true).map(|_| text[end + 1..].trim_start())
+}
+
+/// `<spawn_agent objective="…" role="…"/>`: the XML attribute form some local
+/// models fall back to. Read only for an offered tool, as one self-closing
+/// element ending the answer; attribute values become string arguments.
+fn attribute_call(text: &str, known_tools: &[String]) -> Option<FallbackAnswer> {
+    let (start, name) = known_tools
+        .iter()
+        .filter_map(|name| {
+            let open = format!("<{name}");
+            text.match_indices(&open)
+                .map(|(index, _)| index)
+                .find(|&index| text[index + open.len()..].starts_with(char::is_whitespace))
+                .map(|index| (index, name))
+        })
+        .min_by_key(|(index, _)| *index)?;
+    let body_start = start + 1 + name.len();
+    let close = text[body_start..].find("/>")? + body_start;
+    let mut rest = text[close + 2..].trim_start();
+    for closing in ["```"] {
+        if let Some(after) = rest.strip_prefix(closing) {
+            rest = after.trim_start();
+        }
+    }
+    if !rest.is_empty() {
+        return None;
+    }
+    let mut arguments = serde_json::Map::new();
+    let mut attributes = text[body_start..close].trim();
+    while !attributes.is_empty() {
+        let (key, after) = attributes.split_once('=')?;
+        let after = after.trim_start();
+        let quote = after.chars().next().filter(|c| *c == '"' || *c == '\'')?;
+        let end = after[1..].find(quote)? + 1;
+        let value = after[1..end]
+            .replace("&quot;", "\"")
+            .replace("&apos;", "'")
+            .replace("&lt;", "<")
+            .replace("&gt;", ">")
+            .replace("&amp;", "&");
+        let key = key.trim();
+        if key.is_empty() || key.contains(char::is_whitespace) {
+            return None;
+        }
+        arguments.insert(key.to_owned(), Value::String(value));
+        attributes = after[end + 1..].trim_start();
+    }
+    Some(FallbackAnswer::Call {
+        visible_end: announcement_end(text, start, true),
+        call: ToolInvocation {
+            id: format!("gguf_{name}_{}_{}", zaalis_core::now_ms(), next_fallback_call_number()),
+            name: name.clone(),
+            arguments: Value::Object(arguments),
+        },
+    })
+}
+
+/// Read one JSON value at the start of `body`, returning it and the bytes it
+/// used. With `repair`, a value cut short only by missing closing braces at
+/// the very end of the answer is completed (small models often drop the last
+/// `}`); a cut string or anything else still fails.
+fn read_call_json(body: &str, repair: bool) -> Option<(Value, usize)> {
+    let mut values = serde_json::Deserializer::from_str(body).into_iter::<Value>();
+    match values.next() {
+        Some(Ok(value)) => return Some((value, values.byte_offset())),
+        // A missing `}` before a closing fence reads as a syntax error, not EOF.
+        Some(Err(_)) if repair => {}
+        _ => return None,
+    }
+    let mut trimmed = body.trim_end();
+    loop {
+        let before = trimmed;
+        for closing in CALL_TAGS.iter().map(|(_, close)| *close).chain(["```"]) {
+            trimmed = trimmed.strip_suffix(closing).unwrap_or(trimmed).trim_end();
+        }
+        if let Some(length) = trailing_tag(trimmed, true) {
+            trimmed = trimmed[..trimmed.len() - length].trim_end();
+        }
+        if trimmed == before {
+            break;
+        }
+    }
+    (1..=MAX_MISSING_CLOSERS).find_map(|missing| {
+        let candidate = format!("{trimmed}{}", "}".repeat(missing));
+        serde_json::from_str::<Value>(&candidate).ok().map(|value| (value, body.len()))
+    })
+}
+
+/// Read a call a model wrote as text.
 ///
-/// Accepted: one envelope, bare or in a ```json fence or `<tool_call>` tags,
+/// Accepted: one envelope, bare or in a ```json fence or a call tag,
 /// optionally after a short announcement — the shape small local models
 /// produce even when told to answer with JSON only. Refused (fail-closed,
 /// nothing runs): malformed or truncated JSON, a second call, prose after the
 /// call (often an invented result), non-object arguments. The tool still
 /// validates its own arguments.
-fn classify_fallback(text: &str) -> FallbackAnswer {
-    let Some(start) = envelope_start(text) else {
-        return FallbackAnswer::Text;
+///
+/// `known_tools` enables the loose `{"name":…,"arguments":…}` shape, and only
+/// for a name that is one of the tools offered this turn: an example of JSON
+/// in an ordinary answer is never mistaken for an action.
+///
+/// `repair` (GGUF, answer not cut by the token limit) completes a call whose
+/// only defect is missing closing braces at the very end.
+fn classify_text_call(text: &str, known_tools: &[String], repair: bool) -> FallbackAnswer {
+    let loose = !known_tools.is_empty();
+    let Some(start) = envelope_start(text, loose) else {
+        return if loose {
+            attribute_call(text, known_tools).unwrap_or(FallbackAnswer::Text)
+        } else {
+            FallbackAnswer::Text
+        };
     };
     // The announcement ends where the envelope's opening fence or tag begins.
-    let before = text[..start].trim_end();
-    let visible_end = ["```json", "```JSON", "```Json", "```"]
-        .iter()
-        .find_map(|fence| before.strip_suffix(fence))
-        .map(str::len)
-        .unwrap_or(start);
+    let visible_end = announcement_end(text, start, loose);
     let invalid = |reason| FallbackAnswer::Invalid {
         visible_end,
         reason,
@@ -578,36 +736,53 @@ fn classify_fallback(text: &str) -> FallbackAnswer {
         return invalid("texte trop long avant l'appel JSON");
     }
 
-    let tagged = text[start..].starts_with("<tool_call>");
-    let json_start = if tagged {
-        let inner = &text[start + "<tool_call>".len()..];
-        start + "<tool_call>".len() + (inner.len() - inner.trim_start().len())
-    } else {
-        start
+    let tag = call_tags(loose).find(|(open, _)| text[start..].starts_with(open));
+    let tagged = tag.is_some();
+    let json_start = match tag {
+        Some((open, _)) => {
+            let inner = &text[start + open.len()..];
+            start + open.len() + (inner.len() - inner.trim_start().len())
+        }
+        None => start,
     };
-    let mut values = serde_json::Deserializer::from_str(&text[json_start..]).into_iter::<Value>();
-    let value = match values.next() {
-        Some(Ok(value)) => value,
-        _ => return invalid("JSON mal formé ou incomplet"),
+    let Some((value, used)) = read_call_json(&text[json_start..], repair && loose) else {
+        return invalid("JSON mal formé ou incomplet");
     };
-    let mut rest = text[json_start + values.byte_offset()..].trim_start();
-    for closing in ["</tool_call>", "```"] {
+    let mut rest = text[json_start + used..].trim_start();
+    for closing in call_tags(loose).map(|(_, close)| *close).chain(["```"]) {
         if let Some(after) = rest.strip_prefix(closing) {
             rest = after.trim_start();
         }
     }
+    if loose {
+        // The closing half of an improvised wrapper (`</xml>`), then its fence.
+        if let Some(after) = leading_closing_tag(rest) {
+            rest = after.strip_prefix("```").unwrap_or(after).trim_start();
+        }
+    }
     if !rest.is_empty() {
-        return invalid(if envelope_start(rest).is_some() {
+        return invalid(if envelope_start(rest, loose).is_some() {
             "plusieurs appels dans la même réponse"
         } else {
             "du texte suit l'appel JSON"
         });
     }
 
+    fn named(value: &Value) -> Option<&str> {
+        value.get("name").and_then(Value::as_str).map(str::trim)
+    }
     let call = match value.get("tool_call") {
         Some(call) => call,
         // Hermes/Qwen-style `<tool_call>{"name":…,"arguments":…}</tool_call>`.
         None if tagged && value.get("name").is_some() => &value,
+        // A bare `{"name":…,"arguments":…}`: only for an offered tool.
+        None if loose
+            && named(&value).is_some_and(|name| known_tools.iter().any(|tool| tool == name))
+            && (value.get("arguments").is_some() || value.get("parameters").is_some()) =>
+        {
+            &value
+        }
+        None if loose && named(&value).is_some() && !tagged => return FallbackAnswer::Text,
         None => return invalid("enveloppe JSON sans clé tool_call"),
     };
     if call.is_array() {
@@ -639,11 +814,19 @@ fn classify_fallback(text: &str) -> FallbackAnswer {
     FallbackAnswer::Call {
         visible_end,
         call: ToolInvocation {
-            id: format!("gguf_{name}"),
+            // Unique per call: the timeline, the history and the tool router
+            // tell calls apart by id, and a model may call one tool many times.
+            id: format!("gguf_{name}_{}_{}", zaalis_core::now_ms(), next_fallback_call_number()),
             name: name.to_owned(),
             arguments,
         },
     }
+}
+
+/// A process-wide sequence for fallback call ids.
+fn next_fallback_call_number() -> u64 {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
 }
 
 /// Remove `<think>…</think>` blocks and stray reasoning tags from visible
@@ -665,7 +848,7 @@ fn strip_reasoning_tags(text: &str) -> String {
 
 /// Markers after which fallback text is held back until the answer is
 /// complete: one of them may begin a tool envelope or a reasoning tag.
-const HOLD_MARKERS: [&str; 5] = ["{", "```", "<tool_call", "<think", "</think"];
+const HOLD_MARKERS: [&str; 6] = ["{", "```", "<tool", "<function_call", "<think", "</think"];
 
 /// How much of `pending` can be shown now, and whether a marker was reached.
 fn streamable_prefix(pending: &str) -> (usize, bool) {
@@ -785,6 +968,12 @@ pub struct StreamParser {
     streamed: usize,
     /// A possible envelope began: the rest waits for the complete answer.
     held: bool,
+    /// GGUF with native tools: the request carried `tools`, and a call the
+    /// model wrote as text anyway is recovered as a real call. Never set for
+    /// another provider.
+    native_salvage: bool,
+    /// Tools offered this turn; enables the loose `{"name","arguments"}` shape.
+    known_tools: Vec<String>,
 }
 
 impl StreamParser {
@@ -802,6 +991,26 @@ impl StreamParser {
 
     fn with_fallback_tools(mut self, enabled: bool) -> Self {
         self.fallback_tools = enabled;
+        self
+    }
+
+    /// How a GGUF answer is read. Every other provider keeps the plain
+    /// behaviour of [`Self::with_fallback_tools`]: this changes nothing for
+    /// cloud models or Ollama.
+    ///
+    /// - text protocol (`native == false`): unchanged, plus the loose shape
+    ///   for an offered tool;
+    /// - native tools: llama.cpp parses the calls it recognises; text is still
+    ///   held back and a call written in another shape (```json, a
+    ///   `<function_calls>` tag…) is recovered instead of being shown as JSON.
+    fn for_gguf(mut self, native: bool, tools: &[ToolSpec]) -> Self {
+        if tools.is_empty() {
+            self.fallback_tools = false;
+            return self;
+        }
+        self.fallback_tools = true;
+        self.native_salvage = native;
+        self.known_tools = tools.iter().map(|tool| tool.name.clone()).collect();
         self
     }
 
@@ -970,15 +1179,30 @@ impl StreamParser {
         // never run — fail-closed — and an attempted call is reported so the
         // runtime can ask the model to correct it.
         if self.fallback_tools {
-            let answer = if calls.is_empty() {
-                classify_fallback(&self.text)
+            // An answer cut by the token limit is never completed: its
+            // arguments may be missing whole fields.
+            let repair = self.finish_reason.as_deref() != Some("length");
+            let mut answer = if calls.is_empty() {
+                classify_text_call(&self.text, &self.known_tools, repair)
             } else {
                 FallbackAnswer::Text
             };
+            // With native tools the model was never taught the JSON protocol:
+            // asking it to fix one would only confuse it. A text that is not
+            // a readable call is shown as an ordinary answer.
+            if self.native_salvage && matches!(answer, FallbackAnswer::Invalid { .. }) {
+                answer = FallbackAnswer::Text;
+            }
             match answer {
                 FallbackAnswer::Text => events.extend(self.fallback_remainder(self.text.len())),
                 FallbackAnswer::Call { visible_end, call } => {
                     events.extend(self.fallback_remainder(visible_end));
+                    if self.native_salvage {
+                        // Replayed as a native call: the history then shows
+                        // the model the format its template expects.
+                        self.text.truncate(visible_end);
+                        self.text = self.text.trim_end().to_owned();
+                    }
                     calls.push(call);
                 }
                 FallbackAnswer::Invalid {
@@ -1016,7 +1240,7 @@ impl StreamParser {
             }
             // The GGUF fallback state carries the call in its `content` text, so
             // no native `tool_calls` array is replayed to it.
-            if !calls.is_empty() && !self.fallback_tools {
+            if !calls.is_empty() && (!self.fallback_tools || self.native_salvage) {
                 state["tool_calls"] = Value::Array(
                     calls
                         .iter()
@@ -1715,6 +1939,244 @@ mod tests {
         assert_eq!(strip_reasoning_tags("a\n</think>\n\nb"), "a\n\n\nb");
         assert_eq!(strip_reasoning_tags("<think>plan</think>réponse"), "réponse");
         assert_eq!(strip_reasoning_tags("x<think>sans fin"), "x");
+    }
+
+    fn offered(names: &[&str]) -> Vec<ToolSpec> {
+        names
+            .iter()
+            .map(|name| ToolSpec {
+                name: (*name).into(),
+                description: String::new(),
+                schema: json!({"type":"object"}),
+            })
+            .collect()
+    }
+
+    fn completed_call(events: &[TurnEvent]) -> Option<&ToolInvocation> {
+        events.iter().find_map(|event| match event {
+            TurnEvent::ToolCallCompleted { call } => Some(call),
+            _ => None,
+        })
+    }
+
+    /// The exact answers a q4 GGUF model gave when native tools were offered.
+    const RECORDED_LOCAL_SHAPES: [&str; 3] = [
+        "```json\n{\n  \"name\": \"spawn_agent\",\n  \"arguments\": {\n    \"objective\": \"Rassembler la documentation XVD\",\n    \"role\": {\"name\": \"docs\", \"label\": \"Docs\"}\n  }\n}\n```",
+        "```xml\n<function_calls>\n    {\"name\": \"spawn_agent\", \"arguments\": {\"objective\": \"Rassembler la documentation XVD\", \"role\": {\"name\": \"doc\", \"label\": \"Doc\"}}}\n</function_calls>\n```",
+        "Je lance la recherche.\n{\"name\": \"spawn_agent\", \"parameters\": {\"objective\": \"Rassembler la documentation XVD\"}}",
+    ];
+
+    #[test]
+    fn gguf_recovers_calls_written_in_local_model_shapes() {
+        for native in [true, false] {
+            for answer in RECORDED_LOCAL_SHAPES {
+                let mut parser = StreamParser::for_provider(ProviderId::Gguf)
+                    .for_gguf(native, &offered(&["spawn_agent", "read"]));
+                let mut events = parser.push(&sse(answer));
+                events.extend(parser.finish());
+                let call = completed_call(&events)
+                    .unwrap_or_else(|| panic!("appel non récupéré (natif={native}) : {answer}"));
+                assert_eq!(call.name, "spawn_agent");
+                assert_eq!(call.arguments["objective"], "Rassembler la documentation XVD");
+                let shown = visible_text(&events);
+                assert!(!shown.contains("\"name\"") && !shown.contains("function_calls"), "JSON affiché : {shown}");
+                let state = events.iter().find_map(|event| match event {
+                    TurnEvent::AssistantState { state } => Some(state.value.clone()),
+                    _ => None,
+                }).expect("state");
+                // Native mode replays a real call and no JSON in the content;
+                // the text protocol keeps the call in the content, as before.
+                assert_eq!(state.get("tool_calls").is_some(), native, "{state}");
+                if native {
+                    assert!(!state["content"].as_str().unwrap_or("").contains("spawn_agent"), "{state}");
+                }
+            }
+        }
+    }
+
+    fn gguf_answer(native: bool, answer: &str, finish: Option<&str>) -> Vec<TurnEvent> {
+        let mut parser = StreamParser::for_provider(ProviderId::Gguf)
+            .for_gguf(native, &offered(&["spawn_agent", "read"]));
+        let mut events = parser.push(&sse(answer));
+        if let Some(reason) = finish {
+            events.extend(parser.push(&format!("data: {}\n\n", json!({"choices":[{"delta":{},"finish_reason":reason}]}))));
+        }
+        events.extend(parser.finish());
+        events
+    }
+
+    #[test]
+    fn gguf_recovers_the_other_shapes_recorded_live() {
+        // Recorded from q4_k_m against llama.cpp b9690.
+        let missing_brace = "Bien sûr.\n\n{\"tool_call\":{\"name\":\"spawn_agent\",\"arguments\":{\"objective\":\"Rassembler la documentation XVD\",\"role\":{\"label\":\"Docs\",\"name\":\"docs\"}}}";
+        let fenced_missing_brace = "Voici l'appel :\n\n```json\n{\"tool_call\":{\"name\":\"spawn_agent\",\"arguments\":{\"objective\":\"Rassembler la documentation XVD\",\"role\":{\"label\":\"Docs\"}}}\n```";
+        let tools_tag = "```xml\n<tools>\n  {\n    \"name\": \"spawn_agent\",\n    \"arguments\": {\"objective\": \"Rassembler la documentation XVD\", \"role\": {\"label\": \"Expert\"}}\n  }\n</tools>\n```";
+        let attributes = "```xml\n<spawn_agent objective=\"Rassembler la documentation XVD\" role=\"researcher\"/>\n```";
+        let xml_wrapper = "<xml>\n  {\"name\": \"spawn_agent\", \"arguments\": {\"objective\": \"Rassembler la documentation XVD\", \"role\": {\"label\": \"Assistant\"}}}\n</xml>";
+        let response_wrapper = "```xml\n<response>\n  {\"name\": \"spawn_agent\", \"arguments\": {\n    \"objective\": \"Rassembler la documentation XVD\"\n  }}\n</response>\n```";
+        for native in [true, false] {
+            for answer in [missing_brace, fenced_missing_brace, tools_tag, attributes, xml_wrapper, response_wrapper] {
+                let events = gguf_answer(native, answer, Some("stop"));
+                let call = completed_call(&events).unwrap_or_else(|| panic!("non récupéré (natif={native}) : {answer}"));
+                assert_eq!(call.name, "spawn_agent");
+                assert_eq!(call.arguments["objective"], "Rassembler la documentation XVD");
+            }
+        }
+        let call = completed_call(&gguf_answer(true, attributes, None)).cloned().unwrap();
+        assert_eq!(call.arguments["role"], "researcher");
+    }
+
+    #[test]
+    fn a_call_cut_by_the_token_limit_is_never_completed() {
+        let cut = "{\"tool_call\":{\"name\":\"spawn_agent\",\"arguments\":{\"objective\":\"Rassembler la documentation XVD\",\"role\":{\"label\":\"Docs\"}}}";
+        let events = gguf_answer(false, cut, Some("length"));
+        assert!(completed_call(&events).is_none());
+        // A cut string can never be completed, whatever the finish reason.
+        let events = gguf_answer(false, "{\"tool_call\":{\"name\":\"read\",\"arguments\":{\"path\":\"a.j", Some("stop"));
+        assert!(completed_call(&events).is_none());
+    }
+
+    #[test]
+    fn strict_mode_keeps_its_old_rules() {
+        // Without offered tools (non-GGUF fallback) nothing new is accepted.
+        assert_eq!(classify_text_call("<tools>{\"name\":\"read\",\"arguments\":{}}</tools>", &[], true), FallbackAnswer::Text);
+        assert_eq!(classify_text_call("<read path=\"a.js\"/>", &[], true), FallbackAnswer::Text);
+        assert!(matches!(
+            classify_text_call("{\"tool_call\":{\"name\":\"read\",\"arguments\":{}}", &[], true),
+            FallbackAnswer::Invalid { .. }
+        ));
+    }
+
+    #[test]
+    fn a_loose_shape_needs_an_offered_tool_name_and_arguments() {
+        let tools = offered(&["read"]);
+        for (answer, expect_call) in [
+            ("{\"name\": \"read\", \"arguments\": {\"path\": \"a.js\"}}", true),
+            // Not an offered tool: an ordinary JSON answer.
+            ("Exemple : {\"name\": \"Alice\", \"arguments\": {\"age\": 3}}", false),
+            // An offered name but no arguments: data, not a call.
+            ("{\"name\": \"read\"}", false),
+        ] {
+            let mut parser = StreamParser::for_provider(ProviderId::Gguf).for_gguf(true, &tools);
+            let mut events = parser.push(&sse(answer));
+            events.extend(parser.finish());
+            assert_eq!(completed_call(&events).is_some(), expect_call, "{answer}");
+            if !expect_call {
+                assert_eq!(visible_text(&events), answer, "le texte doit rester affiché");
+            }
+        }
+    }
+
+    #[test]
+    fn gguf_native_mode_never_asks_for_a_json_correction() {
+        let mut parser = StreamParser::for_provider(ProviderId::Gguf).for_gguf(true, &offered(&["read"]));
+        let mut events = parser.push(&sse("{\"tool_call\":{\"name\":\"read\",\"arguments\":{\"path\":"));
+        events.extend(parser.finish());
+        assert!(!events.iter().any(|event| matches!(event, TurnEvent::InvalidToolCall { .. })));
+        assert!(completed_call(&events).is_none());
+
+        // The text protocol still reports it, as before.
+        let mut parser = StreamParser::for_provider(ProviderId::Gguf).for_gguf(false, &offered(&["read"]));
+        let mut events = parser.push(&sse("{\"tool_call\":{\"name\":\"read\",\"arguments\":{\"path\":"));
+        events.extend(parser.finish());
+        assert!(events.iter().any(|event| matches!(event, TurnEvent::InvalidToolCall { .. })));
+    }
+
+    #[test]
+    fn a_native_gguf_call_parsed_by_llama_cpp_is_kept_as_is() {
+        let mut parser = StreamParser::for_provider(ProviderId::Gguf).for_gguf(true, &offered(&["read"]));
+        let chunk = format!("data: {}\n\n", json!({"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_x","function":{"name":"read","arguments":"{\"path\":\"a.js\"}"}}]},"finish_reason":"tool_calls"}]}));
+        let mut events = parser.push(&chunk);
+        events.extend(parser.finish());
+        let call = completed_call(&events).expect("native call");
+        assert_eq!((call.id.as_str(), call.name.as_str()), ("call_x", "read"));
+        assert_eq!(events.iter().filter(|event| matches!(event, TurnEvent::ToolCallCompleted { .. })).count(), 1);
+    }
+
+    #[test]
+    fn cloud_providers_do_not_read_calls_out_of_text() {
+        // The same text from a cloud model stays text: only GGUF salvages.
+        for provider in [ProviderId::Codex, ProviderId::Mistral, ProviderId::Grok, ProviderId::Kimi, ProviderId::Local] {
+            let mut parser = StreamParser::for_provider(provider).with_fallback_tools(false);
+            let mut events = parser.push(&sse(RECORDED_LOCAL_SHAPES[0]));
+            events.extend(parser.finish());
+            assert!(completed_call(&events).is_none(), "{provider}");
+            assert_eq!(visible_text(&events), RECORDED_LOCAL_SHAPES[0], "{provider}");
+        }
+    }
+
+    #[test]
+    fn a_gguf_binding_with_native_tools_sends_them_natively() {
+        let config = OpenAiConfig::for_provider(ProviderId::Gguf, None).expect("config");
+        let mut binding = ModelBinding::new(ProviderId::Gguf, Some("local".into()));
+        binding.capabilities = Some(zaalis_core::ModelCapabilities { native_tools: Some(true), ..Default::default() });
+        let request = TurnRequest::new(binding, "tu es un agent", vec![Message::user("lis a.js")])
+            .with_tools(offered(&["read"]));
+        let body = build_request(&config, &request, true);
+        assert_eq!(body["tools"][0]["function"]["name"], "read");
+        let system = body["messages"][0]["content"].as_str().unwrap_or("");
+        assert!(!system.contains("tool_call"), "pas de protocole texte en mode natif : {system}");
+    }
+
+    /// Live check against a running llama-server (`ZAALIS_LIVE_GGUF_URL`,
+    /// e.g. http://127.0.0.1:8097/v1). Ignored by default: it needs a GPU,
+    /// a model and a few seconds per round.
+    #[tokio::test]
+    #[ignore]
+    async fn live_gguf_spawn_agent_call_in_both_modes() {
+        use futures_util::StreamExt;
+        let Ok(url) = std::env::var("ZAALIS_LIVE_GGUF_URL") else { return };
+        let rounds: usize = std::env::var("ZAALIS_LIVE_ROUNDS").ok().and_then(|v| v.parse().ok()).unwrap_or(3);
+        let tools = vec![
+            ToolSpec {
+                name: "spawn_agent".into(),
+                description: "Créer un sous-agent.".into(),
+                schema: json!({"type":"object","properties":{"objective":{"type":"string"},
+                    "role":{"type":"object","properties":{"name":{"type":"string"},"label":{"type":"string"}},"required":["label"]}},
+                    "required":["objective"]}),
+            },
+            ToolSpec {
+                name: "read".into(),
+                description: "Lire un fichier.".into(),
+                schema: json!({"type":"object","properties":{"path":{"type":"string"}},"required":["path"]}),
+            },
+        ];
+        let provider = OpenAiProvider::new(
+            OpenAiConfig::for_provider(ProviderId::Gguf, None).expect("config").with_base_url(url),
+        )
+        .expect("provider");
+        for native in [true, false] {
+            let mut recovered = 0;
+            for _ in 0..rounds {
+                let mut binding = ModelBinding::new(ProviderId::Gguf, Some("local".into()));
+                binding.capabilities = Some(zaalis_core::ModelCapabilities { native_tools: Some(native), ..Default::default() });
+                let mut request = TurnRequest::new(
+                    binding,
+                    "Tu es un agent de développement. Utilise les outils fournis quand une action est nécessaire.",
+                    vec![Message::user("Lance un sous-agent qui rassemble la documentation sur le format XVD de la Xbox.")],
+                )
+                .with_tools(tools.clone());
+                request.max_output_tokens = Some(800);
+                let mut stream = provider.stream_turn(request, CancellationToken::new()).await.expect("stream");
+                let mut events = Vec::new();
+                while let Some(event) = stream.next().await { events.push(event); }
+                match completed_call(&events) {
+                    Some(call) if call.name == "spawn_agent" && call.arguments.get("objective").is_some() => recovered += 1,
+                    other => {
+                        let raw = events.iter().find_map(|event| match event {
+                            TurnEvent::AssistantState { state } => Some(state.value["content"].to_string()),
+                            _ => None,
+                        });
+                        let invalid = events.iter().find_map(|event| match event {
+                            TurnEvent::InvalidToolCall { reason } => Some(reason.clone()),
+                            _ => None,
+                        });
+                        eprintln!("natif={native}: pas d'appel ({other:?}, refus={invalid:?}) ; brut = {raw:?}");
+                    }
+                }
+            }
+            eprintln!("natif={native}: {recovered}/{rounds} appels spawn_agent exploitables");
+        }
     }
 
     fn visible_text(events: &[TurnEvent]) -> String {

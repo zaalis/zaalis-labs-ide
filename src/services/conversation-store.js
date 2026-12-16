@@ -125,9 +125,9 @@ class ConversationStore {
       value.updatedAt = Math.max(Number(old.updatedAt) || 0, Number(item.updatedAt) || 0, Number(item.contentUpdatedAt) || 0);
       return value;
     });
-    // Bulk saves from an older window cannot erase canonical conversations
-    // created by another window or the CLI. Explicit DELETE owns deletion.
-    for (const item of previous) if (!seen.has(item.id) && item.metadataRevision && !deleted.has(item.id)) merged.push(item);
+    // A window can save before it has synced a conversation from another
+    // window. Explicit DELETE owns deletion for both migrated and new chats.
+    for (const item of previous) if (!seen.has(item.id) && !deleted.has(item.id)) merged.push(item);
     this.write(user, kind, merged); return copy(merged);
   }
   mutate(user, id, kind, change) {

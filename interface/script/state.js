@@ -37,6 +37,7 @@ const state = {
         // ----- Advanced hardware (GGUF engine) -----
         ggufCtx: 16384,                 // default context size for the local engine
         ggufGpuLayers: '',              // '' = all layers on GPU; number = cap (VRAM limit)
+        ggufToolMode: 'auto',           // auto | native | text (GGUF only)
         keys: { openai: '', anthropic: '', google: '', grok: '', mistral: '', moonshot: '' }
     },
     profile: { pseudo: 'Utilisateur', photo: '' },
@@ -368,6 +369,11 @@ const TRANSLATIONS = {
         'settings-gguf-ngl-hint': "Nombre de couches déchargées sur le GPU. « Tout » = vitesse max ; baisser pour économiser la VRAM.",
         'settings-gguf-ngl-all': 'Tout (auto)',
         'settings-gguf-ngl-none': 'Aucune (CPU)',
+        'settings-gguf-tools-label': "Appels d'outils GGUF",
+        'settings-gguf-tools-hint': "Auto : appels natifs si le modèle chargé les prend en charge, sinon protocole texte. Les modèles cloud ne sont pas concernés.",
+        'settings-gguf-tools-auto': 'Auto (recommandé)',
+        'settings-gguf-tools-native': 'Natif (forcé)',
+        'settings-gguf-tools-text': 'Texte JSON (forcé)',
         'settings-appearance-title': 'Apparence',
         'settings-appearance-hint': 'Personnalisez le thème, la densité et la taille du texte de zaalis IDE.',
         'settings-theme-label': 'Thème',
@@ -592,6 +598,11 @@ const TRANSLATIONS = {
         'settings-gguf-ngl-hint': 'Number of layers offloaded to the GPU. "All" = max speed; lower it to save VRAM.',
         'settings-gguf-ngl-all': 'All (auto)',
         'settings-gguf-ngl-none': 'None (CPU)',
+        'settings-gguf-tools-label': 'GGUF tool calls',
+        'settings-gguf-tools-hint': 'Auto: native calls when the loaded model supports them, text protocol otherwise. Cloud models are not affected.',
+        'settings-gguf-tools-auto': 'Auto (recommended)',
+        'settings-gguf-tools-native': 'Native (forced)',
+        'settings-gguf-tools-text': 'JSON text (forced)',
         'settings-appearance-title': 'Appearance',
         'settings-appearance-hint': 'Customize the theme, density and text size of zaalis IDE.',
         'settings-theme-label': 'Theme',
@@ -1371,12 +1382,14 @@ function loadState() {
             // si l'utilisateur a activé « Rouvrir le dernier projet » (Paramètres
             // → Projet). L'ancien projet reste sinon accessible via les projets
             // récents (zaalis-recent).
-            if (s.projectRoot && state.config.reopenLastProject) {
-                state.projectRoot = s.projectRoot;
-            } else if (s.projectRoot) {
+            const editor = new URLSearchParams(location.search).get('surface') === 'editor';
+            const projectRoot = editor ? localStorage.getItem('zaalis-editor-project') : s.projectRoot;
+            if (projectRoot && state.config.reopenLastProject) {
+                state.projectRoot = projectRoot;
+            } else if (projectRoot) {
                 // Mémorise le chemin sans l'ouvrir, pour que le toggle puisse le
                 // rouvrir plus tard et pour rester dans les projets récents.
-                state.lastProjectRoot = s.projectRoot;
+                state.lastProjectRoot = projectRoot;
             }
             // Conversations are stored server-side per account (see /api/chats),
             // not in localStorage, to avoid leaking chats between accounts.
@@ -1388,10 +1401,17 @@ function loadState() {
 
 function saveState() {
     const { keys, ...safeConfig } = state.config;
+    let projectRoot = state.projectRoot;
+    if (new URLSearchParams(location.search).get('surface') === 'editor') {
+        if (projectRoot) localStorage.setItem('zaalis-editor-project', projectRoot);
+        else localStorage.removeItem('zaalis-editor-project');
+        try { projectRoot = JSON.parse(localStorage.getItem('zaalis-state') || '{}').projectRoot || null; }
+        catch { projectRoot = null; }
+    }
     localStorage.setItem('zaalis-state', JSON.stringify({
         config: safeConfig,
         profile: state.profile,
-        projectRoot: state.projectRoot,
+        projectRoot,
         language: state.language
     }));
 }

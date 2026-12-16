@@ -59,7 +59,7 @@ function applyAppearance() {
 // IDs of the settings <select> elements that should render as rounded custom
 // dropdowns (opening downward).
 const SETTINGS_SELECT_IDS = [
-    'settings-lang-select', 'settings-terminal-profile', 'gguf-variant-select', 'gguf-ngl-select',
+    'settings-lang-select', 'settings-terminal-profile', 'gguf-variant-select', 'gguf-ngl-select', 'gguf-tools-select',
     'settings-theme-select', 'settings-density-select', 'settings-fontsize-select', 'settings-fontfamily-select',
     'settings-default-chat-select', 'settings-default-agent-select',
     'settings-default-reasoning-select', 'settings-default-permission-select', 'settings-channel-select'
@@ -88,6 +88,7 @@ function sharedHardwareConfigPayload() {
         ggufCtx: clampGgufCtx(c.ggufCtx || 16384),
         ggufVariant: c.ggufVariant || '',
         ggufGpuLayers: (c.ggufGpuLayers === undefined || c.ggufGpuLayers === null) ? '' : c.ggufGpuLayers,
+        ggufToolMode: ['auto', 'native', 'text'].includes(c.ggufToolMode) ? c.ggufToolMode : 'auto',
         terminalProfile: c.terminalProfile || terminalProfileDefault()
     };
 }
@@ -135,6 +136,7 @@ function applySharedHardwareConfig(config) {
         const raw = config.ggufGpuLayers;
         c.ggufGpuLayers = (raw === '' || raw === undefined || raw === null) ? '' : (parseInt(raw, 10) || 0);
     }
+    if ('ggufToolMode' in config) c.ggufToolMode = ['auto', 'native', 'text'].includes(config.ggufToolMode) ? config.ggufToolMode : 'auto';
     if ('terminalProfile' in config) c.terminalProfile = String(config.terminalProfile || terminalProfileDefault());
 }
 
@@ -181,6 +183,7 @@ function populateSettingsControls() {
     setVal('gguf-variant-select', c.ggufVariant || '');
     setVal('gguf-ctx-input', clampGgufCtx(c.ggufCtx || 16384));
     setVal('gguf-ngl-select', c.ggufGpuLayers === '' ? '' : c.ggufGpuLayers);
+    setVal('gguf-tools-select', c.ggufToolMode || 'auto');
     setVal('settings-theme-select', c.theme || 'system');
     setVal('settings-density-select', c.density || 'normal');
     setVal('settings-fontsize-select', c.fontSize || 'normal');
@@ -245,7 +248,7 @@ function renderCompatModelOptions() {
         option.value = `compat:${provider.id}`;
         option.textContent = provider.label;
         option.title = `${provider.label} — ${provider.baseUrl}`;
-        if (provider.oauth) subscriptions.insertBefore(option, subscriptions.querySelector('option[data-action="subscription"]'));
+        if (provider.oauth || provider.subscription) subscriptions.insertBefore(option, subscriptions.querySelector('option[data-action="subscription"]'));
         else group.insertBefore(option, add);
     });
     if (String(wanted || '').startsWith('compat:') && select.value !== wanted
@@ -265,10 +268,14 @@ function renderCompatKeyFields() {
     if (!target) return;
     const en = state.language === 'en';
     target.replaceChildren();
+    // Vertex AI (beta) is a subscription-type account: it has its own block in
+    // the « Compatibles abonnement » section, emptied again outside the beta channel.
+    const vertexTarget = $('#vertex-subscription');
+    if (vertexTarget) vertexTarget.replaceChildren();
     window.compatProviders.forEach(provider => {
         // Signed in with an account, not a key: it has its own block above.
         if (provider.oauth) return;
-        if (provider.vertex) { target.appendChild(vertexSettingsRow(provider)); return; }
+        if (provider.vertex) { vertexTarget?.appendChild(vertexSettingsRow(provider)); return; }
         const row = document.createElement('div');
         row.className = 'form-group';
         row.dataset.compatProvider = provider.id;
@@ -331,7 +338,8 @@ function vertexSettingsRow(provider) {
     const en = state.language === 'en';
     const info = provider.vertex || {};
     const row = document.createElement('div');
-    row.className = 'form-group vertex-settings';
+    // Same card as the other subscriptions (Grok, MiniMax).
+    row.className = 'chatgpt-sub account-sub-card vertex-settings';
     row.dataset.compatProvider = provider.id;
     row.dataset.search = `${provider.label} vertex google gemini cloud beta`.toLowerCase();
     const head = document.createElement('div');
@@ -402,7 +410,7 @@ function vertexSettingsRow(provider) {
     return row;
 }
 function vertexSettingsChange() {
-    const row = $('#compat-key-fields .vertex-settings');
+    const row = $('#vertex-subscription .vertex-settings');
     if (!row) return null;
     const next = { project: $('#vertex-project').value.trim(), location: $('#vertex-location').value.trim() || 'global', useAdc: $('#vertex-adc').checked };
     return JSON.stringify(next) === row.dataset.saved ? null : next;
@@ -439,7 +447,7 @@ async function removeCompatProvider(provider) {
 async function saveCompatSettings() {
     const keys = {};
     const baseUrls = {};
-    $$('#compat-key-fields [data-compat-key]').forEach(input => {
+    $$('#compat-key-fields [data-compat-key], #vertex-subscription [data-compat-key]').forEach(input => {
         if (input.value.trim()) keys[input.dataset.compatKey] = input.value.trim();
     });
     const vertex = vertexSettingsChange();

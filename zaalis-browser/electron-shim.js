@@ -12,6 +12,7 @@ const { EventEmitter } = require('events');
 const path = require('path');
 const fs = require('fs');
 const os = require('os');
+const IDE_CHROME_STYLE = require('./ide-chrome-style');
 
 // Chromium net error codes as Electron reports them in did-fail-load, indexed
 // by COREWEBVIEW2_WEB_ERROR_STATUS.
@@ -658,6 +659,9 @@ function createElectron(host, hooks = {}) {
         // A page served with an HTTP error status (404, 429…) is still a page:
         // Electron reports it as loaded, not as a failed navigation.
         if (message.ok || Number(message.httpStatus) >= 400) {
+          // [zaalis IDE] chrome.html is built for a full window; in the IDE
+          // panel it gets the compact rules for narrow widths.
+          if (/^zaalis:\/\/home\/chrome\.html(?:[?#]|$)/i.test(wc.url)) quiet(wc.insertCSS(IDE_CHROME_STYLE));
           emitSafe(wc, 'did-finish-load');
           wc.settleLoads(null);
         } else {

@@ -34,9 +34,10 @@ const MAX_IMAGES_PER_CALL: usize = 4;
 const MAX_IMAGES_PER_ROUND: usize = 8;
 /// The tools kept when the model's context window cannot hold the whole
 /// catalogue: enough to explore, edit and verify a project.
-const ESSENTIAL_TOOLS: [&str; 23] = [
+/// Every other registered tool stays reachable through tool_search/tool_call.
+const ESSENTIAL_TOOLS: [&str; 25] = [
     "read", "list", "tree", "glob", "grep", "code_search", "edit", "write", "apply_patch", "run",
-    "todo", "workspace", "enter_plan_mode", "exit_plan_mode",
+    "todo", "workspace", "enter_plan_mode", "exit_plan_mode", "web_search", "web_fetch",
     "tool_search", "tool_describe", "tool_call", "request_user_input",
     "spawn_agent", "spawn_agents", "agent_status", "agent_wait", "agent_cancel",
 ];
@@ -44,6 +45,77 @@ const REDUCED_TOOLS_NOTE: &str = "\n\nCONTEXTE RÉDUIT : la fenêtre de contexte
 /// Corrections a model without native tools may get, in a row, for an
 /// unreadable tool call before the turn reports it to the user.
 const MAX_TOOL_REPAIRS: u32 = 2;
+/// The same tool failing with the same error this many times in a row ends
+/// the turn: past that point the model is looping, not making progress.
+const MAX_REPEATED_TOOL_FAILURES: u32 = 3;
+const REPEATED_FAILURE_HINT: &str = "Cet appel a déjà échoué avec la même erreur. Ne le renvoie pas tel quel : corrige les arguments selon le schéma, utilise un autre outil, ou explique le blocage à l'utilisateur.";
+
+/// Consecutive identical failures of one tool, whatever the arguments: a
+/// model that varies only an objective text is still repeating one mistake.
+#[derive(Debug, Default)]
+struct FailureStreak {
+    key: Option<(String, String)>,
+    count: u32,
+}
+
+impl FailureStreak {
+    /// Record one outcome and return how many times in a row it has failed
+    /// the same way (0 after a success or a different error).
+    fn observe(&mut self, tool: &str, outcome: &ToolOutcome) -> u32 {
+        let error = match outcome {
+            ToolOutcome::Error { message, .. } => message.clone(),
+            ToolOutcome::Denied { reason, .. } => reason.clone(),
+            _ => {
+                *self = Self::default();
+                return 0;
+            }
+        };
+        let key = (tool.to_owned(), error);
+        if self.key.as_ref() == Some(&key) {
+            self.count = self.count.saturating_add(1);
+        } else {
+            self.key = Some(key);
+            self.count = 1;
+        }
+        self.count
+    }
+}
+/// Relaunches, in a row and without any tool call in between, of a model that
+/// stopped while its todo list still had open items. Past that, the model is
+/// telling us it is done or blocked: the turn ends normally.
+const MAX_TODO_NUDGES_IN_A_ROW: u32 = 2;
+/// Total relaunches for open todos in one turn: a long task gets many, a model
+/// that keeps a stale list forever cannot loop until the safety ceiling.
+const MAX_TODO_NUDGES: u32 = 40;
+
+/// The reminder sent when the model stops with work left on its own list.
+fn todo_continue_prompt(open: &[String]) -> String {
+    let shown: Vec<String> = open.iter().take(8).map(|item| format!("- {item}")).collect();
+    let more = open.len().saturating_sub(shown.len());
+    format!(
+        "Ta liste de travail contient encore {} étape(s) non terminée(s) :\n{}{}\nContinue le travail maintenant avec les outils, sans redemander de confirmation. Si une étape est réellement terminée, marque-la completed avec todo ; si elle est impossible ou bloquée, retire-la de la liste et explique pourquoi dans ta réponse finale.",
+        open.len(),
+        shown.join("\n"),
+        if more > 0 { format!("\n… et {more} autre(s)") } else { String::new() }
+    )
+}
+
+/// The open items of a todo tool result (anything not completed).
+fn open_todo_items(outcome: &ToolOutcome) -> Option<Vec<String>> {
+    let ToolOutcome::Ok { result, .. } = outcome else { return None };
+    let items = result.as_array()?;
+    Some(
+        items
+            .iter()
+            .filter(|item| item.get("status").and_then(serde_json::Value::as_str) != Some("completed"))
+            .filter_map(|item| item.get("text").and_then(serde_json::Value::as_str))
+            .map(str::to_owned)
+            .collect(),
+    )
+}
+
+/// Same reminder as ACTION_NUDGE, for a model that calls tools natively.
+const NATIVE_ACTION_NUDGE: &str = "Tu as annoncé une action sans l'exécuter. Si un outil est nécessaire, appelle-le maintenant ; sinon donne directement ta réponse finale.";
 const ACTION_NUDGE: &str = "Tu as annoncé une action sans l'exécuter. Si un outil est nécessaire, réponds maintenant par son appel JSON {\"tool_call\":{\"name\":\"…\",\"arguments\":{…}}} et rien après ; sinon donne directement ta réponse finale.";
 
 /// The instruction sent back when a call under the fallback protocol could
@@ -214,9 +286,14 @@ pub(crate) async fn run_agent(
     let mut plan_revision = 0_u32;
     let mut partial_reason = None;
     let mut tool_repairs = 0_u32;
+    let mut failure_streak = FailureStreak::default();
+    let mut stop_notice: Option<String> = None;
     let mut action_nudged = false;
     let mut round_retries = 0_u32;
     let mut envelope_extended = false;
+    let mut open_todos: Vec<String> = Vec::new();
+    let mut todo_nudges = 0_u32;
+    let mut todo_nudges_in_a_row = 0_u32;
 
     if session.hook_agents.lock().await.insert(node.id.clone()) {
         execute_hooks(
@@ -347,7 +424,8 @@ pub(crate) async fn run_agent(
         };
         // Tools travel as a text protocol rather than natively (GGUF, Ollama
         // models without tool support): the answer may need a correction.
-        let fallback_protocol = !capabilities.native_tools && !tools.is_empty();
+        let has_tools = !tools.is_empty();
+        let fallback_protocol = !capabilities.native_tools && has_tools;
         let request = TurnRequest {
             binding: node.model.clone(),
             system: runtime_system,
@@ -440,7 +518,7 @@ pub(crate) async fn run_agent(
             continue;
         }
         round_retries = 0;
-        let pending_action = fallback_protocol && calls.is_empty() && !planning
+        let pending_action = calls.is_empty() && !planning && has_tools
             && !action_nudged && stop_reason != StopReason::MaxTokens
             && announces_pending_action(&text);
         let tail = preview.finish(&text, calls.is_empty() && invalid_call.is_none() && !pending_action);
@@ -476,18 +554,16 @@ pub(crate) async fn run_agent(
                 session.events.emit(Event::TextDelta { segment_id, text: notice });
                 close_stream_segments(&session, &mut timeline);
             }
-        } else if fallback_protocol
-            && calls.is_empty()
-            && !planning
-            && !action_nudged
-            && stop_reason != StopReason::MaxTokens
-            && announces_pending_action(&text)
-        {
+        } else if pending_action {
             action_nudged = true;
-            correction = Some(ACTION_NUDGE.to_owned());
+            correction = Some(if fallback_protocol { ACTION_NUDGE } else { NATIVE_ACTION_NUDGE }.to_owned());
         }
         if !calls.is_empty() {
             tool_repairs = 0;
+            // The model acted again: a later announcement may be nudged too,
+            // and stopping with open todos starts a fresh streak.
+            action_nudged = false;
+            todo_nudges_in_a_row = 0;
         }
 
         history.push(Message::Assistant {
@@ -560,10 +636,38 @@ pub(crate) async fn run_agent(
                         images.clear();
                     }
                     collect_web_usage(&effective_name, &outcome, &mut usage);
+                    // Only a write, edit or patch changes files; a read result
+                    // also lists paths and must not be reported as a change.
                     if matches!(tool_category(&effective_name), ToolCategory::Mutate) {
                         collect_changed_files(&outcome, &mut files_changed);
                     }
+                    if effective_name == "todo" {
+                        if let Some(open) = open_todo_items(&outcome) {
+                            open_todos = open;
+                        }
+                    }
                     let is_error = !outcome.is_ok();
+                    let streak = failure_streak.observe(&effective_name, &outcome);
+                    if streak >= 2 {
+                        if let ToolOutcome::Error { message, .. } = &mut outcome {
+                            message.push_str("\n\n");
+                            message.push_str(REPEATED_FAILURE_HINT);
+                        }
+                    }
+                    if streak >= MAX_REPEATED_TOOL_FAILURES && partial_reason.is_none() {
+                        let reason = format!(
+                            "l'outil {effective_name} a échoué {streak} fois de suite avec la même erreur"
+                        );
+                        let notice = format!(
+                            "\n\nArrêt automatique : {reason} ({}). Le tour est interrompu pour éviter une boucle ; reformulez la demande ou choisissez un autre modèle.",
+                            outcome_error_text(&outcome)
+                        );
+                        let segment_id = ensure_segment(&session, &node, &mut timeline, SegmentKind::Text);
+                        session.events.emit(Event::TextDelta { segment_id, text: notice.clone() });
+                        close_stream_segments(&session, &mut timeline);
+                        stop_notice = Some(notice);
+                        partial_reason = Some(reason);
+                    }
                     if !is_error {
                         match tool_category(&effective_name) {
                             ToolCategory::Mutate => {
@@ -725,6 +829,19 @@ pub(crate) async fn run_agent(
             history.push(Message::user("Continue exactement où tu t'es arrêté."));
             continue;
         }
+        // Todo gate: a model that stops while its own work list still has
+        // open items is relaunched, like a Codex session that keeps going
+        // until the job is done. Bounded in a row (no tool call in between)
+        // and in total, so a stale list cannot keep the turn alive.
+        if !open_todos.is_empty()
+            && todo_nudges_in_a_row < MAX_TODO_NUDGES_IN_A_ROW
+            && todo_nudges < MAX_TODO_NUDGES
+        {
+            todo_nudges += 1;
+            todo_nudges_in_a_row += 1;
+            history.push(Message::user(todo_continue_prompt(&open_todos)));
+            continue;
+        }
         // Completion gate: a significant, unverified change should be checked
         // before the agent concludes. Scaled to the task — a single file change
         // is trivial and never trips it; two or more do (a multi-file build
@@ -749,7 +866,10 @@ pub(crate) async fn run_agent(
     }
 
     usage.wall_time_ms = started.elapsed().as_millis() as u64;
-    let summary = last_assistant_text(&history);
+    let mut summary = last_assistant_text(&history);
+    if let Some(notice) = &stop_notice {
+        summary.push_str(notice);
+    }
     execute_hooks(
         &session,
         &node,
@@ -1063,6 +1183,21 @@ fn image_part(mime: &str, data: &str) -> Option<zaalis_providers::ImagePart> {
     })
 }
 
+/// The first line of a failed outcome's message, for a user-facing notice.
+fn outcome_error_text(outcome: &ToolOutcome) -> String {
+    let text = match outcome {
+        ToolOutcome::Error { message, .. } => message.as_str(),
+        ToolOutcome::Denied { reason, .. } => reason.as_str(),
+        other => other.summary(),
+    };
+    let first = text.lines().next().unwrap_or_default();
+    if first.chars().count() > 240 {
+        first.chars().take(240).collect::<String>() + "…"
+    } else {
+        first.to_owned()
+    }
+}
+
 fn set_result_field(outcome: &mut ToolOutcome, key: &str, value: serde_json::Value) {
     if let ToolOutcome::Ok { result, .. } = outcome {
         if let Some(object) = result.as_object_mut() {
@@ -1256,8 +1391,11 @@ async fn request_budget(
     if answer.stop {
         return Ok(false);
     }
-    match answer.additional_tokens {
-        Some(additional) => {
+    // "Continue" lifts the limit that was reached, so the task runs on to the
+    // end instead of asking again a few rounds later. Only an explicit token
+    // amount for a token limit grants a bounded extension.
+    match (limit, answer.additional_tokens) {
+        (zaalis_core::BudgetLimit::Tokens, Some(additional)) => {
             node.budget.max_tokens = Some(
                 node.budget
                     .max_tokens
@@ -1265,26 +1403,10 @@ async fn request_budget(
                     .saturating_add(additional),
             );
         }
-        None if limit == zaalis_core::BudgetLimit::Tokens => node.budget.max_tokens = None,
-        // Extending tools/rounds/time does not grant unlimited tokens.
-        None => {},
-    }
-    // Non-token limits receive one conservative extra tranche as well; the
-    // client protocol currently carries token increments only.
-    if limit == zaalis_core::BudgetLimit::Rounds {
-        node.budget.max_rounds = node.budget.max_rounds.map(|value| value.saturating_add(8));
-    }
-    if limit == zaalis_core::BudgetLimit::ToolCalls {
-        node.budget.max_tool_calls = node
-            .budget
-            .max_tool_calls
-            .map(|value| value.saturating_add(100));
-    }
-    if limit == zaalis_core::BudgetLimit::WallTime {
-        node.budget.max_wall_time_ms = node
-            .budget
-            .max_wall_time_ms
-            .map(|value| value.saturating_add(10 * 60 * 1_000));
+        (zaalis_core::BudgetLimit::Tokens, None) => node.budget.max_tokens = None,
+        (zaalis_core::BudgetLimit::Rounds, _) => node.budget.max_rounds = None,
+        (zaalis_core::BudgetLimit::ToolCalls, _) => node.budget.max_tool_calls = None,
+        (zaalis_core::BudgetLimit::WallTime, _) => node.budget.max_wall_time_ms = None,
     }
     session.update_runtime_limits(node).await;
     session.set_state(&node.id, AgentState::Running).await;

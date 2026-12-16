@@ -29,6 +29,7 @@ const platformRuntime = require('../runtime/platform-runtime');
 const workspaceTokens = new Map();
 const { BrowserHost } = require('../../zaalis-browser/host');
 const { modelCapabilities, bindingCapabilities } = require('../accounts/model-capabilities');
+const { normalizeGgufToolMode, ggufTemplateSupportsTools, ggufUsesNativeTools } = require('../accounts/gguf-tools');
 const { ConversationStore } = require('../services/conversation-store');
 const { ConversationEvents } = require('../services/conversation-events');
 const { MemoryStore } = require('../services/memory-store');
@@ -465,6 +466,7 @@ const SHARED_CONFIG_DEFAULTS = {
   ggufCtx: 16384,
   ggufVariant: '',
   ggufGpuLayers: '',
+  ggufToolMode: 'auto',
   terminalProfile: DEFAULT_TERMINAL_PROFILE
 };
 // Variantes du moteur GGUF acceptees par la configuration. Elles dependent de
@@ -509,6 +511,7 @@ function sanitizeSharedConfig(input, base = SHARED_CONFIG_DEFAULTS) {
       ? ''
       : Math.max(0, Math.min(999, parseInt(raw, 10) || 0));
   }
+  if ('ggufToolMode' in src) out.ggufToolMode = normalizeGgufToolMode(src.ggufToolMode);
   return out;
 }
 
@@ -523,10 +526,8 @@ function sharedConfigForUser(user) {
 // Do not advertise the framework.
 app.disable('x-powered-by');
 
-// Loopback addresses allowed to reach the API. The server also binds to
-// 127.0.0.1 only (see app.listen below); this is defense in depth so that even
-// if it were ever exposed, only the local machine can read/write files, run
-// commands, or reach the endpoints that carry the user's API keys.
+// The listener accepts IPv4 and IPv6 connections without an explicit bind
+// address. This HTTP guard rejects non-loopback callers before serving data.
 const LOOPBACK = new Set(['127.0.0.1', '::1', '::ffff:127.0.0.1']);
 
 app.use((req, res, next) => {
@@ -1399,6 +1400,7 @@ function compatStatus(user) {
       try { credentialType = key ? vertexAi.parseCredentials(key).type : ''; } catch {}
       status.key.last4 = '';
       status.beta = true;
+      status.subscription = true; // listed with the other subscriptions in Settings and in the model list
       status.vertex = { project: settings.project, location: settings.location, useAdc: settings.useAdc,
         adcAvailable: !!vertexAi.readAdc(), credentialType, resolvedProject: resolved ? resolved.project : '' };
       status.configured = !!resolved;
@@ -3101,6 +3103,72 @@ app.get('/api/glob', (req, res) => {
   } catch (e) { res.status(500).json({ error: e.message }); }
 });
 
+function workspaceGit(root, args) {
+  return new Promise((resolve, reject) => {
+    execFile('git', ['-C', root, ...args], { timeout: 30000, maxBuffer: 1024 * 1024, windowsHide: true }, (error, stdout, stderr) => {
+      if (error) reject(new Error(String(stderr || 'Git est indisponible.').trim()));
+      else resolve(stdout.trim());
+    });
+  });
+}
+
+async function workspaceBranches(root) {
+  const inside = await workspaceGit(root, ['rev-parse', '--is-inside-work-tree']).catch(() => '');
+  if (inside !== 'true') return { repo: false, branch: '', branches: [] };
+  const [branch, listing, commit] = await Promise.all([
+    workspaceGit(root, ['symbolic-ref', '--quiet', '--short', 'HEAD']).catch(() => ''),
+    workspaceGit(root, ['for-each-ref', '--format=%(refname:short)', 'refs/heads/']),
+    workspaceGit(root, ['rev-parse', '--short', 'HEAD']).catch(() => '')
+  ]);
+  return { repo: true, branch, commit, branches: listing ? listing.split(/\r?\n/) : [] };
+}
+
+app.get('/api/workspace-branches', async (req, res) => {
+  if (req.isMobile || req.isTunnel || req.isBrowser) return res.sendStatus(403);
+  if (typeof req.query.root !== 'string' || !path.isAbsolute(req.query.root)) return res.sendStatus(400);
+  try { res.json(await workspaceBranches(req.query.root)); }
+  catch (error) { res.status(409).json({ error: error.message }); }
+});
+
+const workspaceGitWrites = new Set();
+app.post('/api/workspace-branches', async (req, res) => {
+  if (req.isMobile || req.isTunnel || req.isBrowser) return res.sendStatus(403);
+  const { root, branch, action } = req.body || {};
+  if (typeof root !== 'string' || !path.isAbsolute(root) || !['switch', 'worktree'].includes(action)) return res.sendStatus(400);
+  let lock;
+  try {
+    const base = fs.realpathSync(root);
+    const project = (req.user.recentProjects || []).some(candidate => {
+      try { return fs.realpathSync(candidate) === base; } catch { return false; }
+    });
+    if (!project) return res.status(403).json({ error: 'Ouvrez le dossier dans les projets Zaalis avant de modifier Git.' });
+    const common = await workspaceGit(base, ['rev-parse', '--path-format=absolute', '--git-common-dir']);
+    if (workspaceGitWrites.has(common)) return res.status(409).json({ error: 'Une opération Git est déjà en cours.' });
+    lock = common;
+    workspaceGitWrites.add(lock);
+    if (action === 'worktree') {
+      const name = 'zaalis/' + crypto.randomUUID().slice(0, 8);
+      const parent = path.join(DATA_DIR, 'worktrees', req.user.id);
+      fs.mkdirSync(parent, { recursive: true });
+      const target = path.join(parent, path.basename(base) + '-' + name.split('/')[1]);
+      await workspaceGit(base, ['worktree', 'add', '-b', name, '--', target, 'HEAD']);
+      return res.json({ root: target, branch: name });
+    }
+    const info = await workspaceBranches(base);
+    if (!info.branches.includes(branch) || branch.startsWith('-')) return res.status(400).json({ error: 'Branche locale inconnue.' });
+    if (info.branch !== branch) {
+      const changes = await workspaceGit(base, ['status', '--porcelain']);
+      if (changes) return res.status(409).json({ error: 'Le dossier contient des modifications. Validez-les avant de changer de branche, ou ouvrez un worktree.' });
+      await workspaceGit(base, ['switch', '--no-guess', '--', branch]);
+    }
+    res.json(await workspaceBranches(base));
+  } catch (error) {
+    res.status(409).json({ error: error.message });
+  } finally {
+    if (lock) workspaceGitWrites.delete(lock);
+  }
+});
+
 // GET /api/gitdiff?root=...  -> { available, repo, branch, status, unstaged, staged }
 app.get('/api/gitdiff', async (req, res) => {
   try {
@@ -3611,6 +3679,16 @@ async function waitForHealth(port, timeoutMs) {
 // Track the engine options the running process was started with, so a change in
 // context size / GPU layers forces a restart even when the model is unchanged.
 let engineOpts = '';
+// Whether the loaded model's chat template supports native tool calls,
+// read from llama-server's /props once the engine is healthy.
+let engineToolSupport = false;
+
+async function readEngineToolSupport() {
+  try {
+    const answer = await fetch(`http://127.0.0.1:${ENGINE_PORT}/props`, { signal: AbortSignal.timeout(5000) });
+    return answer.ok ? ggufTemplateSupportsTools(await answer.json()) : false;
+  } catch { return false; }
+}
 
 // Make sure the engine is running and serving `modelFile`. Swaps model if needed.
 // `opts` = { ctx, gpuLayers } let the user tune context window and VRAM usage.
@@ -3633,7 +3711,10 @@ async function ensureEngine(modelFile, preferredVariant, opts) {
     let exe;
     try { exe = await ensureEngineBinary(variant); }
     catch (e) { if (variant !== 'cpu') { variant = 'cpu'; exe = await ensureEngineBinary('cpu'); } else throw e; }
-    const args = ['-m', modelPath, '--host', '127.0.0.1', '--port', String(ENGINE_PORT), '--ctx-size', String(ctx)];
+    // --jinja renders the model's own chat template, which is what lets
+    // llama-server accept `tools` and parse native tool calls (default in
+    // recent builds, explicit here so an older engine behaves the same).
+    const args = ['-m', modelPath, '--host', '127.0.0.1', '--port', String(ENGINE_PORT), '--ctx-size', String(ctx), '--jinja'];
     // Offload layers to the GPU unless we're on the CPU build or the user capped it at 0.
     if (variant !== 'cpu' && ngl > 0) args.push('-ngl', String(ngl));
     else if (process.platform !== 'win32') args.push('-ngl', '0');
@@ -3641,8 +3722,10 @@ async function ensureEngine(modelFile, preferredVariant, opts) {
     const proc = spawn(exe, args, { windowsHide: true, stdio: 'ignore', cwd: path.dirname(exe) });
     proc.on('error', () => {});
     engineProc = proc; engineModelFile = modelFile; engineVariant = variant;
-    proc.once('exit', () => { if (engineProc === proc) { engineProc = null; engineModelFile = null; } });
+    engineToolSupport = false;
+    proc.once('exit', () => { if (engineProc === proc) { engineProc = null; engineModelFile = null; engineToolSupport = false; } });
     await waitForHealth(ENGINE_PORT, 180000);
+    engineToolSupport = await readEngineToolSupport();
   })();
   try { await engineStarting; } finally { engineStarting = null; }
 }
@@ -3817,6 +3900,8 @@ async function capabilitiesForUser(user, provider, model) {
   } else if (id === 'gguf') {
     try { info.ready = fs.existsSync(ggufModelPath(name)); } catch { info.ready = false; }
     info.contextWindow = shared.ggufCtx;
+    const detected = !!engineProc && engineModelFile === name && engineToolSupport;
+    info.localCapabilities = ggufUsesNativeTools(shared.ggufToolMode, detected) ? ['tools'] : [];
   } else {
     const providerInfo = modelCatalog.PROVIDERS.find((entry) => entry.id === id);
     info.ready = !!userApiKeys(user)[providerInfo.keyName];

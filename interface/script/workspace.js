@@ -46,21 +46,21 @@
         if (handler) node.addEventListener('click', handler);
         return node;
     }
+    const editorSurface = new URLSearchParams(location.search).get('surface') === 'editor';
+    const layoutKey = editorSurface ? 'zaalis-workspace-editor' : 'zaalis-workspace';
     let saved = {};
-    try { saved = JSON.parse(localStorage.getItem('zaalis-workspace') || '{}'); } catch {}
+    try { saved = JSON.parse(localStorage.getItem(layoutKey) || '{}'); } catch {}
     if (!saved || typeof saved !== 'object' || Array.isArray(saved)) saved = {};
     const expanded = new Map((Array.isArray(saved.collapsedProjects) ? saved.collapsedProjects : [])
         .filter(key => typeof key === 'string').map(key => [key, false]));
     // Chat is the default surface; a saved choice of the editor layout is kept.
-    let mode = saved.mode === 'editor' ? 'editor' : 'chat';
+    const mode = editorSurface ? 'editor' : 'chat';
     let panel = ['files', 'browser', 'terminal', 'vm', 'artifacts', 'agents', 'chat'].includes(saved.panel) ? saved.panel : null;
     let width = Math.max(300, Math.min(760, Number(saved.width) || 420));
     // The left sidebar shows either the project files or the conversations.
     // Each layout keeps its own choice: files for the editor, chats for Chat IDE.
     const sidebarViews = { editor: 'files', chat: 'chats' };
-    for (const key of Object.keys(sidebarViews)) {
-        if (['files', 'chats'].includes(saved.sidebarView?.[key])) sidebarViews[key] = saved.sidebarView[key];
-    }
+    if (['files', 'chats'].includes(saved.sidebarView?.editor)) sidebarViews.editor = saved.sidebarView.editor;
     const workspace = byId('workspace');
     if (!workspace) return;
     const editor = byId('editor-panel');
@@ -107,37 +107,36 @@
     const shortcuts = el('nav', 'ws-nav-footer');
     shortcuts.setAttribute('aria-label', text('Raccourcis', 'Shortcuts'));
     shortcuts.append(
+        // No "Customize" shortcut: it only opened Settings, which the profile
+        // menu and the settings button already do.
         button(text('Automatisations', 'Automations'), 'tasks', () => window.ZaalisTaskCenter?.open(), 'ws-nav-link'),
-        button(text('Personnaliser', 'Customize'), 'settings', () => { byId('settings-btn').click(); setSettingsSection('appearance'); }, 'ws-nav-link'),
         button(text('Historique', 'History'), 'search', () => window.ZaalisConversations?.open(searchInput.value), 'ws-nav-link'));
-    navigation.after(shortcuts);
+    navigation.before(shortcuts);
+    const preferences = button(text('Paramètres', 'Settings'), 'settings', () => byId('settings-btn').click(), 'ws-nav-link ws-nav-settings');
+    byId('sidebar-profile').before(preferences);
     const chatsTitle = el('span', 'ws-sidebar-title', text('Conversations', 'Conversations'));
     byId('project-btn').after(chatsTitle);
     const filesEmpty = el('div', 'ws-files-empty');
     byId('sidebar-stack').after(filesEmpty);
     const viewSwitch = el('button', 'ws-view-switch');
     viewSwitch.type = 'button';
+    viewSwitch.hidden = !editorSurface;
     viewSwitch.addEventListener('click', () => setSidebarView(sidebarViews[mode] === 'files' ? 'chats' : 'files'));
     byId('sidebar-profile').before(viewSwitch);
     const modeControl = el('div', 'workspace-modes');
     modeControl.setAttribute('role', 'group');
     modeControl.setAttribute('aria-label', text('Disposition', 'Workspace layout'));
-    const editorButton = button(text('Éditeur', 'Editor'), 'editor', () => setMode('editor'));
-    const chatButton = button('Chat IDE', 'chat', () => setMode('chat'));
-    const modeIndicator = el('span', 'ws-mode-indicator');
-    modeIndicator.setAttribute('aria-hidden', 'true');
-    modeControl.append(modeIndicator, editorButton, chatButton);
-    // The highlight slides from one button to the other instead of jumping.
-    function placeModeIndicator() {
-        const active = mode === 'chat' ? chatButton : editorButton;
-        if (!active.offsetWidth) return;
-        modeIndicator.style.width = active.offsetWidth + 'px';
-        modeIndicator.style.transform = `translateX(${active.offsetLeft - 4}px)`;
-        // Enable the slide only after the first placement, so it never animates in from 0.
-        if (!modeControl.classList.contains('is-ready')) setTimeout(() => modeControl.classList.add('is-ready'), 60);
-    }
-    new ResizeObserver(placeModeIndicator).observe(modeControl);
-    document.addEventListener('zaalis-language-changed', () => requestAnimationFrame(placeModeIndicator));
+    const windowMenu = el('details', 'ws-window-menu');
+    const windowTitle = el('summary', '', editorSurface ? text('Zaalis Labs Éditeur', 'Zaalis Labs Editor') : 'Zaalis Labs IDE');
+    const windowAction = button(editorSurface ? text('Afficher l’IDE', 'Show IDE') : text('Ouvrir l’éditeur', 'Open editor'), editorSurface ? 'chat' : 'editor', () => {
+        windowMenu.open = false;
+        setMode(editorSurface ? 'chat' : 'editor');
+    });
+    windowMenu.append(windowTitle, windowAction);
+    modeControl.append(windowMenu);
+    document.querySelector('.topbar-left > .logo')?.remove();
+    document.addEventListener('pointerdown', event => { if (!windowMenu.contains(event.target)) windowMenu.open = false; });
+    document.addEventListener('keydown', event => { if (event.key === 'Escape') windowMenu.open = false; });
     const memoryButton = button(text('Mémoire des corrections', 'Correction memory'), 'memory', () => window.openCorrectionMemory?.(), 'ws-icon-button');
 
     document.querySelector('.topbar-left').append(modeControl);
@@ -171,7 +170,7 @@
     const panelLabels = {
         files: text('Fichiers', 'Files'), browser: 'zaalis browser', terminal: 'Terminal',
         vm: text('Machines virtuelles', 'Virtual machines'),
-        artifacts: text('Artefacts', 'Artifacts'), agents: text('Activité des agents', 'Agent activity'), chat: text('Discussion du projet', 'Project discussion'),
+        artifacts: text('Artefacts', 'Artifacts'), agents: text('Fourmilière', 'Ant colony'), chat: text('Discussion du projet', 'Project discussion'),
     };
     for (const name of Object.keys(panelLabels)) {
         const pane = el('section', `ws-pane ws-pane-${name}`);
@@ -194,10 +193,11 @@
     splitter.setAttribute('aria-valuemax', '760');
     workspace.append(splitter, dock, rail);
     function saveLayout() {
-        try { localStorage.setItem('zaalis-workspace', JSON.stringify({ mode, panel, width, sidebarView: sidebarViews,
+        try { localStorage.setItem(layoutKey, JSON.stringify({ panel, width, sidebarView: sidebarViews,
             collapsedProjects: [...expanded].filter(([, open]) => !open).map(([key]) => key) })); } catch {}
     }
     function setSidebarView(view) {
+        if (!editorSurface) return;
         sidebarViews[mode] = view === 'chats' ? 'chats' : 'files';
         applySidebarView();
         saveLayout();
@@ -249,14 +249,31 @@
         splitter.addEventListener('pointerup', end);
         splitter.addEventListener('pointercancel', end);
     });
+    function openEditor(file, root = state.projectRoot) {
+        const query = new URLSearchParams({ root: root || '', file: typeof file === 'string' ? file : '' }).toString();
+        if (window.zaalisNativeCapabilities?.browser && window.chrome?.webview) {
+            window.chrome.webview.postMessage('open-editor:' + query);
+        } else {
+            window.open('/?surface=editor&' + query, 'zaalis-editor', 'popup,width=1200,height=800')?.focus();
+        }
+    }
     function setMode(value) {
-        mode = value === 'chat' ? 'chat' : 'editor';
+        if (value === mode) return;
+        if (value === 'editor') openEditor();
+        else if (window.chrome?.webview) window.chrome.webview.postMessage('show-ide');
+        else if (window.opener && !window.opener.closed) window.opener.focus();
+        else window.open('/', 'zaalis-ide')?.focus();
+    }
+    function openProjectFiles(root) {
+        if (!editorSurface) { openEditor(null, root); return; }
+        safelyNavigate(async () => {
+            if (await openProject(root, false)) setSidebarView('files');
+        });
+    }
+    function initializeLayout() {
         document.body.dataset.workspaceMode = mode;
-        editorButton.setAttribute('aria-pressed', String(mode === 'editor'));
-        chatButton.setAttribute('aria-pressed', String(mode === 'chat'));
-        placeModeIndicator();
-        if (mode === 'chat') { panes.files.replaceChildren(editor); filesPaneRoot = null; }
-        else { editorAnchor.after(editor); renderEditorFilesPane(); }
+        if (mode === 'editor') { editorAnchor.after(editor); renderEditorFilesPane(); }
+        else if (panel === 'files') panel = null;
         placeComposerControls();
         applySidebarView();
         saveLayout();
@@ -265,6 +282,7 @@
         window.dispatchEvent(new Event('resize'));
     }
     function setPanel(value) {
+        if (value === 'files' && !editorSurface) { openEditor(); return; }
         panel = value;
         document.body.classList.remove('ws-mobile-navigation');
         mobileMenu.setAttribute('aria-expanded', 'false');
@@ -520,7 +538,7 @@
                 const options = button(text('Options du projet', 'Project options'), 'more', () => window.ZaalisActionMenu.open(options, [
                     { label: preference.pinned ? text('Désépingler le projet', 'Unpin project') : text('Épingler le projet', 'Pin project'), run: () => { try { saveProjectPreference(key, 'pinned', !preference.pinned); } catch (error) { showError(error); } } },
                     { label: text('Modifier le nom affiché', 'Change display name'), run: () => renameProject(key, group.label) },
-                    { label: text('Ouvrir les fichiers', 'Open files'), run: () => safelyNavigate(async () => { if (await openProject(group.path, false, { preserveConversation: true })) setSidebarView('files'); }) },
+                    { label: text('Ouvrir les fichiers', 'Open files'), run: () => openProjectFiles(group.path) },
                     { label: text('Copier le chemin', 'Copy path'), run: () => navigator.clipboard.writeText(group.path).catch(showError) },
                     { label: text('Historique et archives', 'History and archives'), run: () => window.ZaalisConversations?.open(group.path, true) },
                     { label: text('Supprimer le projet et ses conversations', 'Delete the project and its chats'), danger: true, run: () => deleteProjectGroup(group) },
@@ -547,7 +565,7 @@
                 toggle.setAttribute('aria-controls', body.id);
                 for (const item of [...items].sort((a, b) => Number(b.conv.updatedAt || b.conv.createdAt || b.conv.id || 0) - Number(a.conv.updatedAt || a.conv.createdAt || a.conv.id || 0))) list.append(conversationRow(item));
                 if (!items.length) {
-                    if (group.path) list.append(button(text('Ouvrir les fichiers', 'Open files'), null, () => safelyNavigate(() => openProject(group.path, false)), 'ws-empty-project'));
+                    if (group.path) list.append(button(text('Ouvrir les fichiers', 'Open files'), null, () => openProjectFiles(group.path), 'ws-empty-project'));
                     else list.append(el('p', 'ws-empty-project', text('Vos conversations libres apparaîtront ici.', 'Your conversations will appear here.')));
                 }
                 section.append(body);
@@ -709,6 +727,7 @@
             const conv = currentConversation(kind);
             activeRun = event.sessionId || event.runId;
             if (conv && activeRun) { conv.sessionId = activeRun; runContexts.set(activeRun, { conv, kind }); persistChats(kind); }
+            if (kind === 'agents' && panel !== 'agents') setPanel('agents');
         }
         const context = runContexts.get(event.sessionId || activeRun) || { conv: currentConversation(), kind: activeKind() };
         const { conv, kind } = context;
@@ -716,9 +735,11 @@
         if (!frame) return;
         if (conv) {
             const agents = (conv.agentRuns ||= []);
-            window.ZaalisAgentActivity.update(agents, frame, event.sessionId || activeRun);
+            const sessionId = event.sessionId || activeRun;
+            window.ZaalisAgentActivity.update(agents, frame, sessionId);
+            window.ZaalisColony?.record(conv, frame, sessionId);
             if (event.type === 'done' || event.type === 'error') {
-                for (const agent of agents.filter(item => item.sessionId === activeRun)) if (!window.ZaalisAgentActivity.terminal(agent.state)) {
+                for (const agent of agents.filter(item => item.sessionId === sessionId)) if (!window.ZaalisAgentActivity.terminal(agent.state)) {
                     agent.state = event.type === 'error' || event.result?.error ? 'failed' : 'done';
                     agent.finishedAt = new Date().toISOString();
                 }
@@ -771,17 +792,21 @@
     setInterval(() => { if (panel === 'agents' && !document.hidden) refreshProcesses(); }, 3000);
     function renderAgents() {
         const pane = panes.agents;
-        const agents = currentConversation()?.agentRuns || [];
-        window.ZaalisAgentActivity.render(pane, agents, { el, text, processes: backgroundProcesses, kill: killProcess, stop: async agent => {
+        const conversation = currentConversation();
+        const agents = conversation?.agentRuns || [];
+        const options = { el, text, processes: backgroundProcesses, kill: killProcess, stop: async agent => {
                 try {
-                    const response = await fetch('/api/rust-core/cancel', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ sessionId: agent.sessionId, agentId: agent.parentId ? agent.id : undefined }) });
+                    const individual = agent.parentId || agent.teamWorker;
+                    const response = await fetch('/api/rust-core/cancel', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ sessionId: agent.sessionId, agentId: individual ? agent.id : undefined }) });
                     const data = await response.json(); if (!response.ok) throw new Error(data.error || 'Annulation impossible');
-                    for (const sibling of agents.filter(item => item.sessionId === agent.sessionId && (!agent.parentId || item.id === agent.id || item.parentId === agent.id))) if (!window.ZaalisAgentActivity.terminal(sibling.state)) {
+                    for (const sibling of agents.filter(item => item.sessionId === agent.sessionId && (!individual || item.id === agent.id || item.parentId === agent.id))) if (!window.ZaalisAgentActivity.terminal(sibling.state)) {
                         sibling.state = 'cancelled'; sibling.finishedAt = new Date().toISOString();
                     }
                     renderAgents(); persistChats(activeKind());
                 } catch (error) { showError(error); }
-            } });
+            } };
+        if (window.ZaalisColony) window.ZaalisColony.render(pane, conversation, options);
+        else window.ZaalisAgentActivity.render(pane, agents, options);
     }
     setInterval(() => { if (panel === 'agents' && !document.hidden) renderAgents(); }, 60000);
     // Independent discussion for the current project/task; the central run keeps working.
@@ -890,9 +915,8 @@
     // In Chat IDE the editor lives in the Files dock: reveal it when a file opens.
     const openFileInEditor = window.openFile;
     window.openFile = async (...args) => {
-        const result = await openFileInEditor(...args);
-        if (mode === 'chat' && panel !== 'files') setPanel('files');
-        return result;
+        if (editorSurface) return openFileInEditor(...args);
+        openEditor(args[0]);
     };
     function refresh() {
         renderNavigation();
@@ -911,6 +935,6 @@
         if (event.key === 'Escape' && !document.querySelector('.modal-overlay.active')) { document.body.classList.remove('ws-mobile-navigation'); scheduleBrowserSync(); }
     });
     window.ZaalisWorkspace = { setMode, setPanel, setSidebarView, refresh, renderNavigation, registerArtifacts, onAgentEvent, flushConversation, getCapabilities, refreshCapabilities, syncReasoning, safelyNavigate, get mode() { return mode; } };
-    setMode(mode);
+    initializeLayout();
     // The authenticated startup path refreshes this after model restoration.
 })();
