@@ -87,3 +87,28 @@ test('« Arrêter » relâche une touche maintenue par le pont Windows', { skip,
     try { fs.rmSync(temp, { recursive: true, force: true }); } catch {}
   }
 });
+
+test('un clic renvoie l’état stable de la fenêtre ; wait_for trouve un texte', { skip, timeout: 90000 }, async () => {
+  const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'zaalis-desktop-test-'));
+  const title = `Zaalis Test Look ${process.pid}`;
+  const app = await launch(temp, title, 140);
+  const manager = new AutomationManager({ lookAfter: true, actionHandler: (body, options) => call(body, {}, options) });
+  try {
+    assert.equal((await call({ action: 'activate_app', path: title })).ok, true);
+    const session = await manager.start({ userId: 'desktop-test', permissionMode: 'auto' });
+    const look = await manager.execute(session, { action: 'inspect' });
+    const data = JSON.parse(look.text.slice(look.text.lastIndexOf('Données structurées : ') + 'Données structurées : '.length));
+    const target = data.ui.elements.find((element) => element.label === 'Valider');
+    const clicked = await manager.execute(session, { action: 'click', x: target.center[0], y: target.center[1] });
+    assert.ok(!clicked.error, clicked.text);
+    assert.match(clicked.text, /Écran stable après \d+ ms\. Nouvel état .*changements seulement/);
+    assert.match(clicked.text, /Validé/);
+    assert.equal(app.state().validated, true);
+    const waited = await manager.execute(session, { action: 'wait_for', text: 'Validé', timeout: 5 });
+    assert.match(waited.text, /« Validé » est là après/);
+    await manager.complete(session);
+  } finally {
+    app.close();
+    try { fs.rmSync(temp, { recursive: true, force: true }); } catch {}
+  }
+});

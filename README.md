@@ -119,6 +119,7 @@ With desktop control enabled, the agent drives Windows through the `computer` to
 - the agent never types into a password field (UI Automation and the Win32 `ES_PASSWORD` style) nor a card number, whatever the mode;
 - in the Supervised and Semi-auto modes, a click or Enter on a button whose label means deleting, sending or paying, and typing that looks like a secret, stop until the user agrees. In **Auto** and **Bypass** the user hands over the PC and these confirmations are skipped by default; **Settings → Default models → Confirm sensitive actions anyway** keeps them in those modes too;
 - **Stop the work** (the bar shown while the agent drives the PC, or the IDE) ends the whole agent turn: the gesture in progress, its waits, sub-agents and the background processes the turn started. Keys or buttons it held down are released;
+- on Windows, a gesture's answer waits (at most 1.5 s) until the active window is calm and carries its new state, listing only what changed when the window and its framing are the same: the model needs no extra turn to check a click. `wait_for` waits for a text or a control (or, with `gone`, for it to disappear) instead of a fixed delay;
 - Windows refusing simulated input (a window run as administrator, the secure desktop) is reported as a failure, never as a done action; inside a `batch`, the gestures stop if the active window changes to an unrelated application that no step of the batch explains;
 - MCP servers and Skills stay available in this mode, so Blender is driven through its MCP server rather than with the mouse.
 

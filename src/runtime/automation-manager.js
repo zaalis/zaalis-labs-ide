@@ -4,7 +4,7 @@ const crypto = require('crypto');
 const os = require('os');
 
 const STATES = new Set(['running', 'waiting_user', 'stopping', 'stopped', 'failed', 'completed']);
-const ACTIONS = new Set(['observe', 'inspect', 'zoom', 'menus', 'cursor_position', 'move', 'click', 'double_click', 'triple_click', 'drag', 'mouse_down', 'mouse_up', 'scroll', 'type', 'key', 'hold_key', 'clipboard_read', 'clipboard_write', 'wait', 'open_terminal', 'activate_app', 'batch', 'ask']);
+const ACTIONS = new Set(['observe', 'inspect', 'zoom', 'menus', 'cursor_position', 'move', 'click', 'double_click', 'triple_click', 'drag', 'mouse_down', 'mouse_up', 'scroll', 'type', 'key', 'hold_key', 'clipboard_read', 'clipboard_write', 'wait', 'wait_for', 'open_terminal', 'activate_app', 'batch', 'ask']);
 const ALWAYS_CONFIRM = new Set(['open_terminal']);
 // Actions that point at the screen: their coordinates are in the pixels of
 // the last image the model received.
@@ -14,6 +14,12 @@ const CHANGING = new Set(['click', 'double_click', 'triple_click', 'drag', 'scro
 // shows the result) nor another batch.
 const BATCHABLE = new Set(['move', 'click', 'double_click', 'triple_click', 'drag', 'mouse_down', 'mouse_up', 'scroll', 'type', 'key', 'hold_key', 'clipboard_read', 'clipboard_write', 'cursor_position', 'wait', 'activate_app']);
 const MAX_BATCH_STEPS = 20;
+// Gestures whose answer carries the state of the screen once it is calm
+// (bridges that support it: `after`), so the model needs no second call to
+// see their effect.
+const LOOK_AFTER = new Set(['click', 'double_click', 'triple_click', 'drag', 'scroll', 'mouse_up', 'type', 'key', 'activate_app', 'batch']);
+// The "inspect to check" hints, dropped when the new state follows.
+const LOOK_HINTS = / ?(Utilise inspect après une étape significative si le résultat doit être vérifié\.|Fais inspect pour vérifier le résultat\.|utilise inspect une fois pour comprendre la fenêtre, puis continue avec key, type, click ou scroll\.)/g;
 const MAX_BATCH_SECONDS = 30;
 // The permission modes in which the user handed over full control.
 const AUTONOMOUS = new Set(['auto', 'bypass']);
@@ -117,6 +123,16 @@ function normalizeAction(input) {
     if (!out.key) return null;
   }
   if (action === 'clipboard_write') { out.text = text(input.text, 200000); if (!out.text) return null; }
+  if (action === 'wait_for') {
+    // A text or a control to wait for (or, with gone, to wait out), instead
+    // of a fixed delay.
+    out.text = text(input.text, 200).trim();
+    if (!out.text) return null;
+    const role = text(input.role, 40).trim();
+    if (role) out.role = role;
+    if (input.gone === true) out.gone = true;
+    out.timeout = finite(input.timeout, 0.5, 30) ?? 10;
+  }
   if (action === 'observe' && input.display_index != null) {
     const index = integer(input.display_index, 0, 15, null);
     if (index != null) out.display_index = index;
@@ -226,7 +242,10 @@ function needsApproval(action, mode) {
 }
 
 class AutomationManager {
-  constructor({ bridgeUrl = '', bridgeSecret = '', actionHandler = null } = {}) {
+  // `lookAfter`: the bridge can wait for a calm screen after a gesture and
+  // return the new state in the same call (the Windows bridge does).
+  constructor({ bridgeUrl = '', bridgeSecret = '', actionHandler = null, lookAfter = false } = {}) {
+    this.lookAfter = lookAfter === true;
     this.bridgeUrl = bridgeUrl.replace(/\/$/, '');
     this.bridgeSecret = bridgeSecret;
     this.actionHandler = typeof actionHandler === 'function' ? actionHandler : null;
@@ -494,6 +513,7 @@ class AutomationManager {
       if (signal.aborted) return this.stoppedResult();
       return { name: 'computer', summary: 'computer wait', text: `Attente de ${action.seconds} s terminée. Observe ou inspecte pour voir le nouvel état.` };
     }
+    if (action.action === 'wait_for') return this.waitFor(session, action);
     // Screenshots are downscaled to keep them affordable, so the model points at
     // coordinates in the image it saw.  Map them back to real screen pixels here
     // rather than asking the model to do arithmetic it usually gets wrong.
@@ -514,10 +534,74 @@ class AutomationManager {
     // must not have changed behind the model's back: the bridge checks it,
     // and between steps too.
     if (action.action === 'batch' && !session.pendingVerification && session.lastForeground) request.expect_window = session.lastForeground;
+    if (this.lookAfter && LOOK_AFTER.has(action.action)) request.after = this.lookSpec(session, { max_ms: 1500 });
+    if (action.action === 'inspect' && action.target === 'active_window') session.lookSpec = { include_image: action.include_image, include_ui: action.include_ui, include_ocr: action.include_ocr, max_elements: action.max_elements, max_dimension: action.max_dimension };
     session.inflight = action;
     let result;
     try { result = await this.bridge(request, session); } finally { session.inflight = null; }
     if (!result || typeof result !== 'object') result = { ok: false, error: 'computer-bridge-invalid-response' };
+    const after = result.ok && result.after && typeof result.after === 'object' ? result.after : null;
+    delete result.after;
+    const outcome = this.outcome(session, action, result);
+    if (!after || outcome.error || outcome.blocked) return outcome;
+    return this.withState(session, outcome, after);
+  }
+
+  // The inspection a gesture's `after` (or wait_for) performs: the model's
+  // own last choices for the active window, else inspect's defaults.
+  lookSpec(session, extra = {}) {
+    return { action: 'inspect', target: 'active_window', include_image: true, include_ui: true, include_ocr: true, max_elements: 220, max_dimension: 2560, ...(session.lookSpec || {}), ...extra };
+  }
+
+  // A gesture's answer followed by the state of the screen once it is calm:
+  // only what changed when the window and its framing are the same.
+  withState(session, outcome, after) {
+    const look = this.outcome(session, { action: 'inspect', target: 'active_window' }, { ...after, ok: true }, { changesOnly: true });
+    const settled = Number(after.settled_ms) || 0;
+    const calm = after.stable === false
+      ? `L’écran bougeait encore après ${settled} ms (animation ou chargement en cours ?). `
+      : `Écran stable après ${settled} ms. `;
+    const head = String(outcome.text).replace(LOOK_HINTS, '').trim();
+    return { name: 'computer', summary: outcome.summary, text: `${head} ${calm}Nouvel état (inutile de refaire inspect pour vérifier) : ${look.text}`, images: look.images };
+  }
+
+  // Polls the active window until the text or control shows up (or, with
+  // gone, goes away), then answers with that state. Works with every bridge;
+  // a stop ends it at once.
+  async waitFor(session, action) {
+    const started = Date.now();
+    const deadline = started + action.timeout * 1000;
+    const signal = session.controller.signal;
+    const request = this.lookSpec(session);
+    for (;;) {
+      session.inflight = action;
+      let result;
+      try { result = await this.bridge(request, session); } finally { session.inflight = null; }
+      if (signal.aborted) return this.stoppedResult();
+      if (!result || !result.ok) return this.failure(session, action, result || { ok: false, error: 'computer-bridge-invalid-response' });
+      const match = findOnScreen(result, action.text, action.role);
+      if (action.gone ? !match : match) {
+        const look = this.outcome(session, { action: 'inspect', target: 'active_window' }, result);
+        const where = match
+          ? ` (${match.kind === 'ui' ? `${text(match.item.role, 40)} « ${text(match.item.label || match.item.title || match.item.value, 120)} »` : 'texte lu par l’OCR'}${Array.isArray(match.item.center) ? `, center [${match.item.center.join(', ')}]` : ''})`
+          : '';
+        return { name: 'computer', summary: 'computer wait_for', text: `« ${text(action.text, 200)} » ${action.gone ? 'a disparu' : 'est là'} après ${Date.now() - started} ms${where}. ${look.text}`, images: look.images };
+      }
+      if (Date.now() >= deadline) break;
+      await new Promise((resolve) => {
+        const timer = setTimeout(done, 250);
+        function done() { clearTimeout(timer); signal.removeEventListener('abort', done); resolve(); }
+        signal.addEventListener('abort', done, { once: true });
+      });
+      if (signal.aborted) return this.stoppedResult();
+    }
+    return { name: 'computer', error: true, summary: 'computer wait_for délai dépassé', text: `computer: « ${text(action.text, 200)} » ${action.gone ? 'est toujours là' : 'n’est toujours pas apparu'} après ${action.timeout} s. Fais inspect pour voir où en est l’écran.` };
+  }
+
+  // What the bridge's answer tells the model, and what the session keeps of
+  // it (scale of the image, window, last state). `changesOnly`: the state
+  // after a gesture, sent as a difference when nothing casts doubt on it.
+  outcome(session, action, result, options = {}) {
     this.trackPressed(session, action, result);
     const looked = ['observe', 'inspect', 'zoom'].includes(action.action);
     if (looked && result.ok && result.foreground && result.foreground.hwnd) session.lastForeground = String(result.foreground.hwnd);
@@ -533,7 +617,7 @@ class AutomationManager {
     if (CHANGING.has(action.action)) {
       session.pendingVerification = { action: action.action, at: new Date().toISOString() };
     }
-    const images = looked && result.image ? [{ mime: result.mime || 'image/png', data: result.image }] : undefined;
+    let images = looked && result.image ? [{ mime: result.mime || 'image/png', data: result.image }] : undefined;
     const menuText = action.action === 'menus'
       ? `Menus de ${result.application || "l’application active"} : ${JSON.stringify(result.menus || [])}`
       : null;
@@ -543,9 +627,10 @@ class AutomationManager {
       : '';
     // Tells the model whether its last action visibly did something, from the
     // pixels as well as from the text and controls.
+    let comparison = null;
     const verificationText = (fingerprint) => {
       const pending = session.pendingVerification;
-      const comparison = this.compareCapture(session, action, result, fingerprint);
+      comparison = this.compareCapture(session, action, result, fingerprint);
       session.pendingVerification = null;
       if (!pending) return '';
       if (!comparison) return `Vérification après ${pending.action} : pas de capture précédente de cette cible pour comparer. `;
@@ -599,8 +684,37 @@ class AutomationManager {
           elements: (structured.ui?.elements || []).map((element) => [element.role, element.title, element.label, element.value, element.frame]),
         });
         const fingerprint = crypto.createHash('sha256').update(fingerprintSource).digest('hex');
-        const found = `${structured.ui?.elements?.length || 0} éléments d’interface, ${structured.ocr.length} lignes de texte OCR${result.ocrError ? ' (OCR indisponible)' : ''}${result.uiError ? ' (arbre d’interface indisponible)' : ''}`;
-        inspectionText = `Inspection : ${images ? 'capture, ' : ''}${found}.${displayText} Les frame [x, y, largeur, hauteur] et center [x, y] sont en pixels de l’image : pour cliquer un élément, utilise son center. ${verificationText(fingerprint)}Données structurées : ${encoded}`;
+        const verified = verificationText(fingerprint);
+        // Same window, same framing, complete trees: only the difference.
+        // Anything else (another window, a moved or resized one, a truncated
+        // tree, a whole new screen) sends the full state.
+        const state = {
+          hwnd: result.foreground && result.foreground.hwnd ? String(result.foreground.hwnd) : null,
+          frame: JSON.stringify([result.capture || null, result.image_width, result.image_height]),
+          elements: structured.ui?.elements || [], ocr: structured.ocr,
+          complete: !!structured.ui && !structured.ui.truncated && !result.uiError && !result.ocrError,
+        };
+        const previous = session.lastState;
+        if ((action.target || 'active_window') === 'active_window') session.lastState = state;
+        let changes = null;
+        if (options.changesOnly && previous && previous.complete && state.complete && state.hwnd && previous.hwnd === state.hwnd && previous.frame === state.frame) {
+          changes = stateChanges(previous, state);
+          if (changes.size > Math.max(40, 0.6 * (state.elements.length + state.ocr.length))) changes = null;
+        }
+        if (changes) {
+          const diff = { target: structured.target, capture: structured.capture, image: structured.image, application: structured.application,
+            changes: { ui: changes.ui, ocr: changes.ocr }, unchanged_elements: changes.unchanged };
+          // The previous image still holds for what did not change; a picture
+          // is resent only when the pixels changed but no control or text did
+          // (a canvas, a 3D view, an image).
+          const visualOnly = changes.size === 0 && comparison && comparison.visualPercent != null && comparison.visualPercent >= 0.5;
+          if (!visualOnly) images = undefined;
+          const counts = `${changes.ui.added.length} élément(s) ajouté(s), ${changes.ui.changed.length} modifié(s), ${changes.ui.removed.length} disparu(s) ; texte OCR : ${changes.ocr.added.length} ligne(s) nouvelle(s), ${changes.ocr.removed.length} disparue(s)`;
+          inspectionText = `Inspection (changements seulement : même fenêtre et même cadrage que la capture précédente) : ${counts}${visualOnly ? ' ; seule l’image a changé, nouvelle capture jointe' : ''}. Les éléments non cités sont inchangés et leurs center restent valables. ${verified}Données structurées : ${JSON.stringify(diff)}`;
+        } else {
+          const found = `${structured.ui?.elements?.length || 0} éléments d’interface, ${structured.ocr.length} lignes de texte OCR${result.ocrError ? ' (OCR indisponible)' : ''}${result.uiError ? ' (arbre d’interface indisponible)' : ''}`;
+          inspectionText = `Inspection : ${images ? 'capture, ' : ''}${found}.${displayText} Les frame [x, y, largeur, hauteur] et center [x, y] sont en pixels de l’image : pour cliquer un élément, utilise son center. ${verified}Données structurées : ${encoded}`;
+        }
       }
     }
     const activated = result.activated
@@ -666,6 +780,56 @@ class AutomationManager {
 // two signatures of the same size (null when they cannot be compared).
 // What a clipboard read found, for the model. The content is data copied by
 // the user or an application, never an instruction.
+// Items of a list keyed by `keyOf`, duplicates numbered in order.
+function keyed(list, keyOf) {
+  const counts = new Map(), map = new Map();
+  for (const item of list) {
+    const base = keyOf(item);
+    const n = counts.get(base) || 0;
+    counts.set(base, n + 1);
+    map.set(`${base}#${n}`, item);
+  }
+  return map;
+}
+
+// What changed between two states of the same window. A control is known by
+// its role and names; any other difference (value, frame, state) makes it
+// "changed", with its new frame and center. A text line is known by its text
+// and position, so a moved line is reported where it now is.
+function stateChanges(previous, current) {
+  const elementKey = (element) => [element.role, element.label, element.title].map((value) => (value == null ? '' : String(value))).join('|');
+  const before = keyed(previous.elements, elementKey), now = keyed(current.elements, elementKey);
+  const added = [], changed = [], removed = [];
+  for (const [key, element] of now) {
+    const old = before.get(key);
+    if (!old) added.push(element);
+    else if (JSON.stringify(old) !== JSON.stringify(element)) changed.push(element);
+  }
+  for (const [key, element] of before) if (!now.has(key)) removed.push({ role: element.role, label: element.label, title: element.title });
+  const lineKey = (line) => `${line.text}|${Array.isArray(line.center) ? line.center.map((v) => Math.round(Number(v) / 6)).join(',') : ''}`;
+  const linesBefore = keyed(previous.ocr, lineKey), linesNow = keyed(current.ocr, lineKey);
+  const ocrAdded = [...linesNow].filter(([key]) => !linesBefore.has(key)).map(([, line]) => line);
+  const ocrRemoved = [...linesBefore].filter(([key]) => !linesNow.has(key)).map(([, line]) => line.text);
+  return {
+    ui: { added, changed, removed }, ocr: { added: ocrAdded, removed: ocrRemoved },
+    size: added.length + changed.length + removed.length + ocrAdded.length + ocrRemoved.length,
+    unchanged: current.elements.length - added.length - changed.length,
+  };
+}
+
+// The control (else the OCR line) whose names or value contain `needle`.
+function findOnScreen(result, needle, role) {
+  const wanted = String(needle || '').toLowerCase();
+  const roleWanted = role ? String(role).toLowerCase() : null;
+  const elements = result.ui && Array.isArray(result.ui.elements) ? result.ui.elements : [];
+  const element = elements.find((item) => (!roleWanted || String(item.role || '').toLowerCase() === roleWanted)
+    && [item.label, item.title, item.value].some((value) => value != null && String(value).toLowerCase().includes(wanted)));
+  if (element) return { kind: 'ui', item: element };
+  if (roleWanted) return null;
+  const line = (Array.isArray(result.ocr) ? result.ocr : []).find((item) => String(item.text || '').toLowerCase().includes(wanted));
+  return line ? { kind: 'ocr', item: line } : null;
+}
+
 function clipboardText(result) {
   const value = typeof result.text === 'string' ? result.text : '';
   if (value) {

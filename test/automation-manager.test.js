@@ -380,3 +380,138 @@ test('un batch vérifie la fenêtre de la dernière capture et s’arrête si el
   await manager.execute(s, { action: 'batch', actions: [{ action: 'type', text: 'y' }] });
   assert.equal(sent.at(-1).expect_window, undefined);
 });
+
+// ── Lot 1 : l'état après un geste, sans second appel ──────────────────────
+function screen({ hwnd = '10', elements, ocr = [], image = true, capture = { x: 0, y: 0, width: 400, height: 300 }, signature = '' }) {
+  return { ok: true, target: 'active_window', capture, image_width: 400, image_height: 300, mime: 'image/png', ...(image ? { image: 'aW1n' } : {}), signature,
+    application: 'App', foreground: { hwnd, pid: 1, title: 'App' }, ui: { application: 'App', elements, truncated: false }, ocr };
+}
+const button = (label, x, extra = {}) => ({ role: 'Button', label, frame: [x, 10, 40, 20], center: [x + 20, 20], ...extra });
+
+test('un clic renvoie le nouvel état quand le pont sait le faire, en un seul appel', async () => {
+  const sent = [];
+  const before = screen({ elements: [button('Valider', 10), button('Annuler', 60)], ocr: [{ text: 'Prêt', center: [20, 280] }] });
+  const after = { ...screen({ elements: [button('Valider', 10, { value: 'pressé' }), button('Annuler', 60), button('Fermer', 110)], ocr: [{ text: 'Validé', center: [20, 280] }] }), settled_ms: 240, stable: true };
+  const manager = new AutomationManager({ lookAfter: true, actionHandler: async (body) => {
+    if (['status', 'overlay_start', 'overlay_stop'].includes(body.action)) return { ok: true };
+    sent.push(body);
+    if (body.action === 'inspect') return before;
+    return { ok: true, after };
+  } });
+  const s = await manager.start({ userId: 'u', permissionMode: 'auto' });
+  await manager.execute(s, { action: 'inspect', max_dimension: 1200 });
+  const clicked = await manager.execute(s, { action: 'click', x: 30, y: 20 });
+  // The bridge is asked for the state with the model's own inspect settings.
+  assert.equal(sent.length, 2);
+  assert.equal(sent[1].after.action, 'inspect');
+  assert.equal(sent[1].after.max_dimension, 1200);
+  assert.equal(sent[1].after.max_ms, 1500);
+  assert.match(clicked.text, /Action click effectuée\. Écran stable après 240 ms\. Nouvel état/);
+  assert.doesNotMatch(clicked.text, /Utilise inspect/);
+  // Same window and framing: only the difference, and no new picture.
+  assert.match(clicked.text, /changements seulement.*1 élément\(s\) ajouté\(s\), 1 modifié\(s\), 0 disparu\(s\) ; texte OCR : 1 ligne\(s\) nouvelle\(s\), 1 disparue\(s\)/);
+  const data = JSON.parse(clicked.text.slice(clicked.text.lastIndexOf('Données structurées : ') + 'Données structurées : '.length));
+  assert.deepEqual(data.changes.ui.added.map((e) => e.label), ['Fermer']);
+  assert.deepEqual(data.changes.ui.changed.map((e) => [e.label, e.value]), [['Valider', 'pressé']]);
+  assert.deepEqual(data.changes.ocr.removed, ['Prêt']);
+  assert.equal(data.unchanged_elements, 1);
+  assert.equal(clicked.images, undefined);
+  // The verification of the click is consumed by that state.
+  assert.equal(s.pendingVerification, null);
+});
+
+test('au moindre doute, l’état complet : autre fenêtre, cadrage changé, arbre tronqué, premier regard', async () => {
+  const replies = [];
+  const manager = new AutomationManager({ lookAfter: true, actionHandler: async (body) => {
+    if (['status', 'overlay_start', 'overlay_stop'].includes(body.action)) return { ok: true };
+    return replies.shift();
+  } });
+  const s = await manager.start({ userId: 'u', permissionMode: 'auto' });
+  const full = (result) => assert.match(result.text, /Nouvel état \(inutile de refaire inspect pour vérifier\) : Inspection : capture, /);
+  // No previous capture.
+  replies.push({ ok: true, after: { ...screen({ elements: [button('A', 10)] }), settled_ms: 100 } });
+  full(await manager.execute(s, { action: 'key', key: 'enter' }));
+  // Another window.
+  replies.push({ ok: true, after: { ...screen({ hwnd: '99', elements: [button('A', 10)] }), settled_ms: 100 } });
+  full(await manager.execute(s, { action: 'key', key: 'enter' }));
+  // The window moved.
+  replies.push({ ok: true, after: { ...screen({ hwnd: '99', elements: [button('A', 10)], capture: { x: 50, y: 0, width: 400, height: 300 } }), settled_ms: 100 } });
+  full(await manager.execute(s, { action: 'key', key: 'enter' }));
+  // A truncated tree cannot be compared.
+  const truncated = screen({ hwnd: '99', elements: [button('A', 10)], capture: { x: 50, y: 0, width: 400, height: 300 } });
+  truncated.ui.truncated = true;
+  replies.push({ ok: true, after: { ...truncated, settled_ms: 100 } });
+  full(await manager.execute(s, { action: 'key', key: 'enter' }));
+  // A whole new screen (most things changed).
+  const many = (prefix) => Array.from({ length: 60 }, (_, i) => button(`${prefix}${i}`, i));
+  replies.push({ ok: true, after: { ...screen({ hwnd: '7', elements: many('a') }), settled_ms: 100 } });
+  await manager.execute(s, { action: 'key', key: 'enter' });
+  replies.push({ ok: true, after: { ...screen({ hwnd: '7', elements: many('b') }), settled_ms: 100 } });
+  full(await manager.execute(s, { action: 'key', key: 'enter' }));
+});
+
+test('un écran qui bouge encore est signalé, une image seule changée est renvoyée', async () => {
+  const replies = [];
+  const manager = new AutomationManager({ lookAfter: true, actionHandler: async (body) => {
+    if (['status', 'overlay_start', 'overlay_stop'].includes(body.action)) return { ok: true };
+    return replies.shift();
+  } });
+  const s = await manager.start({ userId: 'u', permissionMode: 'auto' });
+  const flat = (shade) => Array.from({ length: 64 * 36 }, () => shade).join('');
+  replies.push(screen({ elements: [button('Canvas', 10)], signature: flat('20') }));
+  await manager.execute(s, { action: 'inspect' });
+  replies.push({ ok: true, after: { ...screen({ elements: [button('Canvas', 10)], signature: flat('c0') }), settled_ms: 1500, stable: false } });
+  const result = await manager.execute(s, { action: 'drag', x: 1, y: 1, to_x: 50, to_y: 50 });
+  assert.match(result.text, /bougeait encore après 1500 ms/);
+  assert.match(result.text, /seule l’image a changé, nouvelle capture jointe/);
+  assert.equal(result.images.length, 1);
+});
+
+test('sans prise en charge du pont (macOS, Linux), rien ne change', async () => {
+  const { manager, sent, session: s } = await session({});
+  const result = await manager.execute(s, { action: 'click', x: 1, y: 1 });
+  assert.equal(sent[0].after, undefined);
+  assert.match(result.text, /Utilise inspect après une étape significative/);
+  // A bridge that ignores `after` answers as before too.
+  const ignoring = new AutomationManager({ lookAfter: true, actionHandler: async () => ({ ok: true }) });
+  const t = await ignoring.start({ userId: 'u', permissionMode: 'auto' });
+  assert.match((await ignoring.execute(t, { action: 'click', x: 1, y: 1 })).text, /Utilise inspect/);
+  // A failed gesture never carries a state.
+  const failing = new AutomationManager({ lookAfter: true, actionHandler: async (body) => (body.action === 'click' ? { ok: false, error: 'boom', after: screen({ elements: [] }) } : { ok: true }) });
+  const f = await failing.start({ userId: 'u', permissionMode: 'auto' });
+  const failed = await failing.execute(f, { action: 'click', x: 1, y: 1 });
+  assert.equal(failed.error, true);
+  assert.doesNotMatch(failed.text, /Nouvel état/);
+});
+
+test('wait_for attend un texte ou un contrôle, puis donne l’état de l’écran', async () => {
+  let polls = 0;
+  const { manager, sent, session: s } = await session({
+    inspect: () => (++polls < 3 ? screen({ elements: [button('Charger', 10)] }) : screen({ elements: [button('Charger', 10), button('Terminé', 60)] })),
+  });
+  const result = await manager.execute(s, { action: 'wait_for', text: 'terminé', role: 'button', timeout: 5 });
+  assert.equal(polls, 3);
+  assert.ok(sent.every((body) => body.action === 'inspect' && body.target === 'active_window'));
+  assert.match(result.text, /« terminé » est là après \d+ ms \(Button « Terminé », center \[80, 20\]\)\. Inspection : capture/);
+  assert.equal(result.images.length, 1);
+  // Text read by the OCR counts too, and gone waits for it to leave.
+  let shown = 2;
+  const { manager: m2, session: s2 } = await session({ inspect: () => screen({ elements: [], ocr: shown-- > 0 ? [{ text: 'Chargement…', center: [5, 5] }] : [] }) });
+  const gone = await m2.execute(s2, { action: 'wait_for', text: 'chargement', gone: true, timeout: 5 });
+  assert.match(gone.text, /« chargement » a disparu après/);
+  // Invalid without a text.
+  assert.match((await m2.execute(s2, { action: 'wait_for' })).text, /action invalide/);
+});
+
+test('wait_for s’arrête au délai, ou tout de suite sur Arrêter', async () => {
+  const { manager, session: s } = await session({ inspect: () => screen({ elements: [] }) });
+  const started = Date.now();
+  const late = await manager.execute(s, { action: 'wait_for', text: 'jamais', timeout: 0.6 });
+  assert.equal(late.error, true);
+  assert.match(late.text, /n’est toujours pas apparu après 0.6 s/);
+  assert.ok(Date.now() - started < 3000);
+  const waiting = manager.execute(s, { action: 'wait_for', text: 'jamais', timeout: 20 });
+  setTimeout(() => manager.stop(s), 100);
+  const stopped = await waiting;
+  assert.equal(stopped.blocked, true);
+});

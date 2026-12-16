@@ -64,20 +64,20 @@ Regarder : observe (capture seule ; display_index choisit l'écran), inspect (ta
 Souris : move, click (button left/right/middle, modifiers ex. [\"ctrl\"] pour un ctrl+clic, [\"shift\"] pour étendre une sélection), double_click, triple_click (sélectionne une ligne/un paragraphe), drag (x,y vers to_x,to_y, duration), mouse_down / mouse_up (button, x,y facultatifs : glisser en plusieurs étapes, tracer, sélection longue), scroll (dy>0 descend, dy<0 monte, dx horizontal ; x,y facultatifs).\n\
 Clavier : type (texte Unicode, n'importe quelle disposition), key (key + modifiers + repeat ; touches nommées : enter, tab, escape, backspace, delete, insert, home, end, pageup, pagedown, flèches up/down/left/right, space, f1…f24, printscreen, pause, capslock, numlock, scrolllock, menu, win, volumeup/volumedown/volumemute, mediaplaypause/medianext/mediaprev/mediastop, numpad0…numpad9, ou un caractère ; ex. key \"s\" + [\"ctrl\"]), hold_key (key + modifiers maintenus pendant seconds, max 10).\n\
 Presse-papiers : clipboard_read (texte copié), clipboard_write (text) — combine avec key v + [\"ctrl\"] pour coller vite un long texte.\n\
-Autres : wait (seconds), activate_app (path = chemin .exe complet ou nom affiché dans le menu Démarrer, par ex. « Blender » ; met au premier plan une fenêtre déjà ouverte), batch (actions = liste de 2 à 20 gestes exécutés à la suite en un appel, ex. clic puis type puis key enter ; s'arrête à la première erreur ; pas de capture dans un batch, fais inspect ensuite).\n\
-Après une action, inspect/observe indique si l'écran a VRAIMENT changé (pixels, texte et contrôles comparés). L'IA n'écrit jamais dans un champ mot de passe ni un numéro de carte : demande à l'utilisateur. Pour le web, préfère l'outil browser ; pour une commande, run ; pour un fichier, read/write.";
+Autres : wait (seconds), wait_for (text, role facultatif, gone, timeout en secondes, max 30 : attend qu'un texte ou un contrôle apparaisse, ou disparaisse avec gone, au lieu d'un délai fixe, puis donne l'état de l'écran), activate_app (path = chemin .exe complet ou nom affiché dans le menu Démarrer, par ex. « Blender » ; met au premier plan une fenêtre déjà ouverte), batch (actions = liste de 2 à 20 gestes exécutés à la suite en un appel, ex. clic puis type puis key enter ; s'arrête à la première erreur, ou si une autre fenêtre passe devant sans qu'un geste l'explique).\n\
+Quand la réponse d'un geste contient « Nouvel état », l'écran a été attendu jusqu'à ce qu'il soit stable puis inspecté : ne refais pas inspect pour vérifier. Si la fenêtre et le cadrage sont les mêmes, seuls les changements sont listés (les autres éléments gardent leur center). Sinon, inspect/observe indique si l'écran a VRAIMENT changé (pixels, texte et contrôles comparés). L'IA n'écrit jamais dans un champ mot de passe ni un numéro de carte : demande à l'utilisateur. Pour le web, préfère l'outil browser ; pour une commande, run ; pour un fichier, read/write.";
 
-const COMPUTER_ACTIONS: [&str; 21] = [
+const COMPUTER_ACTIONS: [&str; 22] = [
     "observe", "inspect", "zoom", "menus", "cursor_position", "move", "click", "double_click",
     "triple_click", "drag", "mouse_down", "mouse_up", "scroll", "type", "key", "hold_key",
-    "clipboard_read", "clipboard_write", "wait", "activate_app", "batch",
+    "clipboard_read", "clipboard_write", "wait", "wait_for", "activate_app", "batch",
 ];
 
 fn computer_schema() -> Value {
     let step_actions: Vec<&str> = COMPUTER_ACTIONS
         .iter()
         .copied()
-        .filter(|name| !matches!(*name, "batch" | "observe" | "inspect" | "zoom"))
+        .filter(|name| !matches!(*name, "batch" | "observe" | "inspect" | "zoom" | "wait_for"))
         .collect();
     let mut properties = json!({
         "action":{"type":"string","enum":COMPUTER_ACTIONS},
@@ -93,13 +93,16 @@ fn computer_schema() -> Value {
         "duration":{"type":"number"},"path":{"type":"string"},
         "include_image":{"type":"boolean"},"include_ui":{"type":"boolean"},"include_ocr":{"type":"boolean"},
         "max_elements":{"type":"integer"},"max_dimension":{"type":"integer"},
+        "role":{"type":"string","description":"wait_for : rôle du contrôle attendu (Button, Edit, Text…)"},
+        "gone":{"type":"boolean","description":"wait_for : attendre que le texte disparaisse"},
+        "timeout":{"type":"number","minimum":0.5,"maximum":30,"description":"wait_for : délai maximal en secondes (10 par défaut)"},
         // The bridge asks for "confirm": true once the user agreed to a
         // sensitive or irreversible step: the schema must let the model send it.
         "confirm":{"type":"boolean","description":"true uniquement après accord explicite de l'utilisateur pour une action sensible refusée"}
     });
     let mut step = properties.clone();
     step["action"] = json!({"type":"string","enum":step_actions});
-    for key in ["target", "display_index", "include_image", "include_ui", "include_ocr", "max_elements", "max_dimension"] {
+    for key in ["target", "display_index", "include_image", "include_ui", "include_ocr", "max_elements", "max_dimension", "role", "gone", "timeout"] {
         step.as_object_mut().expect("object").remove(key);
     }
     properties["actions"] = json!({
@@ -219,13 +222,15 @@ mod tests {
             .iter()
             .filter_map(Value::as_str)
             .collect();
-        for gesture in ["triple_click", "mouse_down", "mouse_up", "hold_key", "cursor_position", "clipboard_read", "clipboard_write", "zoom", "batch"] {
+        for gesture in ["triple_click", "mouse_down", "mouse_up", "hold_key", "cursor_position", "clipboard_read", "clipboard_write", "zoom", "wait_for", "batch"] {
             assert!(actions.contains(&gesture), "{gesture}");
         }
         let step = &schema["properties"]["actions"]["items"];
         let step_actions = step["properties"]["action"]["enum"].as_array().unwrap();
         assert!(step_actions.iter().any(|value| value == "click"));
-        assert!(!step_actions.iter().any(|value| value == "batch" || value == "inspect"));
+        assert!(!step_actions.iter().any(|value| value == "batch" || value == "inspect" || value == "wait_for"));
+        assert_eq!(schema["properties"]["timeout"]["maximum"], 30);
+        assert!(step["properties"].get("gone").is_none());
         assert!(step["properties"].get("target").is_none());
         // A refused sensitive action is resent with confirm: true, alone or in a batch step.
         assert_eq!(schema["properties"]["confirm"]["type"], "boolean");

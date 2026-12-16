@@ -54,7 +54,10 @@ const COMPUTER_STOP_SECRET = ((process.platform === 'darwin' || process.env.ZAAL
 // (the macOS helper; on Windows and Linux, a test double of the desktop).
 const desktopOptions = process.platform === 'darwin' || process.env.ZAALIS_COMPUTER_BRIDGE_URL
   ? { bridgeUrl: process.env.ZAALIS_COMPUTER_BRIDGE_URL || '', bridgeSecret: COMPUTER_STOP_SECRET }
-  : { actionHandler: process.platform === 'linux' ? require('../runtime/linux-computer-control').createLinuxComputerAction({ port: PORT, secret: COMPUTER_STOP_SECRET }) : createWindowsComputerAction({ port: PORT, secret: COMPUTER_STOP_SECRET }) };
+  : { actionHandler: process.platform === 'linux' ? require('../runtime/linux-computer-control').createLinuxComputerAction({ port: PORT, secret: COMPUTER_STOP_SECRET }) : createWindowsComputerAction({ port: PORT, secret: COMPUTER_STOP_SECRET }),
+    // The Windows bridge waits for a calm screen after a gesture and returns
+    // the new state in the same call; the other bridges answer as before.
+    lookAfter: process.platform === 'win32' };
 const automationManager = new AutomationManager(desktopOptions);
 const computerRuns = new Map();
 const terminalManager = new TerminalManager();

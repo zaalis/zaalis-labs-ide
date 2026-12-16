@@ -121,3 +121,77 @@ Environ 450 ms de chaque action viennent du lancement de PowerShell : c'est la c
   - **Blender, absent.**
 
   Les remplaçants sont la tâche « boîte de dialogue » et les tâches de l'application de test.
+
+## Lot 1 — Supprimer les temps morts
+
+### Ce qui a changé
+
+- **Nouvel état renvoyé après un geste (Windows).** Gestes concernés : `click`, `double_click`, `triple_click`, `drag`, `scroll`, `mouse_up`, `type`, `key`, `activate_app` et `batch`.
+  - Quand le geste réussit, le pont PowerShell attend que la fenêtre active soit calme : trois échantillons identiques, environ 90 ms d'écart, au plus 1,5 s. Il l'inspecte ensuite dans le même processus, sans relancer PowerShell.
+  - La réponse au modèle dit « Écran stable après N ms. Nouvel état (inutile de refaire inspect pour vérifier) : … ». Si l'écran bouge encore, elle le dit aussi.
+  - L'inspection reprend les réglages du dernier `inspect` du modèle : taille, éléments, OCR.
+- **Seulement les changements**, quand la fenêtre (hwnd) et son cadrage (position, taille, taille d'image) sont ceux de la capture précédente, et que les deux arbres sont complets :
+  - la réponse liste les éléments ajoutés, modifiés (avec leur nouveau cadre) et disparus, ainsi que les lignes OCR nouvelles et disparues ;
+  - pas de nouvelle image, sauf si seuls les pixels ont changé (canevas, vue 3D) ;
+  - **l'état complet est renvoyé en cas de doute** : autre fenêtre, fenêtre déplacée ou redimensionnée, arbre tronqué, erreur d'OCR ou d'UIA, premier regard, ou écran presque entièrement nouveau (plus de 60 % des éléments changés).
+- **`wait_for`** (texte, rôle facultatif, `gone`, délai de 0,5 à 30 s) :
+  - attend un texte ou un contrôle (UIA, sinon OCR) au lieu d'un délai fixe, puis donne l'état de l'écran ;
+  - l'arrêt l'interrompt tout de suite ;
+  - implémenté dans `AutomationManager` en interrogeant `inspect`, donc il fonctionne avec tous les ponts ; il n'est pas accepté dans un `batch` ;
+  - ajouté au schéma Rust (22 actions), avec la description de l'outil.
+- **macOS et Linux : comportement inchangé.** `lookAfter` n'est activé que pour le pont Windows natif. Un pont qui ignore `after` répond comme avant, et un test le vérifie.
+
+### Mesures (banc, 10 tâches × 3 passages, même pilote scripté)
+
+Rapport : `docs/reports/live-agent-bench/lot1.json`.
+
+| | lot 0 | lot 1 |
+|---|---|---|
+| Réussite | 30/30 | 30/30 |
+| Appels au modèle (total) | 144 | **105 (−27 %)** |
+| Images envoyées (total) | 4,4 Mo | **1,9 Mo (−57 %)** |
+| Temps total, pilote instantané | 102,5 s | 101,4 s |
+| `click` (médiane) | 506 ms | 1202 ms (geste + attente de stabilité + inspection) |
+| `inspect` seul (médiane) | 774 ms | 753 ms |
+
+Appels au modèle par tâche (lot 0 → lot 1) :
+
+| tâche | lot 0 | lot 1 |
+|---|---|---|
+| validate | 4 | 3 |
+| add_name | 6 | 5 |
+| options | 6 | 4 |
+| scroll_select | 6 | 4 |
+| shortcut | 4 | 3 |
+| menu | 6 | 4 |
+| form_batch | 4 | 3 |
+| drag | 4 | 3 |
+| dialog_batch | 4 | 3 |
+| calc | 4 | 3 |
+
+**Critère « Validé quand » atteint** : chaque « geste puis contrôle » prend un appel au modèle au lieu de deux, sur toutes les tâches, sans baisse de réussite.
+
+Avec un pilote qui répond en 0 ms, le temps total reste le même : environ 0,6 s de plus par geste, mais un appel au modèle de moins par contrôle. Avec un vrai modèle (1 à 5 s par appel), le gain est d'environ 39 appels × la latence du modèle sur le banc. Il n'est pas encore mesuré : ce sera fait au lot 6, avec le modèle local.
+
+### Tests
+
+- `test/automation-manager.test.js` (+6) :
+  - nouvel état en un seul appel, avec les réglages du modèle ;
+  - liste des changements ;
+  - état complet dans chaque cas de doute ;
+  - écran encore en mouvement, et image renvoyée quand seuls les pixels changent ;
+  - aucun changement sans prise en charge du pont (macOS, Linux), ni pour un geste en échec ;
+  - `wait_for` sur un texte, un contrôle et `gone` ;
+  - délai dépassé et arrêt.
+- `test/live-agent-desktop.test.js` (+1, avec `ZAALIS_DESKTOP_TESTS=1`) : sur l'application de test, un vrai clic renvoie « Validé » dans l'état stable, et `wait_for` le trouve. **3/3 réussis sur ce PC.**
+- Schéma Rust : `wait_for` présent, absent des étapes d'un `batch`, `timeout` ≤ 30.
+- Suites : `npm test` 288 tests (283 réussis, 0 échec, 5 ignorés) ; `cargo test --workspace` 542 réussis, 0 échec, 8 ignorés.
+
+### Non vérifié, ou limites
+
+- Le temps gagné avec un vrai modèle n'est pas mesuré (le pilote est scripté).
+- **Attente de stabilité** :
+  - une animation continue (vidéo, spinner) atteint toujours le plafond de 1,5 s, et c'est signalé au modèle ;
+  - un changement qui arrive plus de 200 ms après un écran calme peut être manqué : c'est alors l'état du lot 0, et le modèle peut refaire `inspect` ou utiliser `wait_for`.
+- **`wait_for` sous Windows** interroge environ toutes les 0,8 s, à cause du démarrage de PowerShell. Le lot 3 doit réduire ce délai.
+- **Écart avec le plan** : celui-ci parle des « éléments modifiés quand la fenêtre est la même ». Un `inspect` demandé explicitement par le modèle reste complet. Seul l'état qui suit un geste est envoyé en différence, car un `inspect` explicite sert souvent à reprendre ses repères.

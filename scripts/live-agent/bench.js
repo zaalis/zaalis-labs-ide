@@ -69,12 +69,22 @@ class Context {
   absorb(text) {
     this.texts.push(text);
     const data = structured(text);
-    if (data) {
-      if (data.ui && Array.isArray(data.ui.elements)) this.ui = data.ui.elements;
-      if (Array.isArray(data.ocr)) this.ocr = data.ocr;
-      return true;
-    }
-    return false;
+    if (!data) return false;
+    if (data.changes) { this.apply(data.changes); return true; }
+    if (data.ui && Array.isArray(data.ui.elements)) this.ui = data.ui.elements;
+    if (Array.isArray(data.ocr)) this.ocr = data.ocr;
+    return true;
+  }
+  // A state sent as changes since the last one (same window and framing).
+  apply(changes) {
+    const key = (element) => [element.role, element.label, element.title].map((value) => (value == null ? '' : String(value))).join('|');
+    const ui = changes.ui || {};
+    for (const gone of ui.removed || []) { const index = this.ui.findIndex((element) => key(element) === key(gone)); if (index >= 0) this.ui.splice(index, 1); }
+    for (const element of ui.changed || []) { const index = this.ui.findIndex((item) => key(item) === key(element)); if (index >= 0) this.ui[index] = element; else this.ui.push(element); }
+    this.ui.push(...(ui.added || []));
+    const ocr = changes.ocr || {};
+    for (const gone of ocr.removed || []) { const index = this.ocr.findIndex((line) => line.text === gone); if (index >= 0) this.ocr.splice(index, 1); }
+    this.ocr.push(...(ocr.added || []));
   }
   find(label, role) {
     const match = (value, pattern) => pattern == null || (pattern instanceof RegExp ? pattern.test(String(value || '')) : String(value || '') === pattern);
@@ -129,8 +139,9 @@ async function launchApp(temp) {
 
 // ── The ten reference tasks ───────────────────────────────────────────────
 // A step is a computer call. `check: true` marks the inspection that only
-// verifies the previous gesture: a pilot skips it when that gesture's result
-// already shows the new state (lot 1), which a capable model would do too.
+// verifies the previous gesture, `needsState: true` the one that reads the
+// screen for the next step: the pilot skips both when the previous gesture's
+// answer already holds the new state (lot 1), which a model would do too.
 const inspect = (extra = {}) => ({ args: () => ({ action: 'inspect', ...extra }) });
 const verify = { check: true, args: () => ({ action: 'inspect' }) };
 const appTask = (name, prompt, steps, ok) => ({ name, prompt, kind: 'app', steps, ok });
@@ -196,7 +207,9 @@ function nextCall(body) {
     const step = steps[pilot.step];
     // The check after a gesture is skipped when the gesture already
     // returned the new state.
-    if (step.check && !step.needsState && pilot.lastFresh && pilot.step > 0) { pilot.step++; pilot.skipped++; continue; }
+    // A look (a check, or the state the next step reads) is skipped when the
+    // previous gesture already returned the new state, as a model would.
+    if ((step.check || step.needsState) && pilot.lastFresh && pilot.step > 0) { pilot.step++; pilot.skipped++; continue; }
     let args;
     try { args = step.args(pilot.context); } catch (error) { pilot.failure = `${error.message} (dernier résultat : ${String(pilot.lastText || '').slice(0, 200)})`; return null; }
     if (process.env.BENCH_DEBUG) console.log('  →', JSON.stringify(args));

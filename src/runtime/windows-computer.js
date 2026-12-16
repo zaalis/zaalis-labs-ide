@@ -456,6 +456,17 @@ public static class ZaalisInput {
     Thread.Sleep(60);
     return GetForegroundWindow() == window;
   }
+  // Pixels of two Signature thumbnails that differ by more than 10 grey
+  // levels: 0 or 1 is a still screen (a blinking caret stays under that).
+  public static int SignatureDistance(string a, string b) {
+    if (a == null || b == null || a.Length != b.Length) return int.MaxValue;
+    int n = 0;
+    for (int i = 0; i + 1 < a.Length; i += 2) {
+      int va = Convert.ToInt32(a.Substring(i, 2), 16), vb = Convert.ToInt32(b.Substring(i, 2), 16);
+      if (Math.Abs(va - vb) > 10) n++;
+    }
+    return n;
+  }
   // A 64x36 grey thumbnail of the capture, as hex: enough to tell whether the
   // screen changed after an action, even when no text or control did.
   public static string Signature(System.Drawing.Bitmap source) {
@@ -488,9 +499,46 @@ $a = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($env:ZAALIS_COM
 # the batch loop instead of ending the process.
 $script:Batching = $false
 $script:StepResult = $null
+# after (on a gesture or a batch): once the gestures succeeded, wait until the
+# active window stops changing (bounded), then inspect it in this same
+# process, so the model sees the effect without another call.
+$script:AfterSpec = $null
+if ($a.after) { $script:AfterSpec = $a.after }
 function Result($obj) {
   if ($script:Batching) { $script:StepResult = $obj; throw 'zaalis-step-done' }
+  if ($script:AfterSpec -and $obj.ok -eq $true) {
+    $spec = $script:AfterSpec
+    $script:AfterSpec = $null
+    try {
+      $settled = Settle ([int]$spec.max_ms)
+      $look = Look $spec
+      $look.settled_ms = $settled.ms
+      $look.stable = $settled.stable
+      $obj.after = $look
+    } catch { $obj.afterError = '' + $_.Exception.Message }
+  }
   [Console]::Out.Write(($obj | ConvertTo-Json -Compress -Depth 8)); exit
+}
+# Samples the active window every ~90 ms until three samples in a row match
+# (about 200 ms of calm), or maxMs passes: an animation, a page loading or a
+# dialog opening is then over, or reported as still moving.
+function Settle($maxMs) {
+  if ($maxMs -le 0) { $maxMs = 1500 }
+  $maxMs = [Math]::Min(5000, $maxMs)
+  $watch = [Diagnostics.Stopwatch]::StartNew()
+  Start-Sleep -Milliseconds 60
+  $previous = $null
+  $calm = 0
+  while ($true) {
+    $shot = Capture (WindowBounds) 0
+    $signature = [ZaalisInput]::Signature($shot.bitmap)
+    $shot.bitmap.Dispose()
+    if ($null -ne $previous -and [ZaalisInput]::SignatureDistance($previous, $signature) -le 1) { $calm++ } else { $calm = 0 }
+    $previous = $signature
+    if ($calm -ge 2) { return @{ms=[int]$watch.ElapsedMilliseconds;stable=$true} }
+    if ($watch.ElapsedMilliseconds -ge $maxMs) { return @{ms=[int]$watch.ElapsedMilliseconds;stable=$false} }
+    Start-Sleep -Milliseconds 90
+  }
 }
 function ActiveTitle {
   $b = New-Object Text.StringBuilder 1024
@@ -808,6 +856,43 @@ function WaitForeground($previous) {
     if ($now -ne $previous -and (ActiveTitle)) { return }
   }
 }
+# observe or inspect, as an action or as the state after a gesture.
+function Look($q) {
+  $target = 'active_window'
+  if ($q.action -eq 'observe') { $target = 'display' }
+  elseif ($q.target) { $target = [string]$q.target }
+  $displays = Displays
+  $handle = [ZaalisInput]::GetForegroundWindow()
+  if ($target -eq 'region') { $bounds = @{x=[int]$q.x;y=[int]$q.y;width=[int]$q.width;height=[int]$q.height} }
+  elseif ($target -eq 'display') {
+    $bounds = VirtualBounds
+    if ($null -ne $q.display_index -and [int]$q.display_index -lt $displays.Count) { $bounds = $displays[[int]$q.display_index] }
+  }
+  else { $bounds = WindowBounds }
+  $maxDim = 1600
+  if ($q.max_dimension) { $maxDim = [int]$q.max_dimension }
+  $shot = Capture $bounds $maxDim
+  $stream = New-Object IO.MemoryStream
+  $shot.bitmap.Save($stream, [Drawing.Imaging.ImageFormat]::Png)
+  $png = $stream.ToArray()
+  $signature = [ZaalisInput]::Signature($shot.bitmap)
+  $shot.bitmap.Dispose()
+  $title = ActiveTitle
+  $out = @{ok=$true;mime='image/png';target=$target;capture=$shot.capture;image_width=$shot.image_width;image_height=$shot.image_height;application=$title;displays=$displays;signature=$signature;foreground=@{hwnd=([string][int64]$handle);pid=[ZaalisInput]::PidOf($handle);title=$title}}
+  if ($q.include_image -ne $false) { $out.image = [Convert]::ToBase64String($png) }
+  if ($q.action -eq 'inspect') {
+    $out.ocr = @()
+    $out.ui = @{application=$title;focusedWindow=$title;elements=@();truncated=$false}
+    if ($q.include_ocr -ne $false) { try { $out.ocr = Ocr $png 100 } catch { $out.ocrError = $_.Exception.Message } }
+    if ($q.include_ui -ne $false -and $handle -ne [IntPtr]::Zero) {
+      $limit = 220
+      if ($q.max_elements) { $limit = [int]$q.max_elements }
+      try { $out.ui = UiTree $handle $shot $limit } catch { $out.uiError = $_.Exception.Message }
+    }
+    try { $out.open_windows = OpenWindows } catch {}
+  }
+  return $out
+}
 function Dispatch {
 if ($a.action -eq 'status' -or $a.action -eq 'request_permissions') { Result @{ok=$true; accessibility=$true; screenRecording=$true} }
 if ($a.action -eq 'overlay_start' -or $a.action -eq 'overlay_stop') { Result @{ok=$true} }
@@ -1000,42 +1085,7 @@ if ($a.action -eq 'clipboard_write') {
   if ($failure) { Result @{ok=$false;error=('clipboard: ' + $failure)} }
   Result @{ok=$true;length=([string]$a.text).Length}
 }
-if ($a.action -eq 'observe' -or $a.action -eq 'inspect') {
-  $target = 'active_window'
-  if ($a.action -eq 'observe') { $target = 'display' }
-  elseif ($a.target) { $target = [string]$a.target }
-  $displays = Displays
-  $handle = [ZaalisInput]::GetForegroundWindow()
-  if ($target -eq 'region') { $bounds = @{x=[int]$a.x;y=[int]$a.y;width=[int]$a.width;height=[int]$a.height} }
-  elseif ($target -eq 'display') {
-    $bounds = VirtualBounds
-    if ($null -ne $a.display_index -and [int]$a.display_index -lt $displays.Count) { $bounds = $displays[[int]$a.display_index] }
-  }
-  else { $bounds = WindowBounds }
-  $maxDim = 1600
-  if ($a.max_dimension) { $maxDim = [int]$a.max_dimension }
-  $shot = Capture $bounds $maxDim
-  $stream = New-Object IO.MemoryStream
-  $shot.bitmap.Save($stream, [Drawing.Imaging.ImageFormat]::Png)
-  $png = $stream.ToArray()
-  $signature = [ZaalisInput]::Signature($shot.bitmap)
-  $shot.bitmap.Dispose()
-  $title = ActiveTitle
-  $out = @{ok=$true;mime='image/png';target=$target;capture=$shot.capture;image_width=$shot.image_width;image_height=$shot.image_height;application=$title;displays=$displays;signature=$signature;foreground=@{hwnd=([string][int64]$handle);pid=[ZaalisInput]::PidOf($handle);title=$title}}
-  if ($a.include_image -ne $false) { $out.image = [Convert]::ToBase64String($png) }
-  if ($a.action -eq 'inspect') {
-    $out.ocr = @()
-    $out.ui = @{application=$title;focusedWindow=$title;elements=@();truncated=$false}
-    if ($a.include_ocr -ne $false) { try { $out.ocr = Ocr $png 100 } catch { $out.ocrError = $_.Exception.Message } }
-    if ($a.include_ui -ne $false -and $handle -ne [IntPtr]::Zero) {
-      $limit = 220
-      if ($a.max_elements) { $limit = [int]$a.max_elements }
-      try { $out.ui = UiTree $handle $shot $limit } catch { $out.uiError = $_.Exception.Message }
-    }
-    try { $out.open_windows = OpenWindows } catch {}
-  }
-  Result $out
-}
+if ($a.action -eq 'observe' -or $a.action -eq 'inspect') { Result (Look $a) }
 if ($a.action -eq 'menus') {
   Ui
   $A = [System.Windows.Automation.AutomationElement]
