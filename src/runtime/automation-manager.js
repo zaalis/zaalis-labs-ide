@@ -235,26 +235,37 @@ class AutomationManager {
 
   snapshot(session = this.active) {
     if (!session) return { active: false, state: 'idle' };
-    return { active: true, id: session.id, state: session.state, permissionMode: session.permissionMode, lastAction: session.lastAction || null, question: session.question || null, events: session.events.slice(-30) };
+    return { active: true, id: session.id, state: session.state, permissionMode: session.permissionMode, lastAction: session.lastAction || null, question: session.question || null, events: session.events.slice(-30), confirmSensitive: !!session.confirmSensitive, timings: (session.timings || []).slice(-50) };
   }
 
-  async bridge(body) {
-    if (this.actionHandler) return this.actionHandler(body);
+  // `session`, when given, lends its abort signal: stopping the task kills the
+  // gesture in flight instead of letting it finish.
+  async bridge(body, session = null) {
+    const signal = session && session.controller ? session.controller.signal : undefined;
+    if (this.actionHandler) return this.actionHandler(body, { signal });
     if (!this.bridgeUrl || !this.bridgeSecret) return { ok: false, error: 'computer-bridge-unavailable' };
     try {
-      const response = await fetch(`${this.bridgeUrl}/action`, { method: 'POST', headers: { 'Content-Type': 'application/json', 'x-zaalis-computer': this.bridgeSecret }, body: JSON.stringify(body) });
+      const response = await fetch(`${this.bridgeUrl}/action`, { method: 'POST', headers: { 'Content-Type': 'application/json', 'x-zaalis-computer': this.bridgeSecret }, body: JSON.stringify(body), signal });
       return await response.json();
-    } catch (error) { return { ok: false, error: error.message || 'computer-bridge-unavailable' }; }
+    } catch (error) { return { ok: false, error: signal && signal.aborted ? 'stopped' : (error.message || 'computer-bridge-unavailable') }; }
   }
 
   async status() { return this.bridge({ action: 'status' }); }
 
-  async start({ userId, permissionMode }) {
+  // `confirmSensitive`: in Auto/Bypass the user handed over the PC and is not
+  // asked again by default; this option keeps the confirmations anyway.
+  async start({ userId, permissionMode, confirmSensitive = false }) {
     const platform = desktopLabel();
     if (this.active && ['running', 'waiting_user', 'stopping'].includes(this.active.state)) throw new Error(`Une tâche de contrôle ${platform} est déjà active.`);
     const permissions = await this.status();
     if (!permissions.ok) throw new Error(permissions.error || `Pont ${platform} indisponible.`);
-    const session = { id: crypto.randomUUID(), userId, permissionMode, state: 'running', events: [], lastAction: null, question: null, answer: null, answerResolve: null, lastPerception: null, pendingVerification: null, lastCapture: null };
+    const session = { id: crypto.randomUUID(), userId, permissionMode, confirmSensitive: confirmSensitive === true, state: 'running', events: [], lastAction: null, question: null, answer: null, answerResolve: null, lastPerception: null, pendingVerification: null, lastCapture: null,
+      // Stopping aborts this controller (gesture in flight, wait) and calls
+      // every stop handler (the agent turn that drives this session).
+      controller: new AbortController(), stopHandlers: new Set(), stopping: null,
+      // Mouse buttons a mouse_down left pressed, and the action in flight:
+      // what a stop must release so nothing stays held down.
+      pressed: new Set(), inflight: null, timings: [] };
     this.active = session;
     await this.bridge({ action: 'overlay_start' });
     this.record(session, 'session_started', `Contrôle ${platform} activé`);
@@ -274,14 +285,58 @@ class AutomationManager {
 
   owns(session, userId) { return !!session && session === this.active && session.userId === userId; }
 
+  // Called with the stop reason when the user stops this session (overlay
+  // button, IDE, later voice or a takeover): the server uses it to cancel the
+  // whole agent turn, not only the computer tool. Returns an unsubscribe.
+  onStop(session, handler) {
+    if (!session || typeof handler !== 'function') return () => {};
+    session.stopHandlers.add(handler);
+    return () => session.stopHandlers.delete(handler);
+  }
+
+  // Keys and buttons a stop must release: those of the action in flight
+  // (a held key, a chord's modifiers, a drag) and those a mouse_down left down.
+  heldInputs(session) {
+    const keys = new Set(), buttons = new Set(session.pressed || []);
+    const visit = (step) => {
+      if (!step) return;
+      if (step.action === 'batch') return (step.actions || []).forEach(visit);
+      for (const modifier of step.modifiers || []) keys.add(modifier);
+      if (step.action === 'hold_key' && step.key) keys.add(step.key);
+      if (step.action === 'drag') buttons.add('left');
+      if (step.action === 'mouse_down') buttons.add(step.button || 'left');
+    };
+    visit(session.inflight);
+    return keys.size || buttons.size ? { keys: [...keys], buttons: [...buttons] } : null;
+  }
+
   async stop(session = this.active, reason = 'Arrêt demandé par l’utilisateur.') {
     if (!session || !this.owns(session, session.userId)) return this.snapshot();
+    if (session.state === 'stopping' || session.state === 'stopped') {
+      if (session.stopping) await session.stopping;
+      return this.snapshot(session);
+    }
+    let finished;
+    session.stopping = new Promise((resolve) => { finished = resolve; });
     session.state = 'stopping'; this.record(session, 'stopping', reason);
-    if (session.answerResolve) { const resolve = session.answerResolve; session.answerResolve = null; resolve({ stopped: true }); }
-    await this.bridge({ action: 'overlay_stop' });
-    session.state = 'stopped'; this.record(session, 'stopped', reason);
+    // Read before the abort: the gesture in flight is about to be cut.
+    const held = this.heldInputs(session);
+    try {
+      // First the gesture in flight and any wait, then the agent turn.
+      session.controller.abort(reason);
+      if (session.answerResolve) { const resolve = session.answerResolve; session.answerResolve = null; resolve({ stopped: true }); }
+      await Promise.allSettled([...session.stopHandlers].map((handler) => Promise.resolve().then(() => handler(reason))));
+      if (held) { await this.bridge({ action: 'release_inputs', ...held }); session.pressed.clear(); }
+      await this.bridge({ action: 'overlay_stop' });
+    } finally {
+      session.state = 'stopped'; this.record(session, 'stopped', reason);
+      finished();
+    }
     return this.snapshot(session);
   }
+
+  // What a call refused or cut short by a stop tells the model.
+  stoppedResult() { return { name: 'computer', blocked: true, summary: 'computer arrêté', text: 'computer: tâche arrêtée par l’utilisateur ; aucune autre action ne sera exécutée.' }; }
 
   async answer(userId, id, answer) {
     const session = this.active;
@@ -366,11 +421,40 @@ class AutomationManager {
       const suggestions = Array.isArray(result.suggestions) ? result.suggestions.slice(0, 8).map((name) => text(name, 80)) : [];
       return { name: 'computer', error: true, summary: 'computer application introuvable', text: `computer: aucune application « ${text(step.path, 80)} » dans le menu Démarrer.${suggestions.length ? ` Noms proches : ${suggestions.join(', ')}.` : ''}` };
     }
+    if (result.error === 'stopped') return this.stoppedResult();
+    if (result.error === 'input-blocked-elevated') {
+      this.record(session, 'input_blocked', `computer ${step.action} refusé par Windows (fenêtre administrateur)`, { action: step.action });
+      return { name: 'computer', error: true, summary: 'computer entrée bloquée (fenêtre administrateur)', text: `computer: la fenêtre active « ${text(result.window, 160)} » tourne en administrateur ; Windows (UIPI) bloque les clics et la frappe d’un programme normal. Rien n’a été envoyé. Demande à l’utilisateur d’agir lui-même dans cette fenêtre, ou de la fermer.` };
+    }
+    if (/^input-blocked/.test(String(result.error || ''))) {
+      this.record(session, 'input_blocked', `computer ${step.action} : entrée refusée par Windows`, { action: step.action });
+      return { name: 'computer', error: true, summary: 'computer entrée refusée par Windows', text: `computer: Windows a refusé les entrées simulées (${text(result.error, 300)}). L’action n’a PAS eu lieu : écran verrouillé, fenêtre protégée ou bureau sécurisé (UAC). Inspecte avant de réessayer.` };
+    }
+    if (result.error === 'foreground-changed') {
+      this.record(session, 'foreground_changed', `computer ${step.action} arrêté : fenêtre active changée`, { from: result.from, to: result.to });
+      return { name: 'computer', error: true, summary: 'computer fenêtre active changée', text: `computer: la fenêtre active a changé sans que tes gestes l’expliquent (« ${text(result.from, 160)} » → « ${text(result.to, 160)} »). Arrêt pour ne pas agir dans la mauvaise fenêtre. Inspecte, puis reprends si c’est voulu.` };
+    }
     return { name: 'computer', error: true, summary: `computer ${step.action} échec`, text: `computer: ${text(result.error || 'échec', 600)}` };
   }
 
   async execute(session, input) {
-    if (!this.owns(session, session.userId) || session.state === 'stopped') return { name: 'computer', blocked: true, summary: 'computer arrêté', text: 'computer: tâche arrêtée' };
+    // Once a stop has begun nothing reaches the desktop any more.
+    if (!this.owns(session, session.userId) || ['stopping', 'stopped', 'completed', 'failed'].includes(session.state)) return this.stoppedResult();
+    const started = Date.now();
+    const result = await this.executeAction(session, input);
+    if (session.state === 'stopping' || session.state === 'stopped') {
+      // The answer reaches the agent only once its turn is cancelled, so the
+      // runtime cannot start another tool in between.
+      if (session.stopping) await session.stopping;
+      return this.stoppedResult();
+    }
+    session.timings.push({ action: text(input && input.action, 40), ms: Date.now() - started, ok: !result.error && !result.blocked,
+      imageBytes: (result.images || []).reduce((sum, image) => sum + Math.floor(String(image.data || '').length * 3 / 4), 0) });
+    if (session.timings.length > 400) session.timings.splice(0, session.timings.length - 200);
+    return result;
+  }
+
+  async executeAction(session, input) {
     const action = normalizeAction(input);
     if (!action) {
       const detail = text(input && input.action, 40).toLowerCase() === 'batch' ? batchProblem(input) : 'action invalide (vérifie action et ses champs)';
@@ -380,7 +464,8 @@ class AutomationManager {
       // Questions go through the runtime's own tool, which every surface shows.
       return { name: 'computer', summary: 'computer ask', text: 'computer: pour poser une question à l’utilisateur ou obtenir son accord, utilise l’outil request_user_input : il reste disponible pendant le contrôle du PC.' };
     }
-    const autonomous = AUTONOMOUS.has(session.permissionMode);
+    // "Confirm anyway" keeps the confirming modes' guards in Auto/Bypass.
+    const autonomous = AUTONOMOUS.has(session.permissionMode) && !session.confirmSensitive;
     if (carriesCardNumber(action)) {
       this.record(session, 'sensitive_blocked', `computer ${action.action} bloqué (numéro de carte)`, { action: action.action });
       return { name: 'computer', blocked: true, summary: 'computer numéro de carte bloqué', text: 'computer: l’IA ne saisit jamais un numéro de carte bancaire, quel que soit le mode. Demande à l’utilisateur de le saisir lui-même, puis continue.' };
@@ -399,8 +484,14 @@ class AutomationManager {
     this.record(session, 'action', `computer ${action.action}`, action);
     if (action.action === 'wait') {
       // Lets an application load or an animation finish without an extra
-      // capture; nothing reaches the desktop.
-      await new Promise((resolve) => setTimeout(resolve, Math.round(action.seconds * 1000)));
+      // capture; nothing reaches the desktop. A stop ends the wait at once.
+      const signal = session.controller.signal;
+      await new Promise((resolve) => {
+        const timer = setTimeout(done, Math.round(action.seconds * 1000));
+        function done() { clearTimeout(timer); signal.removeEventListener('abort', done); resolve(); }
+        signal.addEventListener('abort', done, { once: true });
+      });
+      if (signal.aborted) return this.stoppedResult();
       return { name: 'computer', summary: 'computer wait', text: `Attente de ${action.seconds} s terminée. Observe ou inspecte pour voir le nouvel état.` };
     }
     // Screenshots are downscaled to keep them affordable, so the model points at
@@ -419,8 +510,17 @@ class AutomationManager {
       request = { ...region, include_image: true, include_ui: false, include_ocr: action.include_ocr, max_dimension: action.max_dimension };
     } else if (action.action === 'inspect' && action.target === 'region') request = this.toScreenCoordinates(session, action);
     else request = prepare(action);
-    const result = await this.bridge(request);
+    // Between the last capture and the gestures of a batch, the active window
+    // must not have changed behind the model's back: the bridge checks it,
+    // and between steps too.
+    if (action.action === 'batch' && !session.pendingVerification && session.lastForeground) request.expect_window = session.lastForeground;
+    session.inflight = action;
+    let result;
+    try { result = await this.bridge(request, session); } finally { session.inflight = null; }
+    if (!result || typeof result !== 'object') result = { ok: false, error: 'computer-bridge-invalid-response' };
+    this.trackPressed(session, action, result);
     const looked = ['observe', 'inspect', 'zoom'].includes(action.action);
+    if (looked && result.ok && result.foreground && result.foreground.hwnd) session.lastForeground = String(result.foreground.hwnd);
     if (looked && result.ok && result.capture && result.image_width) {
       const scaleX = Number(result.capture.width) / Number(result.image_width);
       const scaleY = Number(result.capture.height) / Number(result.image_height || result.image_width);
@@ -517,6 +617,17 @@ class AutomationManager {
     return { name: 'computer', summary: `computer ${action.action}`, text: actionText, images };
   }
 
+  // Mouse buttons left down by a mouse_down until its mouse_up.
+  trackPressed(session, action, result) {
+    const apply = (step, outcome) => {
+      if (!step || !outcome || !outcome.ok) return;
+      if (step.action === 'mouse_down') session.pressed.add(step.button || 'left');
+      if (step.action === 'mouse_up') session.pressed.delete(step.button || 'left');
+    };
+    if (action.action === 'batch') (Array.isArray(result.steps) ? result.steps : []).forEach((outcome, index) => apply(action.actions[index], outcome));
+    else apply(action, result);
+  }
+
   // A batch reports every gesture it ran, what a clipboard or pointer step
   // read, and where it stopped.
   batchOutcome(session, action, result) {
@@ -540,11 +651,13 @@ class AutomationManager {
       const failed = this.failure(session, action.actions[index] || action, steps[index] || result);
       return { ...failed, summary: `computer batch arrêté à l’étape ${index + 1}`, text: `computer batch : ${done}/${total} gestes effectués (${names}) ; arrêt à l’étape ${index + 1} (${action.actions[index]?.action}) — ${failed.text.replace(/^computer: /, '')}${notes.length ? ` ${notes.join(' ')}` : ''}` };
     }
+    for (const note of Array.isArray(result.notes) ? result.notes.slice(0, 5) : []) notes.push(`(${text(note, 300)})`);
     return { name: 'computer', summary: `computer batch (${total})`, text: `Batch : ${done}/${total} gestes effectués (${names}).${notes.length ? ` ${notes.join(' ')}` : ''} Fais inspect pour vérifier le résultat.` };
   }
 
   async complete(session) {
-    if (!session || !this.owns(session, session.userId) || session.state === 'stopped') return;
+    // A stop under way finishes on its own: completing now would race it.
+    if (!session || !this.owns(session, session.userId) || !['running', 'waiting_user'].includes(session.state)) return;
     session.state = 'completed'; this.record(session, 'completed', 'Tâche terminée'); await this.bridge({ action: 'overlay_stop' });
   }
 }

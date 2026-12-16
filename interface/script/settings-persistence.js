@@ -13,7 +13,8 @@
         'gguf-ctx-input':['ggufCtx','context'], 'gguf-ngl-select':['ggufGpuLayers','layers'],
         'gguf-variant-select':['ggufVariant','runtime'],
         'settings-default-folder':['defaultProjectFolder'], 'settings-reopen-toggle':['reopenLastProject','boolean'],
-        'settings-autoupdate-toggle':['autoCheckUpdates','boolean'],'settings-channel-select':['updateChannel']
+        'settings-autoupdate-toggle':['autoCheckUpdates','boolean'],
+        'settings-computer-confirm-toggle':['computerConfirmSensitive','boolean'],'settings-channel-select':['updateChannel']
     };
     const confirmed = new Map();
     let queue = Promise.resolve();

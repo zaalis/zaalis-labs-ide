@@ -10,7 +10,7 @@ use zaalis_core::{
     SegmentId, SegmentKind, ToolCallId, Usage, ZaalisError,
 };
 use zaalis_extensions::HookEvent;
-use zaalis_protocol::{AgentReport, Event, ToolOutcome};
+use zaalis_protocol::{AgentReport, Event, ToolOutcome, ToolTiming};
 use zaalis_providers::{
     Message, ProviderState, StopReason, ToolInvocation as ProviderToolInvocation, ToolSpec,
     TurnEvent, TurnRequest,
@@ -359,6 +359,7 @@ pub(crate) async fn run_agent(
         };
         usage.rounds = usage.rounds.saturating_add(1);
         session.update_usage(&node.id, usage).await;
+        let model_started = Instant::now();
         let mut telemetry = crate::telemetry::ProviderCall::new(session.config.usage_store.clone(), session.config.session_id.to_string(), node.model.provider.to_string(), node.model.model.clone().unwrap_or_default());
         let mut stream = match session.providers.stream_turn(request, cancel.clone()).await {
             Ok(stream) => stream,
@@ -382,7 +383,20 @@ pub(crate) async fn run_agent(
         let mut stop_reason = StopReason::EndTurn;
         let mut invalid_call: Option<String> = None;
         let mut retry_after: Option<zaalis_providers::ProviderError> = None;
+        let mut first_token_ms: Option<u64> = None;
         while let Some(event) = stream.next().await {
+            if first_token_ms.is_none()
+                && matches!(
+                    event,
+                    TurnEvent::TextDelta { .. }
+                        | TurnEvent::ReasoningDelta { .. }
+                        | TurnEvent::ToolCallStarted { .. }
+                        | TurnEvent::ToolCallDelta { .. }
+                        | TurnEvent::ToolCallCompleted { .. }
+                )
+            {
+                first_token_ms = Some(model_started.elapsed().as_millis() as u64);
+            }
             match event {
                 TurnEvent::TextDelta { text: delta } => {
                     let segment_id =
@@ -433,6 +447,7 @@ pub(crate) async fn run_agent(
         }
         reservation.settle(usage_reported.then_some(round_usage)).await;
         telemetry.complete();
+        let model_ms = model_started.elapsed().as_millis() as u64;
         if let Some(error) = retry_after {
             close_stream_segments(&session, &mut timeline);
             round_retries += 1;
@@ -458,6 +473,9 @@ pub(crate) async fn run_agent(
         usage.merge(&round_usage);
         usage.wall_time_ms = started.elapsed().as_millis() as u64;
         session.update_usage(&node.id, usage).await;
+        if calls.is_empty() {
+            emit_round_timing(&session, &node, usage.rounds, model_ms, first_token_ms, 0, Vec::new(), &[]);
+        }
 
         // An unreadable call is sent back for correction a bounded number of
         // times; past that, the user is told plainly that nothing ran.
@@ -506,6 +524,8 @@ pub(crate) async fn run_agent(
         if !calls.is_empty() {
             // Images returned during this round, by the tool that returned them.
             let mut round_images: Vec<(String, Vec<zaalis_providers::ImagePart>)> = Vec::new();
+            let tools_started = Instant::now();
+            let mut tool_timings: Vec<ToolTiming> = Vec::new();
             let no_hooks = session
                 .config
                 .extensions
@@ -542,6 +562,11 @@ pub(crate) async fn run_agent(
                 {
                     let mut outcome = execution.outcome;
                     let mut images = execution.images;
+                    tool_timings.push(ToolTiming {
+                        name: effective_name.clone(),
+                        ms: outcome_duration(&outcome),
+                        ok: outcome.is_ok(),
+                    });
                     finish_tool_segment(
                         &session,
                         segment,
@@ -588,6 +613,11 @@ pub(crate) async fn run_agent(
                 session.update_usage(&node.id, usage).await;
             } else {
                 for call in calls {
+                    // Once the turn is cancelled (« Arrêter »), no further tool
+                    // of this round may start.
+                    if cancel.is_cancelled() {
+                        return Err(ZaalisError::cancelled());
+                    }
                     // A provider can return many calls in one round. Checking only
                     // at the next inference lets that batch overrun the tool limit.
                     if partial_reason.is_none()
@@ -623,11 +653,17 @@ pub(crate) async fn run_agent(
                     usage.tool_calls = usage.tool_calls.saturating_add(1);
                     let effective_name = effective_tool_name(&call);
                     tools_used.push(effective_name.clone());
+                    let tool_started = Instant::now();
                     let execution =
                         execute_tool(&session, &node, &mut timeline, call.clone(), cancel.clone())
                             .await?;
                     let mut outcome = execution.outcome;
                     let mut images = execution.images;
+                    tool_timings.push(ToolTiming {
+                        name: effective_name.clone(),
+                        ms: tool_started.elapsed().as_millis() as u64,
+                        ok: outcome.is_ok(),
+                    });
                     if !images.is_empty() && !capabilities.vision {
                         // Say so instead of dropping the picture silently: the
                         // model then relies on the textual part of the result.
@@ -676,6 +712,16 @@ pub(crate) async fn run_agent(
                     session.update_usage(&node.id, usage).await;
                 }
             }
+            emit_round_timing(
+                &session,
+                &node,
+                usage.rounds,
+                model_ms,
+                first_token_ms,
+                tools_started.elapsed().as_millis() as u64,
+                tool_timings,
+                &round_images,
+            );
             if let Some(message) = tool_images_message(round_images) {
                 // Images are vision attachments, never text in a tool result.
                 // They are appended only once every tool result of this round
@@ -769,6 +815,54 @@ pub(crate) async fn run_agent(
         },
         history,
     })
+}
+
+/// Reports how one round spent its time (see `Event::RoundTimed`).
+#[allow(clippy::too_many_arguments)]
+fn emit_round_timing(
+    session: &Arc<SessionInner>,
+    node: &AgentNode,
+    round: u32,
+    model_ms: u64,
+    first_token_ms: Option<u64>,
+    tools_ms: u64,
+    tools: Vec<ToolTiming>,
+    round_images: &[(String, Vec<zaalis_providers::ImagePart>)],
+) {
+    let (images, image_bytes) = image_totals(round_images);
+    session.events.emit(Event::RoundTimed {
+        agent_id: node.id.clone(),
+        round,
+        model_ms,
+        first_token_ms,
+        tools_ms,
+        tools,
+        images,
+        image_bytes,
+    });
+}
+
+/// Images and their decoded size (base64 is 4 characters per 3 bytes),
+/// within the per-round limit the next request applies.
+fn image_totals(round_images: &[(String, Vec<zaalis_providers::ImagePart>)]) -> (u32, u64) {
+    let parts = round_images
+        .iter()
+        .flat_map(|(_, list)| list.iter())
+        .take(MAX_IMAGES_PER_ROUND);
+    let mut count = 0_u32;
+    let mut bytes = 0_u64;
+    for part in parts {
+        count += 1;
+        bytes += (part.data.len() as u64) * 3 / 4;
+    }
+    (count, bytes)
+}
+
+fn outcome_duration(outcome: &ToolOutcome) -> u64 {
+    match outcome {
+        ToolOutcome::Ok { duration_ms, .. } | ToolOutcome::Error { duration_ms, .. } => *duration_ms,
+        _ => 0,
+    }
 }
 
 async fn execute_tool(
@@ -884,6 +978,9 @@ async fn invoke_tool_dispatch(
     call: ProviderToolInvocation,
     cancel: CancellationToken,
 ) -> Result<ToolExecution> {
+    if cancel.is_cancelled() {
+        return Err(ZaalisError::cancelled());
+    }
     if let Some(allowed_servers) = &node.role.allowed_mcp_servers {
         let target_server = if call.name == "mcp" {
             call.arguments.get("server").and_then(serde_json::Value::as_str)
@@ -1513,6 +1610,16 @@ mod tests {
         assert!(!is_tool_images_message(&Message::user(
             "[Images renvoyées par les outils, sans image]"
         )));
+    }
+
+    #[test]
+    fn image_totals_count_decoded_bytes_within_the_round_limit() {
+        let part = |data: &str| zaalis_providers::ImagePart { mime: "image/png".into(), data: data.into() };
+        assert_eq!(image_totals(&[]), (0, 0));
+        let one = vec![("computer".to_owned(), vec![part(&"a".repeat(400))])];
+        assert_eq!(image_totals(&one), (1, 300));
+        let many = vec![("mcp".to_owned(), (0..12).map(|_| part("aaaa")).collect())];
+        assert_eq!(image_totals(&many), (MAX_IMAGES_PER_ROUND as u32, 3 * MAX_IMAGES_PER_ROUND as u64));
     }
 
     #[test]

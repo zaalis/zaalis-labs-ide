@@ -67,6 +67,7 @@ const EVENTS = Object.freeze({
   DIFF_AVAILABLE: 'diff_available',
   CHECKPOINT_CREATED: 'checkpoint_created',
   USAGE_UPDATED: 'usage_updated',
+  ROUND_TIMED: 'round_timed',
   PROVIDER_ERROR: 'provider_error',
   SESSION_ERROR: 'session_error',
   STREAM_LAGGED: 'stream_lagged',

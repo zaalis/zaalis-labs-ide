@@ -49,8 +49,10 @@ const PORT = Number(process.env.ZAALIS_PORT || process.env.PORT) || 3000;
 // L'overlay affiche un bouton « Arrêter le travail » qui rappelle le serveur sur
 // /api/automation/stop-bridge : il s'authentifie avec ce secret tiré au lancement,
 // jamais avec la session de l'utilisateur.
-const COMPUTER_STOP_SECRET = (process.platform === 'darwin' && process.env.ZAALIS_COMPUTER_BRIDGE_SECRET) || crypto.randomBytes(32).toString('hex');
-const desktopOptions = process.platform === 'darwin'
+const COMPUTER_STOP_SECRET = ((process.platform === 'darwin' || process.env.ZAALIS_COMPUTER_BRIDGE_URL) && process.env.ZAALIS_COMPUTER_BRIDGE_SECRET) || crypto.randomBytes(32).toString('hex');
+// ZAALIS_COMPUTER_BRIDGE_URL points every edition at an external HTTP bridge
+// (the macOS helper; on Windows and Linux, a test double of the desktop).
+const desktopOptions = process.platform === 'darwin' || process.env.ZAALIS_COMPUTER_BRIDGE_URL
   ? { bridgeUrl: process.env.ZAALIS_COMPUTER_BRIDGE_URL || '', bridgeSecret: COMPUTER_STOP_SECRET }
   : { actionHandler: process.platform === 'linux' ? require('../runtime/linux-computer-control').createLinuxComputerAction({ port: PORT, secret: COMPUTER_STOP_SECRET }) : createWindowsComputerAction({ port: PORT, secret: COMPUTER_STOP_SECRET }) };
 const automationManager = new AutomationManager(desktopOptions);
@@ -4153,6 +4155,7 @@ async function rustAgentHttp(req, res, next) {
   const controller = new AbortController();
   let computerToken = '';
   let computerSession = null;
+  let stopTurn = () => {};
   let workspaceEntry = null;
   let workspaceRun = null;
   let conversationLock;
@@ -4215,7 +4218,15 @@ async function rustAgentHttp(req, res, next) {
     }
     if (body.computerControl === true) {
       if (req.isMobile) return res.status(403).json({ error: 'Action indisponible en mode mobile.' });
-      computerSession = await automationManager.start({ userId: req.user.id, permissionMode: body.permissionMode || 'supervised' });
+      computerSession = await automationManager.start({ userId: req.user.id, permissionMode: body.permissionMode || 'supervised',
+        confirmSensitive: body.config?.computerConfirmSensitive === true });
+      // « Arrêter le travail » (overlay, IDE) ends the whole turn: the agent,
+      // its sub-agents and the background processes it started, not only the
+      // computer tool. The stop completes once the core has the cancellation.
+      stopTurn = automationManager.onStop(computerSession, async (reason) => {
+        if (!controller.signal.aborted) controller.abort(Object.assign(new Error(String(reason || 'Arrêt du contrôle du PC.')), { code: 'computer-stop', killTurnProcesses: true }));
+        await rustAgentBridge.cancelled(controller.signal);
+      });
       computerToken = computerConfig.computerToken || '';
       if (computerToken) computerRuns.set(computerToken, { session: computerSession, userId: req.user.id });
     }
@@ -4322,6 +4333,8 @@ async function rustAgentHttp(req, res, next) {
     if (conversationLock && !req.messengerContinuation) continuation.active.delete(conversationLock);
     if (workspaceEntry && workspaceRun) for (const [id, context] of workspaceEntry.agents) if (context === workspaceRun || context.run === workspaceRun) workspaceEntry.agents.delete(id);
     if (computerToken && computerRuns.get(computerToken)?.session === computerSession) computerRuns.delete(computerToken);
+    // The turn is over: a later stop must not cancel or kill anything of it.
+    stopTurn();
     if (computerSession) {
       try { await automationManager.complete(computerSession); } catch { try { await automationManager.stop(computerSession, 'Tache interrompue.'); } catch {} }
     }

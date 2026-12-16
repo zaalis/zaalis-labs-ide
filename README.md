@@ -116,7 +116,10 @@ With desktop control enabled, the agent drives Windows through the `computer` to
 - **inspect** returns a capture, the active window's controls from UI Automation (role, label, value, frame and center) and the text read by Windows' own OCR, all in the pixels of the image the model receives; after an action it says whether the screen actually changed (visual signature plus text and controls);
 - gestures: click (left, right, middle, with modifiers), double click, drag, scroll at a point (both directions), Unicode typing that leaves the clipboard alone, key chords with repeat, wait;
 - `activate_app` takes a full `.exe` path or the name shown in the Start menu, and brings an already open window to the front instead of starting a second copy; `display_index` picks a screen;
-- the agent never types into a password field (UI Automation and the Win32 `ES_PASSWORD` style), and a click or Enter on a button whose label means deleting, sending or paying is refused;
+- the agent never types into a password field (UI Automation and the Win32 `ES_PASSWORD` style) nor a card number, whatever the mode;
+- in the Supervised and Semi-auto modes, a click or Enter on a button whose label means deleting, sending or paying, and typing that looks like a secret, stop until the user agrees. In **Auto** and **Bypass** the user hands over the PC and these confirmations are skipped by default; **Settings → Default models → Confirm sensitive actions anyway** keeps them in those modes too;
+- **Stop the work** (the bar shown while the agent drives the PC, or the IDE) ends the whole agent turn: the gesture in progress, its waits, sub-agents and the background processes the turn started. Keys or buttons it held down are released;
+- Windows refusing simulated input (a window run as administrator, the secure desktop) is reported as a failure, never as a done action; inside a `batch`, the gestures stop if the active window changes to an unrelated application that no step of the batch explains;
 - MCP servers and Skills stay available in this mode, so Blender is driven through its MCP server rather than with the mouse.
 
 ## Voice dictation

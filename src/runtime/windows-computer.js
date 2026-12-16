@@ -237,7 +237,7 @@ public struct ZaalisRect { public int Left; public int Top; public int Right; pu
 [StructLayout(LayoutKind.Explicit)] public struct ZaalisInputData { [FieldOffset(0)] public ZaalisMouseInput Mouse; [FieldOffset(0)] public ZaalisKeyInput Key; }
 [StructLayout(LayoutKind.Sequential)] public struct ZaalisInputRecord { public uint Type; public ZaalisInputData Data; }
 public static class ZaalisInput {
-  [DllImport("user32.dll")] public static extern bool SetCursorPos(int X, int Y);
+  [DllImport("user32.dll", SetLastError=true)] public static extern bool SetCursorPos(int X, int Y);
   [DllImport("user32.dll")] public static extern void mouse_event(uint flags,uint dx,uint dy,uint data,UIntPtr extra);
   [DllImport("user32.dll")] public static extern void keybd_event(byte vk, byte scan, uint flags, UIntPtr extra);
   [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
@@ -282,10 +282,107 @@ public static class ZaalisInput {
     record.Data.Key.Vk = vk; record.Data.Key.Scan = scan; record.Data.Key.Flags = flags;
     return record;
   }
+  // SendInput says how many events it inserted: fewer than sent means Windows
+  // refused them (secure desktop, locked session...), and the gesture must
+  // not be reported as done.
   static void Flush(List<ZaalisInputRecord> batch) {
     if (batch.Count == 0) return;
-    SendInput((uint)batch.Count, batch.ToArray(), Marshal.SizeOf(typeof(ZaalisInputRecord)));
+    int count = batch.Count;
+    uint sent = SendInput((uint)count, batch.ToArray(), Marshal.SizeOf(typeof(ZaalisInputRecord)));
+    int error = Marshal.GetLastWin32Error();
     batch.Clear();
+    if (sent != (uint)count) throw new InvalidOperationException("input-blocked: SendInput a insere " + sent + "/" + count + " evenements (erreur Windows " + error + ")");
+  }
+  static ZaalisInputRecord MouseRecord(uint flags, int data) {
+    ZaalisInputRecord record = new ZaalisInputRecord();
+    record.Type = 0;
+    record.Data.Mouse.Flags = flags; record.Data.Mouse.Data = unchecked((uint)data);
+    return record;
+  }
+  // A mouse button event (MOUSEEVENTF_* flag) through SendInput, so that a
+  // refusal is seen, unlike with mouse_event.
+  public static void Mouse(uint flags) {
+    List<ZaalisInputRecord> batch = new List<ZaalisInputRecord>();
+    batch.Add(MouseRecord(flags, 0));
+    Flush(batch);
+  }
+  public static void MoveTo(int x, int y) {
+    if (!SetCursorPos(x, y)) throw new InvalidOperationException("input-blocked: SetCursorPos refuse (erreur Windows " + Marshal.GetLastWin32Error() + ")");
+  }
+  [DllImport("user32.dll")] static extern short GetAsyncKeyState(int vk);
+  // Releases a key or mouse button only if it is down: what a cut gesture
+  // (a stop during hold_key, a mouse_down never followed by its mouse_up)
+  // could leave pressed.
+  public static bool ReleaseKey(ushort vk) {
+    if ((GetAsyncKeyState(vk) & 0x8000) == 0) return false;
+    List<ZaalisInputRecord> batch = new List<ZaalisInputRecord>();
+    batch.Add(KeyRecord(vk, 0, Extended(vk) | 2));
+    Flush(batch);
+    return true;
+  }
+  public static bool ReleaseButton(int vk, uint upFlag) {
+    if ((GetAsyncKeyState(vk) & 0x8000) == 0) return false;
+    Mouse(upFlag);
+    return true;
+  }
+
+  // Windows (UIPI) drops the input a normal program sends to a window run as
+  // administrator. Detected beforehand, from the integrity levels, so that
+  // the model is told instead of believing it clicked.
+  [DllImport("kernel32.dll", SetLastError=true)] static extern IntPtr OpenProcess(uint access, bool inherit, uint pid);
+  [DllImport("kernel32.dll")] static extern IntPtr GetCurrentProcess();
+  [DllImport("kernel32.dll")] static extern bool CloseHandle(IntPtr h);
+  [DllImport("advapi32.dll", SetLastError=true)] static extern bool OpenProcessToken(IntPtr process, uint access, out IntPtr token);
+  [DllImport("advapi32.dll", SetLastError=true)] static extern bool GetTokenInformation(IntPtr token, int infoClass, IntPtr info, int length, out int returned);
+  [DllImport("advapi32.dll")] static extern IntPtr GetSidSubAuthority(IntPtr sid, uint index);
+  [DllImport("advapi32.dll")] static extern IntPtr GetSidSubAuthorityCount(IntPtr sid);
+  static int IntegrityOf(IntPtr process) {
+    IntPtr token;
+    if (!OpenProcessToken(process, 0x8, out token)) return -1;
+    try {
+      int length;
+      GetTokenInformation(token, 25, IntPtr.Zero, 0, out length);
+      if (length <= 0) return -1;
+      IntPtr info = Marshal.AllocHGlobal(length);
+      try {
+        if (!GetTokenInformation(token, 25, info, length, out length)) return -1;
+        IntPtr sid = Marshal.ReadIntPtr(info);
+        int count = Marshal.ReadByte(GetSidSubAuthorityCount(sid));
+        return Marshal.ReadInt32(GetSidSubAuthority(sid, (uint)(count - 1)));
+      } finally { Marshal.FreeHGlobal(info); }
+    } finally { CloseHandle(token); }
+  }
+  public static bool ForegroundAboveUs() {
+    uint pid;
+    GetWindowThreadProcessId(GetForegroundWindow(), out pid);
+    if (pid == 0) return false;
+    int mine = IntegrityOf(GetCurrentProcess());
+    IntPtr process = OpenProcess(0x1000, false, pid);
+    // A process this one cannot even query (protected, system): unknown, not blocked.
+    if (process == IntPtr.Zero) return false;
+    try {
+      int theirs = IntegrityOf(process);
+      // An unreadable token from a medium-integrity process: an elevated one.
+      if (theirs < 0) return mine >= 0 && mine < 0x3000;
+      return mine >= 0 && theirs > mine;
+    } finally { CloseHandle(process); }
+  }
+
+  [DllImport("user32.dll")] static extern IntPtr GetWindow(IntPtr h, uint command);
+  public static uint PidOf(IntPtr h) { uint pid; GetWindowThreadProcessId(h, out pid); return pid; }
+  public static string TitleOf(IntPtr h) { StringBuilder s = new StringBuilder(512); GetWindowText(h, s, 512); return s.ToString(); }
+  // Whether the active window (current) is still the one the gestures were
+  // meant for: the same window, another window of the same application
+  // (a dialog, a menu), or a popup owned by it.
+  public static bool Related(IntPtr expected, uint expectedPid, IntPtr current) {
+    if (current == expected || current == IntPtr.Zero) return true;
+    if (expectedPid != 0 && PidOf(current) == expectedPid) return true;
+    IntPtr owner = GetWindow(current, 4);
+    for (int i = 0; i < 8 && owner != IntPtr.Zero; i++) {
+      if (owner == expected || (expectedPid != 0 && PidOf(owner) == expectedPid)) return true;
+      owner = GetWindow(owner, 4);
+    }
+    return false;
   }
   // Navigation keys live on the extended part of the keyboard: without the
   // flag, some applications read the arrows as the numeric keypad.
@@ -337,7 +434,9 @@ public static class ZaalisInput {
   }
   // Wheel notches, in the unsigned field Windows expects.
   public static void Wheel(int notches, bool horizontal) {
-    mouse_event(horizontal ? 0x1000u : 0x0800u, 0, 0, unchecked((uint)(notches * 120)), UIntPtr.Zero);
+    List<ZaalisInputRecord> batch = new List<ZaalisInputRecord>();
+    batch.Add(MouseRecord(horizontal ? 0x1000u : 0x0800u, notches * 120));
+    Flush(batch);
   }
   public static bool Focus(IntPtr window) {
     if (window == IntPtr.Zero) return false;
@@ -712,6 +811,29 @@ function WaitForeground($previous) {
 function Dispatch {
 if ($a.action -eq 'status' -or $a.action -eq 'request_permissions') { Result @{ok=$true; accessibility=$true; screenRecording=$true} }
 if ($a.action -eq 'overlay_start' -or $a.action -eq 'overlay_stop') { Result @{ok=$true} }
+if ($a.action -eq 'release_inputs') {
+  # After a stop: lift what the cut gesture may have left down, and only that.
+  $released = @()
+  foreach ($k in @($a.keys)) {
+    if (-not $k) { continue }
+    $mods = New-Object 'System.Collections.Generic.List[uint16]'
+    $vk = KeyCode ([string]$k).ToLower() $mods
+    if ($vk -le 0) { $mods = ModifierKeys @([string]$k); if ($mods.Count -gt 0) { $vk = [int]$mods[0] } }
+    if ($vk -gt 0 -and [ZaalisInput]::ReleaseKey([uint16]$vk)) { $released += [string]$k }
+  }
+  foreach ($b in @($a.buttons)) {
+    $pair = @(0x01, 0x04)
+    if ($b -eq 'right') { $pair = @(0x02, 0x10) }
+    if ($b -eq 'middle') { $pair = @(0x04, 0x40) }
+    if ($b -and [ZaalisInput]::ReleaseButton($pair[0], $pair[1])) { $released += ('mouse_' + $b) }
+  }
+  Result @{ok=$true;released=$released}
+}
+# Clicks and keys sent to a window run as administrator are dropped by
+# Windows: say so instead of acting blind.
+if (@('click','double_click','triple_click','drag','scroll','type','key','hold_key','mouse_down','mouse_up') -contains [string]$a.action) {
+  if ([ZaalisInput]::ForegroundAboveUs()) { Result @{ok=$false;error='input-blocked-elevated';window=(ActiveTitle)} }
+}
 if ($a.action -eq 'activate_app' -or $a.action -eq 'open_terminal') {
   $p = 'powershell.exe'
   $known = @{
@@ -760,14 +882,14 @@ if ($a.action -eq 'activate_app' -or $a.action -eq 'open_terminal') {
   Result @{ok=$true;launched=$true;resolved=$resolved;application=(ActiveTitle)}
 }
 if ($a.action -eq 'move') {
-  [void][ZaalisInput]::SetCursorPos([int]$a.x,[int]$a.y)
+  [ZaalisInput]::MoveTo([int]$a.x,[int]$a.y)
   Result @{ok=$true}
 }
 if ($a.action -eq 'click' -or $a.action -eq 'double_click' -or $a.action -eq 'triple_click') {
   GuardPoint $a.x $a.y
   $flags = MouseFlags ([string]$a.button)
   $mods = (ModifierKeys $a.modifiers).ToArray()
-  [void][ZaalisInput]::SetCursorPos([int]$a.x,[int]$a.y)
+  [ZaalisInput]::MoveTo([int]$a.x,[int]$a.y)
   Start-Sleep -Milliseconds 40
   [ZaalisInput]::Press($mods, $false)
   $count = 1
@@ -775,8 +897,8 @@ if ($a.action -eq 'click' -or $a.action -eq 'double_click' -or $a.action -eq 'tr
   if ($a.action -eq 'triple_click') { $count = 3 }
   for ($i = 0; $i -lt $count; $i++) {
     if ($i -gt 0) { Start-Sleep -Milliseconds 70 }
-    [ZaalisInput]::mouse_event($flags[0],0,0,0,[UIntPtr]::Zero)
-    [ZaalisInput]::mouse_event($flags[1],0,0,0,[UIntPtr]::Zero)
+    [ZaalisInput]::Mouse($flags[0])
+    [ZaalisInput]::Mouse($flags[1])
   }
   [ZaalisInput]::Press($mods, $true)
   Result @{ok=$true}
@@ -785,19 +907,19 @@ if ($a.action -eq 'drag') {
   $steps = 16
   $pause = 25
   if ($a.duration) { $pause = [Math]::Max(5, [int]([double]$a.duration * 1000 / $steps)) }
-  [void][ZaalisInput]::SetCursorPos([int]$a.x,[int]$a.y)
+  [ZaalisInput]::MoveTo([int]$a.x,[int]$a.y)
   Start-Sleep -Milliseconds 60
-  [ZaalisInput]::mouse_event(0x02,0,0,0,[UIntPtr]::Zero)
+  [ZaalisInput]::Mouse(0x02)
   for ($i = 1; $i -le $steps; $i++) {
     Start-Sleep -Milliseconds $pause
-    [void][ZaalisInput]::SetCursorPos([int]([double]$a.x + ([double]$a.to_x - [double]$a.x) * $i / $steps), [int]([double]$a.y + ([double]$a.to_y - [double]$a.y) * $i / $steps))
+    [ZaalisInput]::MoveTo([int]([double]$a.x + ([double]$a.to_x - [double]$a.x) * $i / $steps), [int]([double]$a.y + ([double]$a.to_y - [double]$a.y) * $i / $steps))
   }
   Start-Sleep -Milliseconds 60
-  [ZaalisInput]::mouse_event(0x04,0,0,0,[UIntPtr]::Zero)
+  [ZaalisInput]::Mouse(0x04)
   Result @{ok=$true}
 }
 if ($a.action -eq 'scroll') {
-  if ($null -ne $a.x -and $null -ne $a.y) { [void][ZaalisInput]::SetCursorPos([int]$a.x,[int]$a.y); Start-Sleep -Milliseconds 40 }
+  if ($null -ne $a.x -and $null -ne $a.y) { [ZaalisInput]::MoveTo([int]$a.x,[int]$a.y); Start-Sleep -Milliseconds 40 }
   # dy > 0 goes down the page, dx > 0 to the right: the wheel's own sign is
   # the opposite for vertical scrolling.
   if ([int]$a.dy -ne 0) { [ZaalisInput]::Wheel((0 - [int]$a.dy), $false) }
@@ -843,12 +965,12 @@ if ($a.action -eq 'key' -or $a.action -eq 'hold_key') {
 if ($a.action -eq 'mouse_down' -or $a.action -eq 'mouse_up') {
   if ($null -ne $a.x -and $null -ne $a.y) {
     if ($a.action -eq 'mouse_up') { GuardPoint $a.x $a.y }
-    [void][ZaalisInput]::SetCursorPos([int]$a.x,[int]$a.y)
+    [ZaalisInput]::MoveTo([int]$a.x,[int]$a.y)
     Start-Sleep -Milliseconds 40
   }
   $flags = MouseFlags ([string]$a.button)
-  if ($a.action -eq 'mouse_down') { [ZaalisInput]::mouse_event($flags[0],0,0,0,[UIntPtr]::Zero) }
-  else { [ZaalisInput]::mouse_event($flags[1],0,0,0,[UIntPtr]::Zero) }
+  if ($a.action -eq 'mouse_down') { [ZaalisInput]::Mouse($flags[0]) }
+  else { [ZaalisInput]::Mouse($flags[1]) }
   Result @{ok=$true}
 }
 if ($a.action -eq 'cursor_position') {
@@ -899,7 +1021,7 @@ if ($a.action -eq 'observe' -or $a.action -eq 'inspect') {
   $signature = [ZaalisInput]::Signature($shot.bitmap)
   $shot.bitmap.Dispose()
   $title = ActiveTitle
-  $out = @{ok=$true;mime='image/png';target=$target;capture=$shot.capture;image_width=$shot.image_width;image_height=$shot.image_height;application=$title;displays=$displays;signature=$signature}
+  $out = @{ok=$true;mime='image/png';target=$target;capture=$shot.capture;image_width=$shot.image_width;image_height=$shot.image_height;application=$title;displays=$displays;signature=$signature;foreground=@{hwnd=([string][int64]$handle);pid=[ZaalisInput]::PidOf($handle);title=$title}}
   if ($a.include_image -ne $false) { $out.image = [Convert]::ToBase64String($png) }
   if ($a.action -eq 'inspect') {
     $out.ocr = @()
@@ -932,33 +1054,76 @@ Result @{ok=$false;error=('unsupported-action: ' + [string]$a.action)}
 }
 # Several gestures in one process: no PowerShell start-up nor C# compilation
 # between them, so a click-type-Enter sequence runs as fast as a person would.
+#
+# The active window is checked before each gesture: if it changed to an
+# unrelated application while nothing in the batch explains it (a click, Enter,
+# a Win/Alt/Ctrl chord or activate_app may open another window; typing, a
+# wait or scrolling may not), the batch stops instead of typing into the
+# wrong window. Dialogs, menus and other windows of the same application
+# always pass. expect_window is the window of the model's last capture.
+function ErrorText($e) {
+  $m = '' + $e.Exception.Message
+  if ($e.Exception.InnerException) { $m = '' + $e.Exception.InnerException.Message }
+  $i = $m.IndexOf('input-blocked')
+  if ($i -ge 0) { $m = $m.Substring($i) }
+  return $m
+}
 if ($a.action -eq 'batch') {
   $steps = @($a.actions)
   $outcomes = @()
   $okAll = $true
+  $notes = @()
+  $expected = [ZaalisInput]::GetForegroundWindow()
+  $expectedPid = [ZaalisInput]::PidOf($expected)
+  $mayChange = $false
+  if ($a.expect_window -and $steps.Count -gt 0 -and [string]$steps[0].action -ne 'activate_app') {
+    $want = [IntPtr][int64]([string]$a.expect_window)
+    if (-not [ZaalisInput]::Related($want, [ZaalisInput]::PidOf($want), $expected)) {
+      Result @{ok=$false;steps=@(@{ok=$false;error='foreground-changed';from=[ZaalisInput]::TitleOf($want);to=(ActiveTitle)})}
+    }
+  }
   $script:Batching = $true
   foreach ($step in $steps) {
     $a = $step
+    $name = [string]$step.action
     $script:StepResult = $null
-    if ([string]$step.action -eq 'wait') {
+    if (@('wait','cursor_position','clipboard_read','clipboard_write','activate_app') -notcontains $name) {
+      $now = [ZaalisInput]::GetForegroundWindow()
+      if (-not [ZaalisInput]::Related($expected, $expectedPid, $now)) {
+        if ($mayChange) {
+          $notes += ('fenetre active : ' + [ZaalisInput]::TitleOf($expected) + ' -> ' + [ZaalisInput]::TitleOf($now))
+          $expected = $now; $expectedPid = [ZaalisInput]::PidOf($now)
+        } else {
+          $outcomes += @{ok=$false;error='foreground-changed';from=[ZaalisInput]::TitleOf($expected);to=[ZaalisInput]::TitleOf($now)}
+          $okAll = $false
+          break
+        }
+      } elseif ($now -ne [IntPtr]::Zero) { $expected = $now }
+      $mayChange = $false
+    }
+    if ($name -eq 'wait') {
       $ms = 1000
       if ($step.seconds) { $ms = [int]([double]$step.seconds * 1000) }
       Start-Sleep -Milliseconds ([Math]::Max(50, [Math]::Min(10000, $ms)))
       $script:StepResult = @{ok=$true}
     } else {
-      try { Dispatch } catch { if ($null -eq $script:StepResult) { $script:StepResult = @{ok=$false;error=('' + $_.Exception.Message)} } }
+      try { Dispatch } catch { if ($null -eq $script:StepResult) { $script:StepResult = @{ok=$false;error=(ErrorText $_)} } }
     }
     $r = $script:StepResult
     if ($null -eq $r) { $r = @{ok=$false;error='no-result'} }
     $outcomes += $r
     if (-not $r.ok) { $okAll = $false; break }
+    $mods = @($step.modifiers)
+    $key = ([string]$step.key).ToLower()
+    if (@('click','double_click','triple_click','mouse_up') -contains $name -or ($name -eq 'key' -and (@('enter','return','escape','esc','win','windows') -contains $key -or $mods -contains 'win' -or $mods -contains 'alt' -or $mods -contains 'ctrl'))) { $mayChange = $true }
+    if ($name -eq 'activate_app') { $expected = [ZaalisInput]::GetForegroundWindow(); $expectedPid = [ZaalisInput]::PidOf($expected) }
     # Lets the application react before the next gesture.
     Start-Sleep -Milliseconds 60
   }
   $script:Batching = $false
-  Result @{ok=$okAll;steps=$outcomes}
+  Result @{ok=$okAll;steps=$outcomes;notes=$notes}
 }
-Dispatch
+try { Dispatch } catch { Result @{ok=$false;error=(ErrorText $_)} }
 `;
 
 let bridgeFile = null;
@@ -996,25 +1161,34 @@ function timeoutFor(action) {
   return Math.min(85000, 25000 + seconds(action) * 1000);
 }
 
-function call(action, overlayConfig) {
+// `options.signal`: a stop kills the PowerShell process at once, which cuts a
+// batch or a held key short (AutomationManager then releases what it held).
+function call(action, overlayConfig, options = {}) {
   if (process.platform !== 'win32') return Promise.resolve({ ok: false, error: 'unsupported-platform' });
   if (action && action.action === 'overlay_start') return Promise.resolve(startOverlay(overlayConfig || {}));
   if (action && action.action === 'overlay_stop') { stopOverlay(); return Promise.resolve({ ok: true }); }
+  const signal = options && options.signal;
+  if (signal && signal.aborted) return Promise.resolve({ ok: false, error: 'stopped' });
   const payload = Buffer.from(JSON.stringify(action || {}), 'utf8').toString('base64');
   let file;
   try { file = bridgeScriptFile(); } catch (error) { return Promise.resolve({ ok: false, error: `windows-computer-script: ${error.message}` }); }
   const timeout = timeoutFor(action);
   return new Promise((resolve) => {
-    execFile('powershell.exe', ['-NoProfile', '-Sta', '-ExecutionPolicy', 'Bypass', '-File', file], {
+    let aborted = false;
+    const child = execFile('powershell.exe', ['-NoProfile', '-Sta', '-ExecutionPolicy', 'Bypass', '-File', file], {
       env: { ...process.env, ZAALIS_COMPUTER_ACTION: payload },
       timeout, maxBuffer: 32 * 1024 * 1024, windowsHide: true,
     }, (error, stdout, stderr) => {
+      if (signal) signal.removeEventListener('abort', abort);
+      if (aborted) return resolve({ ok: false, error: 'stopped' });
       // A timeout kills PowerShell: say so, instead of the whole command line Node puts in its message.
       if (error && error.killed) return resolve({ ok: false, error: `timeout: the desktop did not answer within ${Math.round(timeout / 1000)} s; inspect again before retrying` });
       if (error) return resolve({ ok: false, error: (stderr || error.message || 'windows-computer-failed').slice(0, 1000) });
       try { resolve(JSON.parse(String(stdout || '').trim())); }
       catch { resolve({ ok: false, error: 'windows-computer-invalid-response' }); }
     });
+    function abort() { aborted = true; try { child.kill(); } catch {} }
+    if (signal) signal.addEventListener('abort', abort, { once: true });
   });
 }
 
@@ -1022,7 +1196,7 @@ function call(action, overlayConfig) {
 // secret d'arrêt une seule fois, et obtient un gestionnaire d'action utilisable
 // tel quel par AutomationManager.
 function createWindowsComputerAction({ port, secret }) {
-  return function windowsComputerAction(action) { return call(action, { port, secret }); };
+  return function windowsComputerAction(action, options) { return call(action, { port, secret }, options); };
 }
 
 module.exports = { call, createWindowsComputerAction, timeoutFor, BRIDGE_SCRIPT };

@@ -271,3 +271,112 @@ test('après une action, l’inspection dit si l’écran a vraiment changé', a
   const other = await manager.execute(s, { action: 'inspect', target: 'display' });
   assert.match(other.text, /pas de capture précédente de cette cible/);
 });
+
+test('Arrêter coupe le geste en cours, la pause, et appelle les gestionnaires d’arrêt', async () => {
+  const sent = [];
+  let cut = null;
+  const manager = new AutomationManager({
+    actionHandler: async (body, options = {}) => {
+      if (['status', 'overlay_start', 'overlay_stop'].includes(body.action)) return { ok: true, accessibility: true, screenRecording: true };
+      sent.push(body);
+      if (body.action !== 'hold_key') return { ok: true };
+      // A held key that only ends when the stop kills it.
+      return new Promise((resolve) => options.signal.addEventListener('abort', () => { cut = Date.now(); resolve({ ok: false, error: 'stopped' }); }, { once: true }));
+    },
+  });
+  const s = await manager.start({ userId: 'u', permissionMode: 'auto' });
+  const reasons = [];
+  manager.onStop(s, async (reason) => { await new Promise((resolve) => setTimeout(resolve, 30)); reasons.push(reason); });
+  const holding = manager.execute(s, { action: 'hold_key', key: 'w', modifiers: ['shift'], seconds: 10 });
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  const snapshot = await manager.stop(s, 'Arrêt test');
+  assert.equal(snapshot.state, 'stopped');
+  assert.deepEqual(reasons, ['Arrêt test']);
+  const held = await holding;
+  assert.equal(held.blocked, true);
+  assert.match(held.text, /arrêtée par l’utilisateur/);
+  assert.ok(cut, 'the gesture in flight was aborted');
+  // What the cut gesture held is released, and only that.
+  const release = sent.find((body) => body.action === 'release_inputs');
+  assert.deepEqual(release, { action: 'release_inputs', keys: ['shift', 'w'], buttons: [] });
+  // Nothing reaches the desktop any more.
+  const count = sent.length;
+  const after = await manager.execute(s, { action: 'click', x: 1, y: 1 });
+  assert.equal(after.blocked, true);
+  assert.equal(sent.length, count);
+  // A second stop waits for the first and changes nothing.
+  assert.equal((await manager.stop(s)).state, 'stopped');
+  assert.equal(reasons.length, 1);
+});
+
+test('une pause est interrompue par Arrêter et un bouton resté enfoncé est relâché', async () => {
+  const { manager, sent, session: s } = await session({});
+  await manager.execute(s, { action: 'mouse_down', x: 5, y: 5, button: 'right' });
+  const started = Date.now();
+  const waiting = manager.execute(s, { action: 'wait', seconds: 5 });
+  setTimeout(() => manager.stop(s), 50);
+  const waited = await waiting;
+  assert.ok(Date.now() - started < 1000);
+  assert.equal(waited.blocked, true);
+  assert.deepEqual(sent.find((body) => body.action === 'release_inputs'), { action: 'release_inputs', keys: [], buttons: ['right'] });
+});
+
+test('la fin normale d’un tour ne court-circuite pas un arrêt en cours', async () => {
+  const { manager, session: s } = await session({});
+  let release;
+  manager.onStop(s, () => new Promise((resolve) => { release = resolve; }));
+  const stopping = manager.stop(s);
+  await manager.complete(s);
+  assert.equal(s.state, 'stopping');
+  release();
+  await stopping;
+  assert.equal(s.state, 'stopped');
+  assert.equal(s.events.filter((event) => event.type === 'completed').length, 0);
+});
+
+test('confirmer quand même : en Auto, l’option garde les confirmations', async () => {
+  const manager = new AutomationManager({ actionHandler: async (body) => (body.action === 'status' ? { ok: true } : { ok: true }) });
+  const plain = await manager.start({ userId: 'u', permissionMode: 'auto' });
+  assert.equal((await manager.execute(plain, { action: 'type', text: 'mot de passe : hunter2' })).blocked, undefined);
+  await manager.complete(plain);
+  const sent = [];
+  const careful = new AutomationManager({ actionHandler: async (body) => { sent.push(body); return { ok: true }; } });
+  const s = await careful.start({ userId: 'u', permissionMode: 'bypass', confirmSensitive: true });
+  const asked = await careful.execute(s, { action: 'type', text: 'mot de passe : hunter2' });
+  assert.equal(asked.blocked, true);
+  assert.match(asked.text, /"confirm": true/);
+  await careful.execute(s, { action: 'click', x: 1, y: 1 });
+  assert.equal(sent.at(-1).guard, SENSITIVE_TARGET, 'irreversible buttons are vetted again');
+  assert.equal((await careful.execute(s, { action: 'type', text: 'mot de passe : hunter2', confirm: true })).blocked, undefined);
+  assert.equal(careful.snapshot().confirmSensitive, true);
+});
+
+test('un refus de Windows n’est jamais présenté comme un succès', async () => {
+  const { manager, session: s } = await session({
+    click: { ok: false, error: 'input-blocked: SendInput a insere 0/2 evenements (erreur Windows 5)' },
+    type: { ok: false, error: 'input-blocked-elevated', window: 'Gestionnaire des tâches' },
+  });
+  const click = await manager.execute(s, { action: 'click', x: 1, y: 1 });
+  assert.equal(click.error, true);
+  assert.match(click.text, /n’a PAS eu lieu/);
+  const typed = await manager.execute(s, { action: 'type', text: 'abc' });
+  assert.equal(typed.error, true);
+  assert.match(typed.text, /Gestionnaire des tâches.*administrateur/);
+});
+
+test('un batch vérifie la fenêtre de la dernière capture et s’arrête si elle change', async () => {
+  const shot = { ok: true, image: 'aW1n', target: 'active_window', capture: { x: 0, y: 0, width: 100, height: 100 }, image_width: 100, image_height: 100, foreground: { hwnd: '4242', pid: 7, title: 'Bloc-notes' } };
+  const { manager, sent, session: s } = await session({
+    inspect: shot,
+    batch: { ok: false, steps: [{ ok: true }, { ok: false, error: 'foreground-changed', from: 'Bloc-notes', to: 'Messagerie' }] },
+  });
+  await manager.execute(s, { action: 'inspect' });
+  const result = await manager.execute(s, { action: 'batch', actions: [{ action: 'click', x: 1, y: 1 }, { action: 'type', text: 'x' }] });
+  assert.equal(sent.at(-1).expect_window, '4242');
+  assert.equal(result.error, true);
+  assert.match(result.text, /1\/2 gestes.*« Bloc-notes » → « Messagerie »/);
+  // After a gesture the last capture is stale: no window is expected.
+  await manager.execute(s, { action: 'key', key: 'enter' });
+  await manager.execute(s, { action: 'batch', actions: [{ action: 'type', text: 'y' }] });
+  assert.equal(sent.at(-1).expect_window, undefined);
+});

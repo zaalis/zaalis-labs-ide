@@ -43,7 +43,7 @@ pub mod method;
 pub use envelope::{
     JsonRpcVersion, RpcError, RpcId, RpcMessage, RpcNotification, RpcRequest, RpcResponse,
 };
-pub use event::{AgentReport, Event, EventFrame, EventKind, ToolOutcome, ToolProgress};
+pub use event::{AgentReport, Event, EventFrame, EventKind, ToolOutcome, ToolProgress, ToolTiming};
 pub use method::{
     AgentAddParams, AgentRemoveParams, AgentResult, AgentSpec, AgentUpdateParams,
     BudgetExtendParams, CheckpointRestoreParams, ClientMethod, HealthResult, HistoryMessage,

@@ -92,7 +92,10 @@ fn computer_schema() -> Value {
         "seconds":{"type":"number","minimum":0.1,"maximum":10},
         "duration":{"type":"number"},"path":{"type":"string"},
         "include_image":{"type":"boolean"},"include_ui":{"type":"boolean"},"include_ocr":{"type":"boolean"},
-        "max_elements":{"type":"integer"},"max_dimension":{"type":"integer"}
+        "max_elements":{"type":"integer"},"max_dimension":{"type":"integer"},
+        // The bridge asks for "confirm": true once the user agreed to a
+        // sensitive or irreversible step: the schema must let the model send it.
+        "confirm":{"type":"boolean","description":"true uniquement après accord explicite de l'utilisateur pour une action sensible refusée"}
     });
     let mut step = properties.clone();
     step["action"] = json!({"type":"string","enum":step_actions});
@@ -224,6 +227,9 @@ mod tests {
         assert!(step_actions.iter().any(|value| value == "click"));
         assert!(!step_actions.iter().any(|value| value == "batch" || value == "inspect"));
         assert!(step["properties"].get("target").is_none());
+        // A refused sensitive action is resent with confirm: true, alone or in a batch step.
+        assert_eq!(schema["properties"]["confirm"]["type"], "boolean");
+        assert_eq!(step["properties"]["confirm"]["type"], "boolean");
     }
 
     #[test]

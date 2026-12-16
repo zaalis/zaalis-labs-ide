@@ -193,6 +193,21 @@ pub enum Event {
         /// Roll-up across every agent in the session.
         session_total: Usage,
     },
+    /// Timing of one model round, to measure a turn: the wait for the model
+    /// (and for its first token), the time spent in the tools that round
+    /// called, and the images those tools handed to the next request.
+    RoundTimed {
+        agent_id: AgentId,
+        round: u32,
+        model_ms: u64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        first_token_ms: Option<u64>,
+        tools_ms: u64,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        tools: Vec<ToolTiming>,
+        images: u32,
+        image_bytes: u64,
+    },
 
     // ── Failures ─────────────────────────────────────────────────────────
     /// A provider failed. Scoped to the provider, not the session: agents on
@@ -262,6 +277,7 @@ impl Event {
             | Event::DiffAvailable { agent_id, .. }
             | Event::AgentActivityUpdated { agent_id, .. }
             | Event::AgentModelSwitched { agent_id, .. }
+            | Event::RoundTimed { agent_id, .. }
             | Event::MergeQueued { agent_id, .. }
             | Event::MergeCompleted { agent_id, .. } => Some(agent_id.clone()),
             Event::SegmentStarted { segment } => Some(segment.agent_id.clone()),
@@ -299,6 +315,7 @@ impl Event {
             Event::DiffAvailable { .. } => "diff_available",
             Event::CheckpointCreated { .. } => "checkpoint_created",
             Event::UsageUpdated { .. } => "usage_updated",
+            Event::RoundTimed { .. } => "round_timed",
             Event::ProviderError { .. } => "provider_error",
             Event::SessionError { .. } => "session_error",
             Event::StreamLagged { .. } => "stream_lagged",
@@ -313,6 +330,14 @@ impl Event {
             Event::MergeCompleted { .. } => "merge_completed",
         }
     }
+}
+
+/// How long one tool call of a round took.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ToolTiming {
+    pub name: String,
+    pub ms: u64,
+    pub ok: bool,
 }
 
 /// Intermediate output from a running tool.
@@ -620,6 +645,16 @@ mod tests {
                 agent_id: None,
                 usage: Usage::default(),
                 session_total: Usage::default(),
+            },
+            Event::RoundTimed {
+                agent_id: AgentId::new(),
+                round: 2,
+                model_ms: 1_200,
+                first_token_ms: Some(300),
+                tools_ms: 450,
+                tools: vec![ToolTiming { name: "computer".into(), ms: 450, ok: true }],
+                images: 1,
+                image_bytes: 180_000,
             },
             Event::ProviderError {
                 provider: ProviderId::Mistral,

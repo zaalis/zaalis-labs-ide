@@ -1,0 +1,1091 @@
+{
+  "label": "lot0-baseline",
+  "date": "2026-12-16T08:16:53.113Z",
+  "runs": 3,
+  "pilot": "scripté (sans modèle)",
+  "successRate": 1,
+  "summary": [
+    {
+      "task": "app_validate",
+      "runs": 3,
+      "success": 3,
+      "medianWallMs": 2803,
+      "medianRounds": 4,
+      "medianToolsMs": 2246,
+      "medianImageKB": 133
+    },
+    {
+      "task": "app_add_name",
+      "runs": 3,
+      "success": 3,
+      "medianWallMs": 3991,
+      "medianRounds": 6,
+      "medianToolsMs": 3503,
+      "medianImageKB": 134
+    },
+    {
+      "task": "app_options",
+      "runs": 3,
+      "success": 3,
+      "medianWallMs": 4051,
+      "medianRounds": 6,
+      "medianToolsMs": 3548,
+      "medianImageKB": 200
+    },
+    {
+      "task": "app_scroll_select",
+      "runs": 3,
+      "success": 3,
+      "medianWallMs": 3757,
+      "medianRounds": 6,
+      "medianToolsMs": 3270,
+      "medianImageKB": 203
+    },
+    {
+      "task": "app_shortcut",
+      "runs": 3,
+      "success": 3,
+      "medianWallMs": 2443,
+      "medianRounds": 4,
+      "medianToolsMs": 1973,
+      "medianImageKB": 132
+    },
+    {
+      "task": "app_menu",
+      "runs": 3,
+      "success": 3,
+      "medianWallMs": 3791,
+      "medianRounds": 6,
+      "medianToolsMs": 3296,
+      "medianImageKB": 202
+    },
+    {
+      "task": "app_form_batch",
+      "runs": 3,
+      "success": 3,
+      "medianWallMs": 3176,
+      "medianRounds": 4,
+      "medianToolsMs": 2708,
+      "medianImageKB": 137
+    },
+    {
+      "task": "app_drag",
+      "runs": 3,
+      "success": 3,
+      "medianWallMs": 3217,
+      "medianRounds": 4,
+      "medianToolsMs": 2732,
+      "medianImageKB": 132
+    },
+    {
+      "task": "app_dialog_batch",
+      "runs": 3,
+      "success": 3,
+      "medianWallMs": 3515,
+      "medianRounds": 4,
+      "medianToolsMs": 2961,
+      "medianImageKB": 133
+    },
+    {
+      "task": "calc_multiply",
+      "runs": 3,
+      "success": 3,
+      "medianWallMs": 2660,
+      "medianRounds": 4,
+      "medianToolsMs": 2170,
+      "medianImageKB": 50
+    }
+  ],
+  "results": [
+    {
+      "task": "app_validate",
+      "run": 0,
+      "ok": true,
+      "wallMs": 3493,
+      "modelRounds": 4,
+      "checksSkipped": 0,
+      "modelMs": 21,
+      "toolsMs": 2246,
+      "actions": [
+        {
+          "action": "inspect",
+          "ms": 836,
+          "imageBytes": 67788
+        },
+        {
+          "action": "click",
+          "ms": 561,
+          "imageBytes": 0
+        },
+        {
+          "action": "inspect",
+          "ms": 845,
+          "imageBytes": 68301
+        }
+      ],
+      "imageBytes": 136089,
+      "failure": null
+    },
+    {
+      "task": "app_validate",
+      "run": 1,
+      "ok": true,
+      "wallMs": 2476,
+      "modelRounds": 4,
+      "checksSkipped": 0,
+      "modelMs": 14,
+      "toolsMs": 2002,
+      "actions": [
+        {
+          "action": "inspect",
+          "ms": 723,
+          "imageBytes": 67629
+        },
+        {
+          "action": "click",
+          "ms": 493,
+          "imageBytes": 0
+        },
+        {
+          "action": "inspect",
+          "ms": 758,
+          "imageBytes": 68322
+        }
+      ],
+      "imageBytes": 135951,
+      "failure": null
+    },
+    {
+      "task": "app_validate",
+      "run": 2,
+      "ok": true,
+      "wallMs": 2803,
+      "modelRounds": 4,
+      "checksSkipped": 0,
+      "modelMs": 20,
+      "toolsMs": 2264,
+      "actions": [
+        {
+          "action": "inspect",
+          "ms": 908,
+          "imageBytes": 67620
+        },
+        {
+          "action": "click",
+          "ms": 549,
+          "imageBytes": 0
+        },
+        {
+          "action": "inspect",
+          "ms": 802,
+          "imageBytes": 68316
+        }
+      ],
+      "imageBytes": 135936,
+      "failure": null
+    },
+    {
+      "task": "app_add_name",
+      "run": 0,
+      "ok": true,
+      "wallMs": 4227,
+      "modelRounds": 6,
+      "checksSkipped": 0,
+      "modelMs": 21,
+      "toolsMs": 3574,
+      "actions": [
+        {
+          "action": "inspect",
+          "ms": 1053,
+          "imageBytes": 67605
+        },
+        {
+          "action": "click",
+          "ms": 694,
+          "imageBytes": 0
+        },
+        {
+          "action": "type",
+          "ms": 495,
+          "imageBytes": 0
+        },
+        {
+          "action": "click",
+          "ms": 523,
+          "imageBytes": 0
+        },
+        {
+          "action": "inspect",
+          "ms": 804,
+          "imageBytes": 68982
+        }
+      ],
+      "imageBytes": 136587,
+      "failure": null
+    },
+    {
+      "task": "app_add_name",
+      "run": 1,
+      "ok": true,
+      "wallMs": 3503,
+      "modelRounds": 6,
+      "checksSkipped": 0,
+      "modelMs": 20,
+      "toolsMs": 2993,
+      "actions": [
+        {
+          "action": "inspect",
+          "ms": 731,
+          "imageBytes": 67782
+        },
+        {
+          "action": "click",
+          "ms": 492,
+          "imageBytes": 0
+        },
+        {
+          "action": "type",
+          "ms": 492,
+          "imageBytes": 0
+        },
+        {
+          "action": "click",
+          "ms": 488,
+          "imageBytes": 0
+        },
+        {
+          "action": "inspect",
+          "ms": 784,
+          "imageBytes": 68997
+        }
+      ],
+      "imageBytes": 136779,
+      "failure": null
+    },
+    {
+      "task": "app_add_name",
+      "run": 2,
+      "ok": true,
+      "wallMs": 3991,
+      "modelRounds": 6,
+      "checksSkipped": 0,
+      "modelMs": 24,
+      "toolsMs": 3503,
+      "actions": [
+        {
+          "action": "inspect",
+          "ms": 920,
+          "imageBytes": 67806
+        },
+        {
+          "action": "click",
+          "ms": 606,
+          "imageBytes": 0
+        },
+        {
+          "action": "type",
+          "ms": 578,
+          "imageBytes": 0
+        },
+        {
+          "action": "click",
+          "ms": 526,
+          "imageBytes": 0
+        },
+        {
+          "action": "inspect",
+          "ms": 869,
+          "imageBytes": 69021
+        }
+      ],
+      "imageBytes": 136827,
+      "failure": null
+    },
+    {
+      "task": "app_options",
+      "run": 0,
+      "ok": true,
+      "wallMs": 4051,
+      "modelRounds": 6,
+      "checksSkipped": 0,
+      "modelMs": 22,
+      "toolsMs": 3548,
+      "actions": [
+        {
+          "action": "inspect",
+          "ms": 769,
+          "imageBytes": 67770
+        },
+        {
+          "action": "click",
+          "ms": 499,
+          "imageBytes": 0
+        },
+        {
+          "action": "inspect",
+          "ms": 909,
+          "imageBytes": 67839
+        },
+        {
+          "action": "click",
+          "ms": 580,
+          "imageBytes": 0
+        },
+        {
+          "action": "inspect",
+          "ms": 759,
+          "imageBytes": 68979
+        }
+      ],
+      "imageBytes": 204588,
+      "failure": null
+    },
+    {
+      "task": "app_options",
+      "run": 1,
+      "ok": true,
+      "wallMs": 3753,
+      "modelRounds": 6,
+      "checksSkipped": 0,
+      "modelMs": 19,
+      "toolsMs": 3270,
+      "actions": [
+        {
+          "action": "inspect",
+          "ms": 729,
+          "imageBytes": 68061
+        },
+        {
+          "action": "click",
+          "ms": 506,
+          "imageBytes": 0
+        },
+        {
+          "action": "inspect",
+          "ms": 784,
+          "imageBytes": 67881
+        },
+        {
+          "action": "click",
+          "ms": 503,
+          "imageBytes": 0
+        },
+        {
+          "action": "inspect",
+          "ms": 746,
+          "imageBytes": 69018
+        }
+      ],
+      "imageBytes": 204960,
+      "failure": null
+    },
+    {
+      "task": "app_options",
+      "run": 2,
+      "ok": true,
+      "wallMs": 4929,
+      "modelRounds": 6,
+      "checksSkipped": 0,
+      "modelMs": 21,
+      "toolsMs": 4081,
+      "actions": [
+        {
+          "action": "inspect",
+          "ms": 1278,
+          "imageBytes": 68052
+        },
+        {
+          "action": "click",
+          "ms": 621,
+          "imageBytes": 0
+        },
+        {
+          "action": "inspect",
+          "ms": 818,
+          "imageBytes": 67869
+        },
+        {
+          "action": "click",
+          "ms": 489,
+          "imageBytes": 0
+        },
+        {
+          "action": "inspect",
+          "ms": 871,
+          "imageBytes": 69006
+        }
+      ],
+      "imageBytes": 204927,
+      "failure": null
+    },
+    {
+      "task": "app_scroll_select",
+      "run": 0,
+      "ok": true,
+      "wallMs": 3881,
+      "modelRounds": 6,
+      "checksSkipped": 0,
+      "modelMs": 19,
+      "toolsMs": 3352,
+      "actions": [
+        {
+          "action": "inspect",
+          "ms": 846,
+          "imageBytes": 68112
+        },
+        {
+          "action": "scroll",
+          "ms": 478,
+          "imageBytes": 0
+        },
+        {
+          "action": "inspect",
+          "ms": 735,
+          "imageBytes": 70329
+        },
+        {
+          "action": "click",
+          "ms": 504,
+          "imageBytes": 0
+        },
+        {
+          "action": "inspect",
+          "ms": 764,
+          "imageBytes": 70350
+        }
+      ],
+      "imageBytes": 208791,
+      "failure": null
+    },
+    {
+      "task": "app_scroll_select",
+      "run": 1,
+      "ok": true,
+      "wallMs": 3757,
+      "modelRounds": 6,
+      "checksSkipped": 0,
+      "modelMs": 18,
+      "toolsMs": 3270,
+      "actions": [
+        {
+          "action": "inspect",
+          "ms": 724,
+          "imageBytes": 67650
+        },
+        {
+          "action": "scroll",
+          "ms": 480,
+          "imageBytes": 0
+        },
+        {
+          "action": "inspect",
+          "ms": 767,
+          "imageBytes": 70296
+        },
+        {
+          "action": "click",
+          "ms": 501,
+          "imageBytes": 0
+        },
+        {
+          "action": "inspect",
+          "ms": 758,
+          "imageBytes": 70314
+        }
+      ],
+      "imageBytes": 208260,
+      "failure": null
+    },
+    {
+      "task": "app_scroll_select",
+      "run": 2,
+      "ok": true,
+      "wallMs": 3742,
+      "modelRounds": 6,
+      "checksSkipped": 0,
+      "modelMs": 18,
+      "toolsMs": 3254,
+      "actions": [
+        {
+          "action": "inspect",
+          "ms": 717,
+          "imageBytes": 67644
+        },
+        {
+          "action": "scroll",
+          "ms": 490,
+          "imageBytes": 0
+        },
+        {
+          "action": "inspect",
+          "ms": 769,
+          "imageBytes": 70290
+        },
+        {
+          "action": "click",
+          "ms": 519,
+          "imageBytes": 0
+        },
+        {
+          "action": "inspect",
+          "ms": 753,
+          "imageBytes": 70311
+        }
+      ],
+      "imageBytes": 208245,
+      "failure": null
+    },
+    {
+      "task": "app_shortcut",
+      "run": 0,
+      "ok": true,
+      "wallMs": 2419,
+      "modelRounds": 4,
+      "checksSkipped": 0,
+      "modelMs": 13,
+      "toolsMs": 1933,
+      "actions": [
+        {
+          "action": "inspect",
+          "ms": 703,
+          "imageBytes": 67662
+        },
+        {
+          "action": "key",
+          "ms": 469,
+          "imageBytes": 0
+        },
+        {
+          "action": "inspect",
+          "ms": 759,
+          "imageBytes": 67554
+        }
+      ],
+      "imageBytes": 135216,
+      "failure": null
+    },
+    {
+      "task": "app_shortcut",
+      "run": 1,
+      "ok": true,
+      "wallMs": 2443,
+      "modelRounds": 4,
+      "checksSkipped": 0,
+      "modelMs": 12,
+      "toolsMs": 1980,
+      "actions": [
+        {
+          "action": "inspect",
+          "ms": 716,
+          "imageBytes": 67656
+        },
+        {
+          "action": "key",
+          "ms": 488,
+          "imageBytes": 0
+        },
+        {
+          "action": "inspect",
+          "ms": 773,
+          "imageBytes": 67548
+        }
+      ],
+      "imageBytes": 135204,
+      "failure": null
+    },
+    {
+      "task": "app_shortcut",
+      "run": 2,
+      "ok": true,
+      "wallMs": 2484,
+      "modelRounds": 4,
+      "checksSkipped": 0,
+      "modelMs": 12,
+      "toolsMs": 1973,
+      "actions": [
+        {
+          "action": "inspect",
+          "ms": 741,
+          "imageBytes": 67659
+        },
+        {
+          "action": "key",
+          "ms": 476,
+          "imageBytes": 0
+        },
+        {
+          "action": "inspect",
+          "ms": 753,
+          "imageBytes": 67548
+        }
+      ],
+      "imageBytes": 135207,
+      "failure": null
+    },
+    {
+      "task": "app_menu",
+      "run": 0,
+      "ok": true,
+      "wallMs": 3791,
+      "modelRounds": 6,
+      "checksSkipped": 0,
+      "modelMs": 20,
+      "toolsMs": 3296,
+      "actions": [
+        {
+          "action": "inspect",
+          "ms": 726,
+          "imageBytes": 67665
+        },
+        {
+          "action": "click",
+          "ms": 510,
+          "imageBytes": 0
+        },
+        {
+          "action": "inspect",
+          "ms": 769,
+          "imageBytes": 70527
+        },
+        {
+          "action": "click",
+          "ms": 499,
+          "imageBytes": 0
+        },
+        {
+          "action": "inspect",
+          "ms": 762,
+          "imageBytes": 68637
+        }
+      ],
+      "imageBytes": 206829,
+      "failure": null
+    },
+    {
+      "task": "app_menu",
+      "run": 1,
+      "ok": true,
+      "wallMs": 4702,
+      "modelRounds": 6,
+      "checksSkipped": 0,
+      "modelMs": 28,
+      "toolsMs": 4198,
+      "actions": [
+        {
+          "action": "inspect",
+          "ms": 1079,
+          "imageBytes": 67647
+        },
+        {
+          "action": "click",
+          "ms": 899,
+          "imageBytes": 0
+        },
+        {
+          "action": "inspect",
+          "ms": 864,
+          "imageBytes": 70509
+        },
+        {
+          "action": "click",
+          "ms": 589,
+          "imageBytes": 0
+        },
+        {
+          "action": "inspect",
+          "ms": 762,
+          "imageBytes": 68622
+        }
+      ],
+      "imageBytes": 206778,
+      "failure": null
+    },
+    {
+      "task": "app_menu",
+      "run": 2,
+      "ok": true,
+      "wallMs": 3735,
+      "modelRounds": 6,
+      "checksSkipped": 0,
+      "modelMs": 19,
+      "toolsMs": 3249,
+      "actions": [
+        {
+          "action": "inspect",
+          "ms": 724,
+          "imageBytes": 67692
+        },
+        {
+          "action": "click",
+          "ms": 501,
+          "imageBytes": 0
+        },
+        {
+          "action": "inspect",
+          "ms": 757,
+          "imageBytes": 70554
+        },
+        {
+          "action": "click",
+          "ms": 505,
+          "imageBytes": 0
+        },
+        {
+          "action": "inspect",
+          "ms": 756,
+          "imageBytes": 68667
+        }
+      ],
+      "imageBytes": 206913,
+      "failure": null
+    },
+    {
+      "task": "app_form_batch",
+      "run": 0,
+      "ok": true,
+      "wallMs": 3004,
+      "modelRounds": 4,
+      "checksSkipped": 0,
+      "modelMs": 12,
+      "toolsMs": 2504,
+      "actions": [
+        {
+          "action": "inspect",
+          "ms": 778,
+          "imageBytes": 67677
+        },
+        {
+          "action": "batch",
+          "ms": 948,
+          "imageBytes": 0
+        },
+        {
+          "action": "inspect",
+          "ms": 774,
+          "imageBytes": 72723
+        }
+      ],
+      "imageBytes": 140400,
+      "failure": null
+    },
+    {
+      "task": "app_form_batch",
+      "run": 1,
+      "ok": true,
+      "wallMs": 3176,
+      "modelRounds": 4,
+      "checksSkipped": 0,
+      "modelMs": 13,
+      "toolsMs": 2708,
+      "actions": [
+        {
+          "action": "inspect",
+          "ms": 724,
+          "imageBytes": 67746
+        },
+        {
+          "action": "batch",
+          "ms": 1096,
+          "imageBytes": 0
+        },
+        {
+          "action": "inspect",
+          "ms": 883,
+          "imageBytes": 72672
+        }
+      ],
+      "imageBytes": 140418,
+      "failure": null
+    },
+    {
+      "task": "app_form_batch",
+      "run": 2,
+      "ok": true,
+      "wallMs": 3776,
+      "modelRounds": 4,
+      "checksSkipped": 0,
+      "modelMs": 16,
+      "toolsMs": 3168,
+      "actions": [
+        {
+          "action": "inspect",
+          "ms": 1046,
+          "imageBytes": 67719
+        },
+        {
+          "action": "batch",
+          "ms": 1105,
+          "imageBytes": 0
+        },
+        {
+          "action": "inspect",
+          "ms": 1012,
+          "imageBytes": 72651
+        }
+      ],
+      "imageBytes": 140370,
+      "failure": null
+    },
+    {
+      "task": "app_drag",
+      "run": 0,
+      "ok": true,
+      "wallMs": 3217,
+      "modelRounds": 4,
+      "checksSkipped": 0,
+      "modelMs": 13,
+      "toolsMs": 2732,
+      "actions": [
+        {
+          "action": "inspect",
+          "ms": 768,
+          "imageBytes": 67704
+        },
+        {
+          "action": "drag",
+          "ms": 1121,
+          "imageBytes": 0
+        },
+        {
+          "action": "inspect",
+          "ms": 840,
+          "imageBytes": 66969
+        }
+      ],
+      "imageBytes": 134673,
+      "failure": null
+    },
+    {
+      "task": "app_drag",
+      "run": 1,
+      "ok": true,
+      "wallMs": 3048,
+      "modelRounds": 4,
+      "checksSkipped": 0,
+      "modelMs": 12,
+      "toolsMs": 2574,
+      "actions": [
+        {
+          "action": "inspect",
+          "ms": 711,
+          "imageBytes": 67677
+        },
+        {
+          "action": "drag",
+          "ms": 1075,
+          "imageBytes": 0
+        },
+        {
+          "action": "inspect",
+          "ms": 784,
+          "imageBytes": 66987
+        }
+      ],
+      "imageBytes": 134664,
+      "failure": null
+    },
+    {
+      "task": "app_drag",
+      "run": 2,
+      "ok": true,
+      "wallMs": 3307,
+      "modelRounds": 4,
+      "checksSkipped": 0,
+      "modelMs": 19,
+      "toolsMs": 2833,
+      "actions": [
+        {
+          "action": "inspect",
+          "ms": 799,
+          "imageBytes": 67686
+        },
+        {
+          "action": "drag",
+          "ms": 1091,
+          "imageBytes": 0
+        },
+        {
+          "action": "inspect",
+          "ms": 939,
+          "imageBytes": 66996
+        }
+      ],
+      "imageBytes": 134682,
+      "failure": null
+    },
+    {
+      "task": "app_dialog_batch",
+      "run": 0,
+      "ok": true,
+      "wallMs": 3553,
+      "modelRounds": 4,
+      "checksSkipped": 0,
+      "modelMs": 12,
+      "toolsMs": 2961,
+      "actions": [
+        {
+          "action": "inspect",
+          "ms": 738,
+          "imageBytes": 67674
+        },
+        {
+          "action": "batch",
+          "ms": 1342,
+          "imageBytes": 0
+        },
+        {
+          "action": "inspect",
+          "ms": 877,
+          "imageBytes": 68712
+        }
+      ],
+      "imageBytes": 136386,
+      "failure": null
+    },
+    {
+      "task": "app_dialog_batch",
+      "run": 1,
+      "ok": true,
+      "wallMs": 3267,
+      "modelRounds": 4,
+      "checksSkipped": 0,
+      "modelMs": 12,
+      "toolsMs": 2797,
+      "actions": [
+        {
+          "action": "inspect",
+          "ms": 726,
+          "imageBytes": 67887
+        },
+        {
+          "action": "batch",
+          "ms": 1280,
+          "imageBytes": 0
+        },
+        {
+          "action": "inspect",
+          "ms": 787,
+          "imageBytes": 68724
+        }
+      ],
+      "imageBytes": 136611,
+      "failure": null
+    },
+    {
+      "task": "app_dialog_batch",
+      "run": 2,
+      "ok": true,
+      "wallMs": 3515,
+      "modelRounds": 4,
+      "checksSkipped": 0,
+      "modelMs": 14,
+      "toolsMs": 3032,
+      "actions": [
+        {
+          "action": "inspect",
+          "ms": 811,
+          "imageBytes": 67860
+        },
+        {
+          "action": "batch",
+          "ms": 1347,
+          "imageBytes": 0
+        },
+        {
+          "action": "inspect",
+          "ms": 869,
+          "imageBytes": 68697
+        }
+      ],
+      "imageBytes": 136557,
+      "failure": null
+    },
+    {
+      "task": "calc_multiply",
+      "run": 0,
+      "ok": true,
+      "wallMs": 2660,
+      "modelRounds": 4,
+      "checksSkipped": 0,
+      "modelMs": 11,
+      "toolsMs": 2153,
+      "actions": [
+        {
+          "action": "inspect",
+          "ms": 821,
+          "imageBytes": 24822
+        },
+        {
+          "action": "type",
+          "ms": 537,
+          "imageBytes": 0
+        },
+        {
+          "action": "inspect",
+          "ms": 791,
+          "imageBytes": 26364
+        }
+      ],
+      "imageBytes": 51186,
+      "failure": null
+    },
+    {
+      "task": "calc_multiply",
+      "run": 1,
+      "ok": true,
+      "wallMs": 2657,
+      "modelRounds": 4,
+      "checksSkipped": 0,
+      "modelMs": 13,
+      "toolsMs": 2170,
+      "actions": [
+        {
+          "action": "inspect",
+          "ms": 758,
+          "imageBytes": 24822
+        },
+        {
+          "action": "type",
+          "ms": 500,
+          "imageBytes": 0
+        },
+        {
+          "action": "inspect",
+          "ms": 909,
+          "imageBytes": 26364
+        }
+      ],
+      "imageBytes": 51186,
+      "failure": null
+    },
+    {
+      "task": "calc_multiply",
+      "run": 2,
+      "ok": true,
+      "wallMs": 3163,
+      "modelRounds": 4,
+      "checksSkipped": 0,
+      "modelMs": 16,
+      "toolsMs": 2529,
+      "actions": [
+        {
+          "action": "inspect",
+          "ms": 1079,
+          "imageBytes": 24822
+        },
+        {
+          "action": "type",
+          "ms": 663,
+          "imageBytes": 0
+        },
+        {
+          "action": "inspect",
+          "ms": 783,
+          "imageBytes": 26364
+        }
+      ],
+      "imageBytes": 51186,
+      "failure": null
+    }
+  ]
+}

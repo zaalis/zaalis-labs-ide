@@ -255,7 +255,12 @@ class RustAgentBridge {
     // (builds, dev servers). Remembered so the activity pane can list and stop them.
     this.knownSessions = new Map();
     this.skillRevisions = new Map();
+    // The cancellation sent for an aborted turn, by its abort signal: whoever
+    // aborted (the computer stop) waits until the core has it.
+    this.cancellations = new WeakMap();
   }
+
+  cancelled(signal) { return (signal && this.cancellations.get(signal)) || Promise.resolve(); }
 
   status() { return { enabled: this.enabled, available: !!this.executable, executable: this.executable ? path.basename(this.executable) : '' }; }
 
@@ -428,6 +433,8 @@ class RustAgentBridge {
     const reasoning = new Map();
     const startedTools = new Map();
     const toolResults = [];
+    // Per round: time waiting for the model, time in tools, images sent.
+    const timings = [];
     let usage = null;
     // Exact provider-reported figures only: the session total before this
     // prompt (to isolate the turn) and the lead's last measured context.
@@ -484,12 +491,28 @@ class RustAgentBridge {
         leadUsage = frame.usage;
         if (leadUsage.context_tokens) onEvent({ type: 'context_measured', sessionId, tokens: leadUsage.context_tokens, compactions: leadUsage.context_compactions || 0 });
       }
+      if (frame.type === EVENTS.ROUND_TIMED) timings.push({ agentId: agent, round: frame.round, modelMs: frame.model_ms, firstTokenMs: frame.first_token_ms ?? null,
+        toolsMs: frame.tools_ms, tools: frame.tools || [], images: frame.images || 0, imageBytes: frame.image_bytes || 0 });
       if (frame.type === EVENTS.TURN_COMPLETED) { usage = frame.usage || usage; finish(); }
       onEvent({ type: 'rust_event', event: frame });
     });
     let abortHandler = null;
     if (options.signal) {
-      abortHandler = () => { client.request(METHODS.SESSION_CANCEL, { session_id: sessionId }).catch(() => {}); };
+      // Background processes already running before this turn are not its
+      // own: a stop of the turn leaves them alone.
+      let before = null;
+      try { before = new Set(((await client.request('process.list', { session_id: sessionId })).processes || []).map((item) => String(item.process_id))); } catch {}
+      abortHandler = () => {
+        const reason = options.signal.reason;
+        const done = client.request(METHODS.SESSION_CANCEL, { session_id: sessionId }).catch(() => {}).then(async () => {
+          if (!reason || !reason.killTurnProcesses || !before) return;
+          const list = await client.request('process.list', { session_id: sessionId }).catch(() => ({ processes: [] }));
+          for (const item of list.processes || []) {
+            if (item.running && !before.has(String(item.process_id))) await client.request('process.kill', { session_id: sessionId, process_id: String(item.process_id) }).catch(() => {});
+          }
+        });
+        this.cancellations.set(options.signal, done);
+      };
       if (options.signal.aborted) abortHandler(); else options.signal.addEventListener('abort', abortHandler, { once: true });
     }
     try {
@@ -516,6 +539,7 @@ class RustAgentBridge {
           turnOutput: Math.max(0, Number(usage.output_tokens || 0) - baseline.output),
         } : null,
         toolResults,
+        timings,
         sessionId,
         ...(failure && !text.get(leadId) ? { error: failure } : {})
       };
