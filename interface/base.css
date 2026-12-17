@@ -874,6 +874,16 @@ input,select,textarea{font-family:inherit;color:inherit;}
 .mode-select-btn.orange:hover {
     background: rgba(249, 115, 22, 0.15) !important;
 }
+/* "Ignorer les permissions": red, never mistaken for the orange autonomous mode. */
+.mode-select-btn.red {
+    color: #ef4444 !important;
+    border-color: rgba(239, 68, 68, 0.5) !important;
+    background: rgba(239, 68, 68, 0.1) !important;
+}
+.mode-select-btn.red:hover { background: rgba(239, 68, 68, 0.18) !important; }
+.mode-item[data-perm="bypass"] .mode-item-icon { color: #ef4444; }
+.mode-item[data-perm="bypass"] .mode-item-title { color: #ef4444; }
+.mode-item.active[data-perm="bypass"] { background: rgba(239, 68, 68, 0.15); }
 .mode-dropdown {
     display: none;
     position: absolute;

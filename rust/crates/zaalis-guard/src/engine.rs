@@ -397,12 +397,16 @@ impl Guard {
         //     runs every command, edit, MCP call, VM and desktop action on its
         //     own. The only prompts left are guard rails against wrecking the
         //     machine itself or leaking private keys — never ordinary work.
+        //     "Ignorer les permissions" (bypass) asks nothing at all: the user
+        //     accepted the full-access warning before choosing it.
         if matches!(permissions.mode, PermissionMode::Auto | PermissionMode::Bypass) {
-            if let Some(why) = catastrophic(request, analysis) {
-                return Decision::Ask {
-                    reason: DecisionReason::RiskyCommand,
-                    summary: format!("{target} — {why}"),
-                };
+            if permissions.mode == PermissionMode::Auto {
+                if let Some(why) = catastrophic(request, analysis) {
+                    return Decision::Ask {
+                        reason: DecisionReason::RiskyCommand,
+                        summary: format!("{target} — {why}"),
+                    };
+                }
             }
             return Decision::Allow {
                 reason: DecisionReason::ModeAuto,
@@ -1094,14 +1098,15 @@ mod tests {
     }
 
     #[test]
-    fn bypass_still_asks_before_wiping_the_profile() {
-        let evaluation = evaluate(
-            PermissionMode::Bypass,
-            &request(AccessKind::Execute, "rm -rf ~/Documents"),
+    fn only_autonomous_mode_asks_before_wiping_the_profile() {
+        let wipe = request(AccessKind::Execute, "rm -rf ~/Documents");
+        assert!(
+            evaluate(PermissionMode::Auto, &wipe).needs_prompt(),
+            "effacer un dossier personnel demande confirmation en mode autonome"
         );
         assert!(
-            evaluation.needs_prompt(),
-            "effacer un dossier personnel demande confirmation même en bypass"
+            evaluate(PermissionMode::Bypass, &wipe).is_allow(),
+            "« Ignorer les permissions » ne demande rien"
         );
         assert!(evaluate(PermissionMode::Bypass, &request(AccessKind::Execute, "rm -rf build")).is_allow());
     }

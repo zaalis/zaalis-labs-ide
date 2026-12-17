@@ -1039,6 +1039,8 @@ require('../integrations/glyphes-link').register(app, {
 // Per-account preference survives logout and application reinstalls because
 // users.json lives in the stable user data directory.
 const UI_PERMISSION_MODES = new Set(['plan', 'supervised', 'semi', 'auto']);
+// "Ignorer les permissions" can be chosen but is never stored: it ends with the app.
+const LIVE_PERMISSION_MODES = new Set([...UI_PERMISSION_MODES, 'bypass']);
 app.get('/api/preferences', (req, res) => {
   res.json({ permissionMode: UI_PERMISSION_MODES.has(req.user.permissionMode) ? req.user.permissionMode : 'supervised',
     // null: never chosen on this server yet (the interface may still hold an older local choice).
@@ -1052,15 +1054,17 @@ app.put('/api/preferences', (req, res) => {
   const permissionMode = String(body.permissionMode || '');
   const updateChannel = String(body.updateChannel || '');
   if (!hasMode && !hasChannel) return res.status(400).json({ error: 'Aucune préférence à enregistrer.' });
-  if (hasMode && !UI_PERMISSION_MODES.has(permissionMode)) return res.status(400).json({ error: 'Mode invalide.' });
+  if (hasMode && !LIVE_PERMISSION_MODES.has(permissionMode)) return res.status(400).json({ error: 'Mode invalide.' });
   if (hasChannel && !['stable', 'beta'].includes(updateChannel)) return res.status(400).json({ error: 'Canal invalide.' });
   if (hasChannel && (req.isMobile || req.isBrowser || req.isTunnel)) return res.status(403).json({ error: 'Changement de canal réservé au desktop.' });
   const users = loadUsers();
   const user = users.find((entry) => entry.id === req.user.id);
   if (!user) return res.status(404).json({ error: 'Utilisateur introuvable.' });
-  if (hasMode) user.permissionMode = permissionMode;
+  if (hasMode && permissionMode !== 'bypass') user.permissionMode = permissionMode;
   if (hasChannel) user.updateChannel = updateChannel;
   saveUsers(users);
+  // The mode applies at once to the tasks already running.
+  if (hasMode) rustAgentBridge.setPermissionMode(req.user.id, permissionMode).catch(() => {});
   res.json({ permissionMode: UI_PERMISSION_MODES.has(user.permissionMode) ? user.permissionMode : 'supervised',
     updateChannel: userOnBeta(user) ? 'beta' : 'stable', providers: compatStatus(user) });
 });

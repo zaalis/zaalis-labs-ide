@@ -5,7 +5,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>zaalis IDE</title>
     <meta name="description" content="zaalis IDE - Multi-AI Development Environment">
-    <link rel="stylesheet" href="base.css?v=20261015.7">
+    <link rel="stylesheet" href="base.css?v=20261218">
     <link rel="stylesheet" href="app.css?v=20261216">
     <link rel="stylesheet" href="workspace.css?v=20261216">
     <link rel="stylesheet" href="collaboration.css?v=20261015.7">
@@ -408,6 +408,11 @@
                                         <span class="mode-item-title" data-i18n="perm-auto">Autonome</span>
                                         <span class="mode-item-desc" data-i18n="perm-auto-title">Contrôle total, aucune validation</span>
                                     </button>
+                                    <button type="button" class="mode-item" data-perm="bypass">
+                                        <svg class="mode-item-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M10.3 3.9 1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0z"/><path d="M12 9v4M12 17h.01"/></svg>
+                                        <span class="mode-item-title" data-i18n="perm-bypass">Ignorer les permissions</span>
+                                        <span class="mode-item-desc" data-i18n="perm-bypass-title">Accès total, y compris fichiers sensibles</span>
+                                    </button>
                                 </div>
                             </div>
                             <button class="attach-btn computer-control-btn" id="chat-computer-btn" type="button" aria-pressed="false" title="Activer le contrôle explicite du PC pour cette tâche">
@@ -638,6 +643,11 @@
                                         <svg class="mode-item-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M13 2 5 14h6l-2 8 8-12h-6z"/></svg>
                                         <span class="mode-item-title" data-i18n="perm-auto">Autonome</span>
                                         <span class="mode-item-desc" data-i18n="perm-auto-title">Contrôle total, aucune validation</span>
+                                    </button>
+                                    <button type="button" class="mode-item" data-perm="bypass">
+                                        <svg class="mode-item-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M10.3 3.9 1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0z"/><path d="M12 9v4M12 17h.01"/></svg>
+                                        <span class="mode-item-title" data-i18n="perm-bypass">Ignorer les permissions</span>
+                                        <span class="mode-item-desc" data-i18n="perm-bypass-title">Accès total, y compris fichiers sensibles</span>
                                     </button>
                                 </div>
                             </div>
@@ -1544,16 +1554,16 @@
 </div>
 
 <script src="help.js?v=1.0.17"></script>
-<script src="script/state.js?v=1.0.17-20261217" defer></script>
+<script src="script/state.js?v=1.0.17-20261218" defer></script>
 <script src="script/locale.js?v=1.0.17" defer></script>
 <script src="script/ui.js?v=1.0.17" defer></script>
-<script src="script/commands.js?v=20261027.1" defer></script>
+<script src="script/commands.js?v=20261218" defer></script>
 <script src="script/timeline.js?v=20261119.1" defer></script>
 <script src="script/collaboration-ui.js?v=20261015.7" defer></script>
 <script src="script/pending-queue.js?v=1.0.17" defer></script>
 <script src="script/clarification.js?v=20261015.7" defer></script>
 <script src="script/markdown-tables.js?v=20261015.7" defer></script>
-<script src="script/ai.js?v=1.0.17-20261217" defer></script>
+<script src="script/ai.js?v=1.0.17-20261218" defer></script>
 <script src="script/remote.js?v=20261015.7" defer></script>
 <script src="script/ui-foundation.js?v=20261015.7" defer></script>
 <script src="script/main.js?v=20261217" defer></script>
@@ -1601,12 +1611,12 @@
 <link rel="stylesheet" href="glyphes-launcher.css?v=20261122.1">
 <script src="script/glyphes-launcher.js?v=20261119.1" defer></script>
 <link rel="stylesheet" href="workspace-polish.css?v=20261216">
-<link rel="stylesheet" href="workbench.css?v=20261217">
+<link rel="stylesheet" href="workbench.css?v=20261218">
 <script src="script/colony.js?v=20261216" defer></script>
 <script src="script/workbench.js?v=20261130" defer></script>
 <link rel="stylesheet" href="team-members.css?v=20261217">
 <script src="script/team-members.js?v=20261217" defer></script>
-<link rel="stylesheet" href="editor-composer.css?v=20261217">
+<link rel="stylesheet" href="editor-composer.css?v=20261218">
 <script src="script/editor-composer.js?v=20261217" defer></script>
 </body>
 </html>

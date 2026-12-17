@@ -8,17 +8,29 @@ const MODE_ICONS = {
     plan: `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M8 6h13M8 12h13M8 18h13"/><path d="m2 6 1 1 2-2m-3 7 1 1 2-2m-3 7 1 1 2-2"/></svg>`,
     supervised: `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>`,
     semi: `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="M13 8.5 10 13h4l-3 4.5"/></svg>`,
-    auto: `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M13 2 5 14h6l-2 8 8-12h-6z"/></svg>`
+    auto: `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M13 2 5 14h6l-2 8 8-12h-6z"/></svg>`,
+    bypass: `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M10.3 3.9 1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0z"/><path d="M12 9v4M12 17h.01"/></svg>`
 };
 
+// "Ignorer les permissions" gives the agent the whole machine: it is only
+// switched on after an explicit, red confirmation.
+async function confirmBypassMode() {
+    const en = state.language === 'en';
+    return customConfirm(en
+        ? 'The AI gets full access to everything. It can read, change and delete any file on this PC (including sensitive ones), run any command and go into any folder, with no confirmation at all. A mistake can be irreversible.'
+        : 'L’IA aura un accès total à tout. Elle pourra lire, modifier et supprimer n’importe quel fichier de ce PC (y compris les fichiers sensibles), lancer n’importe quelle commande et aller dans n’importe quel dossier, sans aucune confirmation. Une erreur peut être irréversible.',
+        { title: en ? 'Ignore permissions' : 'Ignorer les permissions', okText: en ? 'Continue' : 'Continuer', cancelText: en ? 'Cancel' : 'Annuler', danger: true });
+}
+
 function setPermissionMode(mode, persist = true) {
-    if (!['plan', 'supervised', 'semi', 'auto'].includes(mode)) return;
+    if (!['plan', 'supervised', 'semi', 'auto', 'bypass'].includes(mode)) return;
     state.permissionMode = mode;
-    state.config.defaultPermissionMode = mode;
+    // Full access is never the remembered default: it lasts until the app closes.
+    if (mode !== 'bypass') state.config.defaultPermissionMode = mode;
     saveState();
     syncModeSelectorUI();
     const setting = $('#settings-default-permission-select');
-    if (setting) setting.value = mode;
+    if (setting && mode !== 'bypass') setting.value = mode;
     if (persist) {
         fetch('/api/preferences', {
             method: 'PUT', keepalive: true, headers: { 'Content-Type': 'application/json' },
@@ -66,9 +78,13 @@ function setupModeSelector(btnId, menuId) {
     });
 
     menu.querySelectorAll('.mode-item').forEach(item => {
-        item.addEventListener('click', (e) => {
+        item.addEventListener('click', async (e) => {
             e.stopPropagation();
             const perm = item.dataset.perm;
+            if (perm === 'bypass' && state.permissionMode !== 'bypass') {
+                menu.classList.remove('open');
+                if (!await confirmBypassMode()) return;
+            }
             setPermissionMode(perm);
             
             // Sync all selectors (chat + agents)
@@ -94,6 +110,7 @@ function setupModeSelector(btnId, menuId) {
             // Toggle orange class and dynamic icons on the mode selector buttons
             $$('.mode-select-btn').forEach(b => {
                 b.classList.toggle('orange', perm === 'auto');
+                b.classList.toggle('red', perm === 'bypass');
                 const svgIcon = b.querySelector('svg:not(.chevron)');
                 if (svgIcon && MODE_ICONS[perm]) {
                     svgIcon.outerHTML = MODE_ICONS[perm];
@@ -137,6 +154,7 @@ function syncModeSelectorUI() {
     // Toggle orange class and dynamic icons on the mode selector buttons
     $$('.mode-select-btn').forEach(b => {
         b.classList.toggle('orange', perm === 'auto');
+        b.classList.toggle('red', perm === 'bypass');
         const svgIcon = b.querySelector('svg:not(.chevron)');
         if (svgIcon && MODE_ICONS[perm]) {
             svgIcon.outerHTML = MODE_ICONS[perm];

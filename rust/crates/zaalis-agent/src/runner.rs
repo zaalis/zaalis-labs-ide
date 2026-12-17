@@ -323,6 +323,17 @@ pub(crate) async fn run_agent(
     .await?;
 
     loop {
+        // The user may change the permission mode while the task runs: adopt
+        // it here, before the next model round and its tool calls.
+        if let Some(shared) = session.tree.lock().await.get(&node.id) {
+            if shared.plan_mode == planning {
+                if planning {
+                    node.saved_permission_mode = shared.saved_permission_mode;
+                } else {
+                    node.permissions = shared.permissions.clone();
+                }
+            }
+        }
         let requested_plan = session
             .tree
             .lock()
@@ -1089,7 +1100,7 @@ async fn invoke_tool_dispatch(
     let call_id = ToolCallId::from_raw(call.id.clone());
     let context = ToolContext {
         agent_id: node.id.clone(),
-        permissions: node.permissions.clone(),
+        permissions: live_permissions(session, node).await,
         workspace: workspace_for_node(session, node)?,
     };
     let dispatch = session
@@ -1579,11 +1590,23 @@ fn last_assistant_text(history: &[Message]) -> String {
         .unwrap_or_default()
 }
 
+/// The permissions in force for this very call: a mode changed by the user
+/// while a long command or model round was in flight applies to the next call.
+async fn live_permissions(session: &SessionInner, node: &AgentNode) -> zaalis_core::PermissionSet {
+    match session.tree.lock().await.get(&node.id) {
+        Some(shared) if shared.plan_mode == node.plan_mode => shared.permissions.clone(),
+        _ => node.permissions.clone(),
+    }
+}
+
 fn workspace_for_node(session: &SessionInner, node: &AgentNode) -> Result<zaalis_fs::Workspace> {
+    let open = session.config.workspace.open_access();
     match &node.workspace {
         None | Some(zaalis_core::Workspace::Direct) => Ok(session.config.workspace.clone()),
         Some(zaalis_core::Workspace::Worktree { path, .. })
-        | Some(zaalis_core::Workspace::Snapshot { path }) => zaalis_fs::Workspace::open(path),
+        | Some(zaalis_core::Workspace::Snapshot { path }) => {
+            zaalis_fs::Workspace::open(path).map(|workspace| workspace.with_open_access(open))
+        }
     }
 }
 

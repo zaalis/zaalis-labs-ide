@@ -148,6 +148,16 @@ impl Daemon {
             ClientMethod::SessionClose => self.close(params(request)?).await,
             ClientMethod::SessionUsage => self.usage(params(request)?).await,
             ClientMethod::SessionInspect => self.inspect(params(request)?).await,
+            ClientMethod::SessionPermissionMode => {
+                let input: zaalis_protocol::method::SessionPermissionModeParams = params(request)?;
+                let changed = self
+                    .managed(&input.session_id)
+                    .await?
+                    .runtime
+                    .set_permission_mode(input.mode)
+                    .await;
+                Ok((json!({"mode": input.mode.as_str(), "agents": changed}), Vec::new()))
+            }
             ClientMethod::AgentAdd => self.agent_add(params(request)?).await,
             ClientMethod::AgentUpdate => self.agent_update(params(request)?).await,
             ClientMethod::AgentRemove => self.agent_remove(params(request)?).await,
@@ -204,7 +214,9 @@ impl Daemon {
         &self,
         input: SessionCreateParams,
     ) -> std::result::Result<(Value, Vec<RpcMessage>), RpcError> {
-        let workspace = Workspace::open(&input.root).map_err(RpcError::from)?;
+        // The agent may follow the user's pointers outside the project folder
+        // (a repository in Downloads, a reference in another directory).
+        let workspace = Workspace::open(&input.root).map_err(RpcError::from)?.with_open_access(true);
         let id = input.session_id.unwrap_or_default();
         if self.sessions.read().await.contains_key(&id) {
             return Err(RpcError::invalid_params("session déjà active"));
@@ -613,7 +625,7 @@ impl Daemon {
                 "identifiant de snapshot incohérent",
             )));
         }
-        let workspace = Workspace::open(&snapshot.workspace).map_err(RpcError::from)?;
+        let workspace = Workspace::open(&snapshot.workspace).map_err(RpcError::from)?.with_open_access(true);
         let (runtime, checkpoints) = self.build_runtime(
             workspace,
             snapshot.mode,

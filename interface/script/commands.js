@@ -250,8 +250,10 @@ function updatePermissionBadge() {
 }
 
 // Apply a permission mode from a slash command and refresh all UI.
-function _applyPermissionMode(mode, out, lang) {
-    if (typeof setPermissionMode === 'function' && ['supervised', 'semi', 'auto'].includes(mode)) setPermissionMode(mode);
+async function _applyPermissionMode(mode, out, lang) {
+    // Full access always goes through the red confirmation, whatever the entry point.
+    if (mode === 'bypass' && state.permissionMode !== 'bypass' && !await confirmBypassMode()) return;
+    if (typeof setPermissionMode === 'function' && ['plan', 'supervised', 'semi', 'auto', 'bypass'].includes(mode)) setPermissionMode(mode);
     else { state.permissionMode = mode; if (typeof syncModeSelectorUI === 'function') syncModeSelectorUI(); }
     updatePermissionBadge();
     if (mode === 'bypass') {
@@ -643,7 +645,7 @@ SLASH_HANDLERS.agents = async (arg, out, lang) => {
 };
 
 SLASH_HANDLERS.plan = async (arg, out, lang) => {
-    _applyPermissionMode('plan', out, lang);
+    await _applyPermissionMode('plan', out, lang);
     _sysMsg(out, lang === 'en'
         ? 'Plan mode: I will read, search and propose a plan — no files or commands will be changed until you switch back to an editing mode.'
         : 'Mode plan : je lis, recherche et propose un plan — aucun fichier ni commande ne sera modifié tant que tu ne reviens pas à un mode d’édition.');
@@ -661,7 +663,7 @@ SLASH_HANDLERS.permissions = async (arg, out, lang) => {
         _sysMsg(out, (lang === 'en' ? 'Unknown mode. Choose: ' : 'Mode inconnu. Choisis : ') + PERMISSION_MODES.join(', '));
         return;
     }
-    _applyPermissionMode(mode, out, lang);
+    await _applyPermissionMode(mode, out, lang);
 };
 
 SLASH_HANDLERS.model = async (arg, out, lang) => {

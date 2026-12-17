@@ -286,6 +286,26 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_permission_mode_change_reaches_every_agent_but_keeps_read_only_roles() {
+        let provider = Arc::new(ScriptedProvider::new(ProviderId::Mistral, vec![]));
+        let f = fixture(SessionRunMode::Chat, vec![provider]);
+        let writer = f
+            .session
+            .add_root(node(&f.session, ProviderId::Mistral, PermissionMode::Supervised))
+            .await
+            .unwrap();
+        let reviewer = f
+            .session
+            .add_root(node(&f.session, ProviderId::Mistral, PermissionMode::ReadOnly))
+            .await
+            .unwrap();
+        assert_eq!(f.session.set_permission_mode(PermissionMode::Bypass).await, 1);
+        let tree = f.session.tree().await;
+        assert_eq!(tree.get(&writer).unwrap().permissions.mode, PermissionMode::Bypass);
+        assert_eq!(tree.get(&reviewer).unwrap().permissions.mode, PermissionMode::ReadOnly);
+    }
+
+    #[tokio::test]
     async fn one_agent_streams_typed_segments_and_completes() {
         let provider = Arc::new(ScriptedProvider::new(
             ProviderId::Mistral,

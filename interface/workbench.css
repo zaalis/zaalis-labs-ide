@@ -142,3 +142,8 @@ body[data-workspace-mode="chat"] #ai-panel .chat-input-bottom-left{flex:1 1 auto
     #sidebar.collapsed .ws-sidebar-footer{flex-direction:column;padding:6px 4px;gap:2px}
     #sidebar.collapsed .ws-sidebar-footer .sidebar-profile{flex:none;justify-content:center;padding:6px}
 }
+
+/* "Ignorer les permissions" : toujours rouge, par-dessus la teinte neutre du design system. */
+.mode-select-btn.red{color:#ef4444 !important;border-color:rgba(239,68,68,.55) !important;background:rgba(239,68,68,.12) !important}
+.mode-select-btn.red:hover{background:rgba(239,68,68,.2) !important}
+.mode-select-btn.red svg:not(.chevron){color:#ef4444}

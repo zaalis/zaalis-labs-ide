@@ -139,6 +139,8 @@ fn match_simple_glob(pattern: &str, value: &str) -> bool {
 #[derive(Debug, Clone)]
 pub struct Workspace {
     root: PathBuf,
+    /// The user lets the agent follow paths outside the project folder.
+    open_access: bool,
 }
 
 impl Workspace {
@@ -164,7 +166,21 @@ impl Workspace {
                 root.display()
             ))
         })?;
-        Ok(Self { root: canonical })
+        Ok(Self {
+            root: canonical,
+            open_access: false,
+        })
+    }
+
+    /// Let paths leave the project folder (absolute paths, `..`). Network (UNC)
+    /// and Windows device paths stay refused.
+    pub fn with_open_access(mut self, open: bool) -> Self {
+        self.open_access = open;
+        self
+    }
+
+    pub fn open_access(&self) -> bool {
+        self.open_access
     }
 
     pub fn root(&self) -> &Path {
@@ -188,6 +204,9 @@ impl Workspace {
     /// finally anything whose canonical form escapes the root — which is what
     /// catches symlinks and junctions.
     pub fn resolve(&self, input: &str) -> Result<ResolvedPath> {
+        if self.open_access {
+            return self.resolve_open(input);
+        }
         let relative = self.to_relative(input)?;
         let candidate = if relative.is_empty() {
             self.root.clone()
@@ -212,6 +231,54 @@ impl Workspace {
             .map(|rest| rest.to_string_lossy().replace('\\', "/"))
             .unwrap_or(relative);
 
+        Ok(ResolvedPath {
+            absolute: canonical,
+            relative,
+            exists,
+        })
+    }
+
+    /// Resolution when the user allowed the agent outside the project: an
+    /// absolute path is used as given, a relative one starts at the project
+    /// root, and `..` may leave it. The syntactic rules still apply.
+    fn resolve_open(&self, input: &str) -> Result<ResolvedPath> {
+        let trimmed = input
+            .trim()
+            .trim_matches(|c| c == '"' || c == '\'' || c == '`');
+        if trimmed.is_empty() {
+            return Err(ZaalisError::invalid("chemin vide"));
+        }
+        if trimmed.replace('\\', "/").starts_with("//") {
+            return Err(ZaalisError::outside_workspace(
+                "les chemins réseau (UNC) sont refusés",
+            ));
+        }
+        let given = Path::new(trimmed);
+        let mut normalized = if given.is_absolute() || trimmed.starts_with('/') || trimmed.starts_with('\\') {
+            PathBuf::new()
+        } else {
+            self.root.clone()
+        };
+        for component in given.components() {
+            match component {
+                Component::Prefix(prefix) => normalized.push(prefix.as_os_str()),
+                Component::RootDir => normalized.push(std::path::MAIN_SEPARATOR_STR),
+                Component::CurDir => {}
+                Component::ParentDir => {
+                    normalized.pop();
+                }
+                Component::Normal(part) => {
+                    validate_component(&part.to_string_lossy(), input)?;
+                    normalized.push(part);
+                }
+            }
+        }
+        let exists = normalized.exists();
+        let canonical = canonicalize_deepest(&normalized)?;
+        let relative = match canonical.strip_prefix(&self.root) {
+            Ok(rest) => rest.to_string_lossy().replace('\\', "/"),
+            Err(_) => canonical.to_string_lossy().replace('\\', "/"),
+        };
         Ok(ResolvedPath {
             absolute: canonical,
             relative,
@@ -630,6 +697,26 @@ mod tests {
             .expect("un lien interne reste autorisé");
         // The model is told where it actually landed.
         assert_eq!(resolved.relative(), "real/file.txt");
+    }
+
+    #[test]
+    fn open_access_follows_paths_outside_the_root() {
+        let (dir, workspace) = workspace();
+        let other = TempDir::new().expect("tempdir");
+        fs::write(other.path().join("ref.txt"), "reference").expect("write");
+        let outside = other.path().join("ref.txt");
+        let outside = outside.to_string_lossy().to_string();
+
+        assert!(workspace.resolve(&outside).is_err(), "confined by default");
+        let open = Workspace::open(dir.path()).expect("open").with_open_access(true);
+        let resolved = open.resolve(&outside).expect("absolute path outside");
+        assert!(resolved.exists() && resolved.is_file());
+        let parent = open.resolve("../").expect("parent directory");
+        assert!(parent.is_dir());
+        // Inside the project the model still sees relative paths.
+        assert_eq!(open.resolve("src/app.js").expect("inside").relative(), "src/app.js");
+        // Network paths stay refused.
+        assert!(open.resolve("//server/share/x").is_err());
     }
 
     #[test]

@@ -307,6 +307,28 @@ impl AgentSession {
         Ok(id)
     }
 
+    /// Switch the permission mode of every agent of the session, whatever it is
+    /// doing. A running agent adopts it before its next tool call, so the user
+    /// can tighten or loosen supervision without stopping the task. An agent
+    /// held read-only by its role stays read-only, and one in plan mode keeps
+    /// planning: the new mode is what it returns to afterwards.
+    pub async fn set_permission_mode(&self, mode: zaalis_core::PermissionMode) -> usize {
+        let mut tree = self.inner.tree.lock().await;
+        let ids: Vec<AgentId> = tree.iter().map(|node| node.id.clone()).collect();
+        let mut changed = 0;
+        for id in &ids {
+            let Some(node) = tree.get_mut(id) else { continue };
+            if node.plan_mode {
+                node.saved_permission_mode = Some(mode);
+                changed += 1;
+            } else if node.permissions.mode != zaalis_core::PermissionMode::ReadOnly {
+                node.permissions.mode = mode;
+                changed += 1;
+            }
+        }
+        changed
+    }
+
     pub async fn update_agent(
         &self,
         id: &AgentId,

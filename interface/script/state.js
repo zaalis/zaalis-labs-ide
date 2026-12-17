@@ -262,7 +262,7 @@ const PERMISSION_LABELS = {
     supervised:  { fr: 'Supervisé',     en: 'Supervised' },
     semi:        { fr: 'Semi-auto',     en: 'Semi-auto' },
     auto:        { fr: 'Autonome',      en: 'Autonomous' },
-    bypass:      { fr: 'Bypass',        en: 'Bypass' }
+    bypass:      { fr: 'Ignorer les permissions', en: 'Ignore permissions' }
 };
 function permissionLabel(mode, lang) {
     const m = PERMISSION_LABELS[mode] || PERMISSION_LABELS.supervised;
@@ -321,6 +321,8 @@ const TRANSLATIONS = {
         'perm-semi-title': 'Code auto, commandes validees',
         'perm-auto': 'Autonome',
         'perm-auto-title': 'Controle total, aucune validation',
+        'perm-bypass': 'Ignorer les permissions',
+        'perm-bypass-title': 'Acces total, y compris fichiers sensibles',
         'chat-input-placeholder': 'Écrivez votre message...',
         'history-header': 'Historique',
         'history-empty': 'Aucune conversation',
@@ -550,6 +552,8 @@ const TRANSLATIONS = {
         'perm-semi-title': 'Auto code, approved commands',
         'perm-auto': 'Autonomous',
         'perm-auto-title': 'Full control, no approval',
+        'perm-bypass': 'Ignore permissions',
+        'perm-bypass-title': 'Full access, sensitive files included',
         'chat-input-placeholder': 'Type a message...',
         'history-header': 'History',
         'history-empty': 'No conversation',

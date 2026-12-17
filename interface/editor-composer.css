@@ -51,3 +51,5 @@
 .ec-editor-composer #ai-panel .chat-input-area{position:relative}
 .ec-editor-composer #ai-panel .attach-wrap{position:static}
 .ec-editor-composer #ai-panel .attach-menu.ec-menu{bottom:calc(100% + 6px);left:0;max-height:min(70vh,520px);overflow:auto}
+
+.ec-mode[data-perm="bypass"],.ec-mode[data-perm="bypass"] svg{color:#ef4444}

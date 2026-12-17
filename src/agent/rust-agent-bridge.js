@@ -558,6 +558,23 @@ class RustAgentBridge {
     return entry.client.request('process.kill', { session_id: String(sessionId), process_id: String(processId || '') });
   }
 
+  /**
+   * Apply a new permission mode to every task of this user that is running now.
+   * The agents adopt it before their next tool call, so nobody has to stop the
+   * task and send "continue" again.
+   */
+  async setPermissionMode(userId, mode) {
+    let applied = 0;
+    for (const [sessionId, session] of this.sessions) {
+      if (session.userId !== userId) continue;
+      try {
+        await session.client.request('session.permission_mode', { session_id: String(sessionId), mode });
+        applied += 1;
+      } catch { /* the task ended in the meantime */ }
+    }
+    return applied;
+  }
+
   async cancel(userId, sessionId, agentId) {
     const session = this.sessions.get(String(sessionId || ''));
     if (!session || session.userId !== userId) throw Object.assign(new Error('Tache introuvable.'), { status: 404 });

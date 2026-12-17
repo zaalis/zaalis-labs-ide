@@ -21,6 +21,7 @@ pub const SESSION_CANCEL: &str = "session.cancel";
 pub const SESSION_CLOSE: &str = "session.close";
 pub const SESSION_USAGE: &str = "session.usage";
 pub const SESSION_INSPECT: &str = "session.inspect";
+pub const SESSION_PERMISSION_MODE: &str = "session.permission_mode";
 pub const AGENT_ADD: &str = "agent.add";
 pub const AGENT_UPDATE: &str = "agent.update";
 pub const AGENT_REMOVE: &str = "agent.remove";
@@ -62,6 +63,7 @@ pub enum ClientMethod {
     SessionClose,
     SessionUsage,
     SessionInspect,
+    SessionPermissionMode,
     AgentAdd,
     AgentUpdate,
     AgentRemove,
@@ -100,6 +102,7 @@ impl ClientMethod {
             SESSION_CLOSE => ClientMethod::SessionClose,
             SESSION_USAGE => ClientMethod::SessionUsage,
             SESSION_INSPECT => ClientMethod::SessionInspect,
+            SESSION_PERMISSION_MODE => ClientMethod::SessionPermissionMode,
             AGENT_ADD => ClientMethod::AgentAdd,
             AGENT_UPDATE => ClientMethod::AgentUpdate,
             AGENT_REMOVE => ClientMethod::AgentRemove,
@@ -139,6 +142,7 @@ impl ClientMethod {
             ClientMethod::SessionClose => SESSION_CLOSE,
             ClientMethod::SessionUsage => SESSION_USAGE,
             ClientMethod::SessionInspect => SESSION_INSPECT,
+            ClientMethod::SessionPermissionMode => SESSION_PERMISSION_MODE,
             ClientMethod::AgentAdd => AGENT_ADD,
             ClientMethod::AgentUpdate => AGENT_UPDATE,
             ClientMethod::AgentRemove => AGENT_REMOVE,
@@ -449,6 +453,13 @@ pub struct SessionUsageResult {
     pub usage: Usage,
 }
 
+/// Change the permission mode of a session that may be running a task right now.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SessionPermissionModeParams {
+    pub session_id: SessionId,
+    pub mode: PermissionMode,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SessionInspectResult {
     pub tree: zaalis_core::AgentTree,
@@ -646,6 +657,7 @@ mod tests {
             ClientMethod::SessionClose,
             ClientMethod::SessionUsage,
             ClientMethod::SessionInspect,
+            ClientMethod::SessionPermissionMode,
             ClientMethod::AgentAdd,
             ClientMethod::AgentUpdate,
             ClientMethod::AgentRemove,
