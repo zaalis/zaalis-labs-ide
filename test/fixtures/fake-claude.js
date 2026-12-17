@@ -43,6 +43,7 @@ if (args.includes('-p')) {
     if (process.env.FAKE_PID_FILE) fs.writeFileSync(process.env.FAKE_PID_FILE, String(process.pid));
     say({ type: 'system', subtype: 'init', tools: [], apiKeySource: process.env.FAKE_KEY_SOURCE || 'none' });
     const delta = (text) => say({ type: 'stream_event', event: { type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text } } });
+    say({ type: 'rate_limit_event', rate_limit_info: { status: process.env.FAKE_QUOTA_STATUS || 'allowed', resetsAt: 1900000000, rateLimitType: 'five_hour', utilization: Number(process.env.FAKE_QUOTA || 0.42), isUsingOverage: false } });
     const done = (text, extra = {}) => say({ type: 'result', subtype: 'success', is_error: false, result: text, usage: { input_tokens: 7, output_tokens: 3, cache_read_input_tokens: 2 }, ...extra });
     if (prompt.includes('FAIL-CREDIT')) return say({ type: 'result', subtype: 'success', is_error: true, api_error_status: 400, result: 'Credit balance is too low' });
     if (prompt.includes('FAIL-LIMIT')) return say({ type: 'result', subtype: 'success', is_error: true, api_error_status: 429, result: 'Claude usage limit reached' });

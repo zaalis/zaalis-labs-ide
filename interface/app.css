@@ -1061,6 +1061,10 @@ body.theme-light .diff-line.del{color:#b91c1c;}
 /* Vertex AI (beta channel) */
 .cc-manual{margin:8px 0}.cc-manual summary{cursor:pointer;font-size:12px;opacity:.8}.cc-manual input{margin:6px 6px 0 0;min-width:240px}.cc-browser-choice{margin-left:8px}
 .cc-billing{margin:6px 0;font-size:12.5px;color:var(--success,#4ade80)}
+.cc-quota{margin:8px 0}.cc-quota-line{display:grid;grid-template-columns:150px 1fr;gap:2px 10px;align-items:center;margin:5px 0;font-size:12.5px}.cc-quota-line small{grid-column:2;opacity:.75}
+.cc-bar{height:7px;border-radius:99px;background:rgba(255,255,255,.1);overflow:hidden}.cc-bar i{display:block;height:100%;border-radius:99px;background:#4ade80;transition:width .3s}.cc-bar.mid i{background:#fbbf24}.cc-bar.high i{background:#f87171}
+.cc-fallback{margin:10px 0;padding:10px 12px;border-radius:8px;background:rgba(255,255,255,.04)}.cc-fallback-toggle{display:block;font-size:13px;cursor:pointer}.cc-fallback-select{display:block;margin:8px 0 0;max-width:100%}
+.cc-diag{margin:10px 0}.cc-diag-list{list-style:none;margin:0 0 6px;padding:0;font-size:12.5px}.cc-diag-list li{margin:3px 0}.cc-diag-ok{color:#4ade80}.cc-diag-warn{color:#fbbf24}.cc-diag-fail{color:#f87171}.cc-diag-skip{opacity:.6}
 .cc-command{display:block;margin:6px 0 10px;padding:8px 10px;border-radius:6px;background:var(--bg-tertiary,rgba(255,255,255,.05));font:12px/1.4 ui-monospace,Consolas,monospace;user-select:all}
 .beta-badge{display:inline-block;margin-left:8px;padding:1px 7px;border-radius:999px;font-size:10px;font-weight:600;letter-spacing:.03em;text-transform:uppercase;color:var(--accent-hover,var(--accent));background:var(--accent-muted);vertical-align:1px}
 .vertex-settings .vertex-hint{margin:2px 0 8px;font-size:11.5px;line-height:1.5;color:var(--text-2)}

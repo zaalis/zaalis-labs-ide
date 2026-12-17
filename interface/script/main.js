@@ -191,7 +191,7 @@ function populateSettingsControls() {
     setVal('settings-default-permission-select', ['plan', 'supervised', 'semi', 'auto'].includes(state.permissionMode) ? state.permissionMode : c.defaultPermissionMode);
     setVal('settings-channel-select', c.updateChannel || 'stable');
     const folder = $('#settings-default-folder'); if (folder) folder.value = c.defaultProjectFolder || '';
-    const reopen = $('#settings-reopen-toggle'); if (reopen) reopen.checked = !!c.reopenLastProject;
+    const reopen = $('#settings-reopen-toggle'); if (reopen) reopen.checked = c.resumeSession !== false;
     const autoUp = $('#settings-autoupdate-toggle'); if (autoUp) autoUp.checked = c.autoCheckUpdates !== false;
 }
 

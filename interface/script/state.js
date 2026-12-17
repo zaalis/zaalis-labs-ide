@@ -29,7 +29,8 @@ const state = {
         defaultPermissionMode: 'supervised', // last chosen permission mode
         // ----- Project -----
         defaultProjectFolder: '',       // starting folder for the picker
-        reopenLastProject: false,       // reopen last project automatically on launch
+        reopenLastProject: false,       // legacy (replaced by resumeSession)
+        resumeSession: true,            // resume project, files, tab and conversations at launch
         // ----- Updates -----
         autoCheckUpdates: true,         // check for updates at startup
         updateChannel: 'stable',        // 'stable' | 'beta'
@@ -413,8 +414,8 @@ const TRANSLATIONS = {
         'settings-default-folder-label': 'Dossier par défaut',
         'settings-default-folder-hint': 'Dossier proposé en premier dans le sélecteur de projet.',
         'settings-browse-btn': 'Parcourir',
-        'settings-reopen-label': 'Rouvrir le dernier projet',
-        'settings-reopen-hint': "Rouvre automatiquement le dernier projet au lancement de l'application.",
+        'settings-reopen-label': 'Reprendre la session au démarrage',
+        'settings-reopen-hint': "Rouvre le projet, les fichiers, l'onglet Chat/Agents et la conversation du dernier arrêt.",
         'settings-privacy-title': 'Confidentialité',
         'settings-privacy-hint': 'Effacez vos données stockées localement. Ces actions sont irréversibles.',
         'settings-clear-history-label': "Supprimer l'historique local",
@@ -644,8 +645,8 @@ const TRANSLATIONS = {
         'settings-default-folder-label': 'Default folder',
         'settings-default-folder-hint': 'Folder shown first in the project picker.',
         'settings-browse-btn': 'Browse',
-        'settings-reopen-label': 'Reopen last project',
-        'settings-reopen-hint': 'Automatically reopen the last project when the app launches.',
+        'settings-reopen-label': 'Resume the session on startup',
+        'settings-reopen-hint': 'Reopens the project, files, Chat/Agents tab and conversation from the last time you closed the IDE.',
         'settings-privacy-title': 'Privacy',
         'settings-privacy-hint': 'Erase your locally stored data. These actions are irreversible.',
         'settings-clear-history-label': 'Delete local history',
@@ -1404,7 +1405,7 @@ function loadState() {
             // récents (zaalis-recent).
             const editor = new URLSearchParams(location.search).get('surface') === 'editor';
             const projectRoot = editor ? localStorage.getItem('zaalis-editor-project') : s.projectRoot;
-            if (projectRoot && state.config.reopenLastProject) {
+            if (projectRoot && state.config.resumeSession !== false) {
                 state.projectRoot = projectRoot;
             } else if (projectRoot) {
                 // Mémorise le chemin sans l'ouvrir, pour que le toggle puisse le

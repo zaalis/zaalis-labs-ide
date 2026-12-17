@@ -1446,7 +1446,7 @@ function openSavedProject() {
         history.replaceState(null, '', '/?surface=editor');
         return applyEditorRequest(query);
     }
-    if (state.projectRoot) openProject(state.projectRoot, false, { preserveConversation: true });
+    if (state.projectRoot) return openProject(state.projectRoot, false, { preserveConversation: true });
 }
 
 async function applyEditorRequest(query) {
@@ -1483,7 +1483,10 @@ function initializeAuthenticatedApp(data) {
         migrateRetiredModelState();
         restoreConfiguredModelSelection();
         window.ZaalisWorkspace?.refreshCapabilities(true);
-        await openSavedProject();
+        // Session resume: the last project, then (once it is open) conversations, files and tab.
+        window.ZaalisSession?.prepare();
+        const opening = openSavedProject();
+        window.ZaalisSession?.resume(opening);
         syncOllamaModels(); setTimeout(syncOllamaModels, 3000);
         if (typeof loadGgufModels === 'function') loadGgufModels();
     })().finally(() => { authenticatedInit = null; });

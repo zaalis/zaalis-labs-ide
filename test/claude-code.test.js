@@ -63,7 +63,7 @@ test('tool calls are recovered whatever way the stream is cut', () => {
 
 test('Claude Code failures become clear messages', () => {
   assert.equal(claudeCode.describeError('Credit balance is too low', 400).code, 'no_credit');
-  assert.equal(claudeCode.describeError('Claude usage limit reached', 429).status, 429);
+  assert.equal(claudeCode.describeError('Claude usage limit reached', 429).status, 402);
   assert.equal(claudeCode.describeError('Not logged in · Please run /login').code, 'not_logged_in');
   assert.equal(claudeCode.describeError('Overloaded', 529).status, 503);
   assert.equal(claudeCode.describeError('boom').code, 'cli_failed');
@@ -315,4 +315,45 @@ test('the billing really used is confirmed by each request, and an API key is re
   assert.equal((await claudeCode.status({ force: true })).billing, 'api');
   delete process.env.FAKE_AUTH;
   await claudeCode.status({ force: true });
+});
+
+test('the quota reported by Claude Code is kept, saved and reloaded', async () => {
+  const file = path.join(tmp(), 'claude-state.json');
+  claudeCode.configure({ file });
+  process.env.FAKE_QUOTA = '0.85'; process.env.FAKE_QUOTA_STATUS = 'allowed_warning';
+  try {
+    await claudeCode.status({ force: true });
+    await drain(body('Dis bonjour'));
+    const [limit] = claudeCode.quotaSnapshot();
+    assert.equal(limit.type, 'five_hour'); assert.equal(limit.utilization, 0.85); assert.equal(limit.status, 'allowed_warning'); assert.equal(limit.resetsAt, 1900000000);
+    assert.equal(JSON.parse(fs.readFileSync(file, 'utf8')).quota.five_hour.utilization, 0.85);
+    claudeCode.configure({ file }); // a restart reads it back
+    assert.equal(claudeCode.quotaSnapshot()[0].utilization, 0.85);
+  } finally { delete process.env.FAKE_QUOTA; delete process.env.FAKE_QUOTA_STATUS; claudeCode.configure({ file: '' }); }
+});
+
+test('the diagnostic walks through every check and stops where it fails', async () => {
+  process.env.FAKE_QUOTA = '0.9'; process.env.FAKE_QUOTA_STATUS = 'allowed_warning';
+  try {
+    const good = await claudeCode.diagnose();
+    assert.deepEqual(good.steps.map((s) => s.id), ['program', 'version', 'login', 'request', 'billing', 'quota']);
+    assert.equal(good.steps.find((s) => s.id === 'request').state, 'ok');
+    assert.equal(good.steps.find((s) => s.id === 'billing').state, 'ok');
+    assert.equal(good.steps.find((s) => s.id === 'quota').state, 'warn');
+    assert.equal(good.ok, true);
+    process.env.FAKE_KEY_SOURCE = 'ANTHROPIC_API_KEY';
+    const api = await claudeCode.diagnose();
+    assert.equal(api.ok, false); assert.equal(api.steps.find((s) => s.id === 'billing').state, 'fail');
+    delete process.env.FAKE_KEY_SOURCE;
+    process.env.FAKE_AUTH = 'out';
+    const out = await claudeCode.diagnose();
+    assert.equal(out.ok, false); assert.equal(out.steps[out.steps.length - 1].id, 'login');
+    process.env.ZAALIS_CLAUDE_BIN = path.join(tmp(), 'absent.js');
+    const none = await claudeCode.diagnose();
+    assert.deepEqual(none.steps.map((s) => [s.id, s.state]), [['program', 'fail']]);
+  } finally {
+    for (const key of ['FAKE_QUOTA', 'FAKE_QUOTA_STATUS', 'FAKE_KEY_SOURCE', 'FAKE_AUTH']) delete process.env[key];
+    process.env.ZAALIS_CLAUDE_BIN = FAKE;
+    await claudeCode.status({ force: true });
+  }
 });

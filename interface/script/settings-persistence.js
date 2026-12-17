@@ -11,7 +11,7 @@
         'settings-terminal-profile':['terminalProfile','runtime'],
         'gguf-ctx-input':['ggufCtx','context'], 'gguf-ngl-select':['ggufGpuLayers','layers'],
         'gguf-variant-select':['ggufVariant','runtime'], 'gguf-tools-select':['ggufToolMode','runtime'],
-        'settings-default-folder':['defaultProjectFolder'], 'settings-reopen-toggle':['reopenLastProject','boolean'],
+        'settings-default-folder':['defaultProjectFolder'], 'settings-reopen-toggle':['resumeSession','boolean'],
         'settings-autoupdate-toggle':['autoCheckUpdates','boolean'],'settings-channel-select':['updateChannel']
     };
     const confirmed = new Map();

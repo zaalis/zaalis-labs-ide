@@ -341,6 +341,43 @@ function cancelLogin() {
 let lastUse = null;
 function lastBilling() { return lastUse ? { ...lastUse } : null; }
 
+// --- Quota ------------------------------------------------------------------
+// Claude Code reports the subscription limits with every request
+// (`rate_limit_event`): share used, reset time, status. The latest values are
+// kept, and saved next to the other data so they survive a restart.
+const QUOTA_TYPES = /^[a-z0-9_]{2,40}$/i;
+let quota = {};
+let stateFile = '';
+function configure({ file } = {}) {
+  stateFile = file || '';
+  if (!stateFile) return;
+  try {
+    const saved = JSON.parse(fs.readFileSync(stateFile, 'utf8'));
+    if (saved && typeof saved.quota === 'object' && saved.quota) quota = saved.quota;
+    if (saved && saved.lastUse && typeof saved.lastUse.at === 'number') lastUse = saved.lastUse;
+    if (saved && saved.fallback && typeof saved.fallback.at === 'number') fallbackNote = saved.fallback;
+  } catch { /* first start */ }
+}
+function persist() {
+  if (!stateFile) return;
+  try { fs.writeFileSync(stateFile, JSON.stringify({ quota, lastUse, fallback: fallbackNote })); } catch { /* read-only data folder: keep in memory */ }
+}
+function recordQuota(info) {
+  if (!info || typeof info !== 'object' || !QUOTA_TYPES.test(String(info.rateLimitType || ''))) return;
+  const utilization = typeof info.utilization === 'number' && info.utilization >= 0 ? Math.min(info.utilization, 1.5) : null;
+  quota[info.rateLimitType] = {
+    type: info.rateLimitType, utilization,
+    resetsAt: typeof info.resetsAt === 'number' ? info.resetsAt : null,
+    status: String(info.status || 'allowed').slice(0, 30), overage: !!info.isUsingOverage, at: Date.now(),
+  };
+  persist();
+}
+// The last time another model took over because of the limit (shown in Settings).
+let fallbackNote = null;
+function noteFallback(info) { fallbackNote = info && typeof info === 'object' ? { ...info } : null; persist(); }
+function lastFallbackNote() { return fallbackNote ? { ...fallbackNote } : null; }
+function quotaSnapshot() { return Object.values(quota).sort((a, b) => String(a.type).localeCompare(String(b.type))); }
+
 // --- Prompt -----------------------------------------------------------------
 
 function textOf(content) {
@@ -464,7 +501,10 @@ class ToolCallParser {
 function describeError(message, apiStatus) {
   const text = String(message || '');
   if (/credit balance/i.test(text)) return fail(402, 'Le compte Claude connecté n’a plus de crédit. Vérifiez votre forfait sur claude.ai ou reconnectez votre abonnement.', 'no_credit');
-  if (/usage limit|rate.?limit|limit reached|too many requests/i.test(text) || apiStatus === 429) return fail(429, 'La limite d’usage de votre abonnement Claude est atteinte. Elle se renouvelle automatiquement : réessayez plus tard.', 'rate_limited');
+  if (/usage limit|rate.?limit|limit reached|too many requests/i.test(text) || apiStatus === 429) {
+    // 402, not 429: the window lasts hours, so the core must not retry it in a loop.
+    return fail(402, 'La limite d’usage de votre abonnement Claude est atteinte. Elle se renouvelle automatiquement : réessayez plus tard.', 'rate_limited');
+  }
   if (/not logged in|please run .*login|invalid api key|authentication|oauth|401/i.test(text) || apiStatus === 401) return fail(401, 'Claude Code n’est plus connecté. Reconnectez votre abonnement dans Paramètres › Clés et abonnements.', 'not_logged_in');
   if (/overloaded/i.test(text) || apiStatus === 529 || apiStatus === 503) return fail(503, 'Claude est momentanément surchargé. Réessayez dans un instant.', 'overloaded');
   if (/model/i.test(text) && /(not found|not available|unknown|invalid)/i.test(text)) return fail(400, `Ce modèle n’est pas disponible avec votre abonnement (${text.slice(0, 160)}).`, 'bad_model');
@@ -545,9 +585,11 @@ async function* streamCompletion(body, { signal } = {}) {
           const source = String(event.apiKeySource || '');
           if (source) {
             const billing = source === 'none' || source === 'oauth' ? 'subscription' : 'api';
-            lastUse = { billing, at: Date.now() };
+            lastUse = { billing, at: Date.now() }; persist();
             if (billing === 'api') { killTree(child); push({ error: fail(402, 'Cette requête allait être facturée à l’API (clé API) et non à votre abonnement Claude : elle a été refusée. Retirez la clé API de Claude Code puis reconnectez-vous avec votre abonnement.', 'api_billing') }); }
           }
+        } else if (event.type === 'rate_limit_event') {
+          recordQuota(event.rate_limit_info);
         } else if (event.type === 'result') result = event;
       }
     });
@@ -606,7 +648,40 @@ async function collect(body, options) {
     usage: usage || { prompt_tokens: 0, completion_tokens: 0, total_tokens: 0 } };
 }
 
+// --- Diagnostic ---------------------------------------------------------------
+// One click: is the program there, current, signed in with the subscription,
+// does a tiny request answer, which billing was used, how much quota is left.
+async function diagnose({ model = 'claude-haiku-5-5' } = {}) {
+  const started = Date.now();
+  const steps = [];
+  const add = (id, state, extra = {}) => steps.push({ id, state, ...extra });
+  const info = await status({ force: true });
+  if (!info.installed) { add('program', 'fail'); return { ok: false, steps, ms: Date.now() - started }; }
+  add('program', 'ok', { version: info.version });
+  add('version', info.updateAvailable ? 'warn' : 'ok', { current: info.version, latest: info.latest });
+  add('login', info.ready ? 'ok' : 'fail', { plan: info.plan, reason: info.reason });
+  if (!info.ready) return { ok: false, steps, ms: Date.now() - started };
+  const sent = Date.now();
+  let first = 0, answer = '', failure = null;
+  try {
+    for await (const part of streamCompletion({ model, stream: true, messages: [{ role: 'user', content: 'Réponds uniquement par : OK' }] })) {
+      const delta = part.choices && part.choices[0] && part.choices[0].delta;
+      if (delta && delta.content) { if (!first) first = Date.now() - sent; answer += delta.content; }
+    }
+  } catch (error) { failure = { code: error.code || 'failed', message: String(error.message || error).slice(0, 300) }; }
+  if (failure) add('request', 'fail', { ...failure, ms: Date.now() - sent });
+  else add('request', answer.trim() ? 'ok' : 'warn', { ms: Date.now() - sent, firstMs: first, model });
+  const used = lastBilling();
+  const fresh = used && used.at >= sent - 1000;
+  add('billing', failure && !fresh ? 'skip' : fresh && used.billing === 'subscription' ? 'ok' : fresh ? 'fail' : 'skip', { billing: fresh ? used.billing : '' });
+  const limits = quotaSnapshot();
+  const worst = limits.reduce((max, item) => Math.max(max, item.utilization || 0), 0);
+  const blocked = limits.some((item) => /rejected|exceeded/i.test(item.status));
+  add('quota', !limits.length ? 'skip' : blocked ? 'fail' : worst >= 0.8 || limits.some((item) => item.status !== 'allowed' || item.overage) ? 'warn' : 'ok', { limits });
+  return { ok: steps.every((step) => step.state !== 'fail'), steps, ms: Date.now() - started };
+}
+
 module.exports = {
-  MODELS, INSTALL_HINT, findBinary, cleanEnv, status, cachedStatus, lastBilling, startLogin, loginState, cancelLogin, submitLoginCode, codeFromUrl, startInstall, installState, cancelInstall, compareVersions, killAll,
+  MODELS, INSTALL_HINT, findBinary, cleanEnv, status, cachedStatus, lastBilling, quotaSnapshot, noteFallback, lastFallbackNote, configure, diagnose, startLogin, loginState, cancelLogin, submitLoginCode, codeFromUrl, startInstall, installState, cancelInstall, compareVersions, killAll,
   buildPrompt, ToolCallParser, describeError, streamCompletion, collect, loginUrl,
 };

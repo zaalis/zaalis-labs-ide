@@ -20,6 +20,7 @@ const modelCatalog = require('../accounts/model-catalog');
 const compatProviders = require('../accounts/compat-providers');
 const vertexAi = require('../accounts/vertex-ai');
 const claudeCode = require('../accounts/claude-code');
+const claudeFallback = require('../accounts/claude-fallback');
 const passwordReset = require('../services/password-reset');
 const chatgptSubscription = require('../accounts/chatgpt-subscription');
 const { beginSignIn } = require('../accounts/chatgpt-sign-in');
@@ -968,6 +969,43 @@ app.post('/api/internal/vertex/v1/chat/completions', async (req, res) => {
 
 // Private loopback adapter for the Claude subscription (beta channel): the Rust
 // core speaks chat-completions; the official Claude Code program answers.
+claudeCode.configure({ file: path.join(DATA_DIR, 'claude-code-state.json') });
+
+// The Claude limit was reached and the user allowed a switch: the same request goes
+// to the chosen (or automatic) provider and its answer is streamed back as is.
+async function claudeFallbackResponse(user, body, res, signal, error) {
+  const setting = claudeFallback.normalize(user.claudeCode && user.claudeCode.fallback);
+  const target = claudeFallback.pickFallback(compatStatus(user), setting);
+  const endpoint = target && compatEndpointsFor(user).find((entry) => entry.id === target.id);
+  if (!endpoint) return false;
+  const streaming = body.stream !== false;
+  const upstream = await fetch(`${String(endpoint.base_url).replace(/\/+$/, '')}/chat/completions`, {
+    method: 'POST', signal,
+    headers: { 'Content-Type': 'application/json', ...(endpoint.key ? { Authorization: `Bearer ${endpoint.key}` } : {}) },
+    body: JSON.stringify({ ...body, model: target.model, stream: streaming }),
+  });
+  if (!upstream.ok) { try { await upstream.body.cancel(); } catch {} return false; }
+  claudeCode.noteFallback({ at: Date.now(), label: target.label, model: target.model, kind: target.kind, reason: error.code });
+  const notice = `↪ Limite Claude atteinte : réponse de ${target.label} (${target.model}).\n\n`;
+  if (!streaming) {
+    const data = await upstream.json();
+    const message = data && data.choices && data.choices[0] && data.choices[0].message;
+    if (message) message.content = notice + (message.content || '');
+    res.json(data);
+    return true;
+  }
+  if (!res.headersSent) {
+    res.status(200);
+    res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
+    res.setHeader('Cache-Control', 'no-cache, no-transform');
+    if (typeof res.flushHeaders === 'function') res.flushHeaders();
+  }
+  res.write(`data: ${JSON.stringify({ id: `chatcmpl-fb${Date.now().toString(36)}`, object: 'chat.completion.chunk', created: Math.floor(Date.now() / 1000), model: target.model, choices: [{ index: 0, delta: { role: 'assistant', content: notice }, finish_reason: null }] })}\n\n`);
+  for await (const piece of upstream.body) res.write(piece);
+  res.end();
+  return true;
+}
+
 app.post('/api/internal/claude-code/v1/chat/completions', async (req, res) => {
   const refuse = (status, message, code, detail = '') => {
     if (status !== 499) errorJournal.record({ source: 'claude-code', code, message, detail, userId: user && user.id });
@@ -980,10 +1018,12 @@ app.post('/api/internal/claude-code/v1/chat/completions', async (req, res) => {
   const controller = new AbortController();
   res.once('close', () => { if (!res.writableEnded) controller.abort(); });
   const body = req.body || {};
+  let started = false, sentOutput = false;
   try {
     if (body.stream === false) return res.json(await claudeCode.collect(body, { signal: controller.signal }));
-    let started = false;
     for await (const part of claudeCode.streamCompletion(body, { signal: controller.signal })) {
+      const delta = part.choices && part.choices[0] && part.choices[0].delta;
+      if (delta && (delta.content || delta.tool_calls || delta.reasoning_content)) sentOutput = true;
       if (!started) {
         started = true;
         res.status(200);
@@ -997,6 +1037,10 @@ app.post('/api/internal/claude-code/v1/chat/completions', async (req, res) => {
     return res.end();
   } catch (error) {
     if (controller.signal.aborted) return res.end();
+    // Opt-in only: when the limit is reached before anything was answered, another model takes over.
+    if (!sentOutput && claudeFallback.shouldFallback(error)) {
+      try { if (await claudeFallbackResponse(user, body, res, controller.signal, error)) return; } catch (switchError) { /* keep the original explanation */ }
+    }
     const message = error.status ? error.message : 'Claude Code a rencontré une erreur inattendue.';
     if (res.headersSent) { try { res.write(`data: ${JSON.stringify({ error: { message } })}\n\n`); } catch {} return res.end(); }
     return refuse(error.status || 502, message, error.code || 'failed', error.stack || String(error));
@@ -1473,6 +1517,20 @@ function compatReady(user, provider) {
   return provider.keyless ? true : !!compatKey(user, provider);
 }
 function compatStatus(user) {
+  const list = compatStatusBase(user);
+  const entry = list.find((item) => item.claudeCode);
+  if (entry) {
+    const setting = claudeFallback.normalize(user && user.claudeCode && user.claudeCode.fallback);
+    Object.assign(entry.claudeCode, {
+      quota: claudeCode.quotaSnapshot(), fallback: setting,
+      fallbackTarget: claudeFallback.pickFallback(list, { ...setting, enabled: true }),
+      fallbackChoices: claudeFallback.candidates(list).map((item) => ({ id: item.id, label: item.label, models: item.models.slice(0, 80), kind: item.oauth || item.vertex || item.subscription ? 'subscription' : 'api' })),
+      lastFallback: claudeCode.lastFallbackNote(),
+    });
+  }
+  return list;
+}
+function compatStatusBase(user) {
   return availableCompatProviders(user).map((provider) => {
     const key = compatKey(user, provider);
     const status = {
@@ -2112,6 +2170,25 @@ app.get('/api/claude-code/install', async (req, res) => {
 app.delete('/api/claude-code/install', (req, res) => {
   if (!claudeCodeGuard(req, res, { write: true })) return;
   res.json(claudeCode.cancelInstall());
+});
+app.post('/api/claude-code/diagnose', async (req, res) => {
+  if (!claudeCodeGuard(req, res, { write: true })) return;
+  try { res.json({ ...(await claudeCode.diagnose()), providers: compatStatus(req.user) }); }
+  catch (error) { res.status(500).json({ error: 'Le diagnostic a échoué : ' + (error.message || error) }); }
+});
+app.put('/api/claude-code/fallback', (req, res) => {
+  if (!claudeCodeGuard(req, res, { write: true })) return;
+  const users = loadUsers();
+  const user = users.find((entry) => entry.id === req.user.id);
+  if (!user) return res.status(404).json({ error: 'Utilisateur introuvable.' });
+  const next = claudeFallback.normalize(req.body);
+  if (next.enabled && next.mode === 'custom') {
+    const choice = claudeFallback.candidates(compatStatus(user)).find((item) => item.id === next.provider);
+    if (!choice) return res.status(400).json({ error: 'Ce fournisseur n’est pas configuré : choisissez-en un autre ou le mode automatique.' });
+  }
+  user.claudeCode = { ...(user.claudeCode || {}), fallback: next };
+  saveUsers(users);
+  res.json({ fallback: next, providers: compatStatus(user) });
 });
 app.put('/api/claude-code/enabled', (req, res) => {
   if (!claudeCodeGuard(req, res, { write: true })) return;

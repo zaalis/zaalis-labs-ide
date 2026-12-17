@@ -9,6 +9,7 @@
     let job = null;           // install or update in progress: { id, action, timer, log }
     let busy = false;
     let lastError = '';
+    let diag = null;          // last diagnostic: { running } or { steps, ms }
 
     function apply(providers) {
         if (!Array.isArray(providers)) return;
@@ -106,6 +107,19 @@
         } catch (error) { lastError = error.message; }
         busy = false; rerender();
     }
+    async function runDiagnostic() {
+        if (diag && diag.running) return;
+        diag = { running: true }; lastError = ''; rerender();
+        try {
+            const data = await call('POST', '/api/claude-code/diagnose');
+            diag = { steps: data.steps || [], ok: !!data.ok, ms: data.ms || 0 };
+            apply(data.providers);
+        } catch (error) { diag = null; lastError = error.message; rerender(); }
+    }
+    async function saveFallback(next) {
+        try { apply((await call('PUT', '/api/claude-code/fallback', next)).providers); }
+        catch (error) { lastError = error.message; rerender(); }
+    }
     async function setEnabled(enabled) {
         try { apply((await call('PUT', '/api/claude-code/enabled', { enabled })).providers); }
         catch (error) { lastError = error.message; rerender(); }
@@ -142,6 +156,115 @@
 
     const planName = (plan) => ({ pro: 'Pro', max: 'Max', team: 'Team', enterprise: 'Enterprise', free: 'Free' }[String(plan || '').toLowerCase()] || (plan ? String(plan) : ''));
     const clock = (time) => new Date(time).toLocaleTimeString(en() ? 'en-GB' : 'fr-FR', { hour: '2-digit', minute: '2-digit' });
+
+    const LIMIT_NAMES = { five_hour: ['Session (5 h)', 'Session (5 h)'], seven_day: ['7 jours', '7 days'], seven_day_opus: ['7 jours · Opus', '7 days · Opus'], seven_day_sonnet: ['7 jours · Sonnet', '7 days · Sonnet'], overage: ['Usage supplémentaire', 'Extra usage'] };
+    const limitName = (type) => { const names = LIMIT_NAMES[type]; return names ? names[en() ? 1 : 0] : String(type).replace(/_/g, ' '); };
+    function untilReset(seconds) {
+        const ms = seconds * 1000 - Date.now();
+        if (!(ms > 0)) return '';
+        const minutes = Math.round(ms / 60000), days = Math.floor(minutes / 1440), hours = Math.floor((minutes % 1440) / 60);
+        return days ? `${days} ${t('j', 'd')} ${hours} h` : hours ? `${hours} h ${String(minutes % 60).padStart(2, '0')}` : `${minutes} min`;
+    }
+    function quotaBlock(info) {
+        const box = document.createElement('div');
+        box.className = 'cc-quota';
+        const limits = Array.isArray(info.quota) ? info.quota : [];
+        if (!limits.length) { box.appendChild(paragraph(t('Quota : affiché après la première requête (ou lancez le diagnostic).', 'Quota: shown after the first request (or run the diagnostic).'), 'account-sub-note')); return box; }
+        for (const limit of limits) {
+            const share = limit.utilization == null ? null : Math.round(limit.utilization * 100);
+            const level = /rejected|exceeded/i.test(limit.status) || (share != null && share >= 90) ? 'high' : (share != null && share >= 70) || limit.status !== 'allowed' || limit.overage ? 'mid' : 'low';
+            const line = document.createElement('div');
+            line.className = 'cc-quota-line';
+            const label = document.createElement('span');
+            label.textContent = limitName(limit.type);
+            const bar = document.createElement('div');
+            bar.className = `cc-bar ${level}`;
+            bar.setAttribute('role', 'progressbar'); bar.setAttribute('aria-valuemin', '0'); bar.setAttribute('aria-valuemax', '100');
+            if (share != null) bar.setAttribute('aria-valuenow', String(Math.min(share, 100)));
+            const fill = document.createElement('i');
+            fill.style.width = `${share == null ? 0 : Math.min(share, 100)}%`;
+            bar.appendChild(fill);
+            const reset = limit.resetsAt ? untilReset(limit.resetsAt) : '';
+            const text = document.createElement('small');
+            text.textContent = (share == null ? t('utilisation inconnue', 'usage unknown') : t(`${share} % utilisé`, `${share}% used`))
+                + (reset ? t(` · remise à zéro dans ${reset}`, ` · resets in ${reset}`) : '')
+                + (limit.overage ? t(' · usage supplémentaire en cours', ' · using extra usage') : '');
+            line.append(label, bar, text);
+            box.appendChild(line);
+        }
+        const when = Math.max(...limits.map((limit) => limit.at || 0));
+        if (when) box.appendChild(paragraph(t(`Mesuré à la dernière requête (${clock(when)}).`, `Measured on the last request (${clock(when)}).`), 'account-sub-note'));
+        return box;
+    }
+    function fallbackBlock(info) {
+        const box = document.createElement('div');
+        box.className = 'cc-fallback';
+        const setting = info.fallback || { enabled: false, mode: 'auto', provider: '', model: '' };
+        const toggle = document.createElement('label');
+        toggle.className = 'cc-fallback-toggle';
+        const check = Object.assign(document.createElement('input'), { type: 'checkbox', checked: !!setting.enabled });
+        check.addEventListener('change', () => saveFallback({ ...setting, enabled: check.checked }));
+        toggle.append(check, document.createTextNode(' ' + t('Si la limite Claude est atteinte, continuer avec un autre modèle', 'If the Claude limit is reached, continue with another model')));
+        box.appendChild(toggle);
+        if (setting.enabled) {
+            const choices = Array.isArray(info.fallbackChoices) ? info.fallbackChoices : [];
+            const which = document.createElement('select');
+            which.className = 'cc-fallback-select';
+            which.setAttribute('aria-label', t('Modèle de remplacement', 'Replacement model'));
+            which.appendChild(Object.assign(document.createElement('option'), { value: 'auto', textContent: t('Automatique (abonnement d’abord, sinon clé API)', 'Automatic (subscription first, then API key)'), selected: setting.mode !== 'custom' }));
+            for (const choice of choices) which.appendChild(Object.assign(document.createElement('option'), { value: choice.id, textContent: choice.label, selected: setting.mode === 'custom' && setting.provider === choice.id }));
+            which.addEventListener('change', () => saveFallback(which.value === 'auto' ? { enabled: true, mode: 'auto' } : { enabled: true, mode: 'custom', provider: which.value, model: '' }));
+            box.appendChild(which);
+            const picked = setting.mode === 'custom' ? choices.find((choice) => choice.id === setting.provider) : null;
+            if (picked && picked.models.length > 1) {
+                const model = document.createElement('select');
+                model.className = 'cc-fallback-select';
+                model.setAttribute('aria-label', t('Modèle', 'Model'));
+                for (const name of picked.models) model.appendChild(Object.assign(document.createElement('option'), { value: name, textContent: name, selected: (setting.model || picked.models[0]) === name }));
+                model.addEventListener('change', () => saveFallback({ enabled: true, mode: 'custom', provider: picked.id, model: model.value }));
+                box.appendChild(model);
+            }
+            const target = info.fallbackTarget;
+            box.appendChild(paragraph(target
+                ? t(`Prochain modèle utilisé : ${target.label} · ${target.model} (${target.kind === 'subscription' ? 'abonnement' : 'clé API'}).`, `Next model used: ${target.label} · ${target.model} (${target.kind === 'subscription' ? 'subscription' : 'API key'}).`)
+                : t('Aucun autre modèle n’est prêt : connectez un abonnement ou ajoutez une clé API.', 'No other model is ready: connect a subscription or add an API key.'), target ? 'account-sub-note' : 'chatgpt-sub-error'));
+        } else {
+            box.appendChild(paragraph(t('Désactivé : Claude s’arrête simplement quand sa limite est atteinte.', 'Off: Claude simply stops when its limit is reached.'), 'account-sub-note'));
+        }
+        if (info.lastFallback) box.appendChild(paragraph(t(`Dernier basculement à ${clock(info.lastFallback.at)} vers ${info.lastFallback.label} (${info.lastFallback.model}).`, `Last switch at ${clock(info.lastFallback.at)} to ${info.lastFallback.label} (${info.lastFallback.model}).`), 'account-sub-note'));
+        return box;
+    }
+    function diagnosticBlock() {
+        const box = document.createElement('div');
+        box.className = 'cc-diag';
+        if (diag.running) { box.appendChild(paragraph(t('Diagnostic en cours… (une requête minuscule est envoyée)', 'Running the diagnostic… (one tiny request is sent)'), 'chatgpt-sub-wait')); return box; }
+        const seconds = (ms) => (ms / 1000).toFixed(1);
+        const TEXT = {
+            program: (s) => s.state === 'ok' ? t(`Claude Code installé (version ${s.version || '?'})`, `Claude Code installed (version ${s.version || '?'})`) : t('Claude Code est introuvable sur ce PC', 'Claude Code was not found on this PC'),
+            version: (s) => s.state === 'ok' ? t('Version à jour', 'Up to date') : t(`Version ancienne (${s.current} → ${s.latest})`, `Old version (${s.current} → ${s.latest})`),
+            login: (s) => s.state === 'ok' ? t(`Connecté avec votre abonnement Claude${s.plan ? ` ${planName(s.plan)}` : ''}`, `Signed in with your Claude${s.plan ? ` ${planName(s.plan)}` : ''} subscription`)
+                : s.reason === 'api_billing' ? t('Connecté en facturation API (pas un abonnement)', 'Signed in with API billing (not a subscription)') : t('Non connecté', 'Not signed in'),
+            request: (s) => s.state === 'fail' ? t(`Requête de test refusée : ${s.message || s.code}`, `Test request refused: ${s.message || s.code}`)
+                : s.state === 'warn' ? t('Requête envoyée mais réponse vide', 'Request sent but the answer was empty') : t(`Requête de test réussie en ${seconds(s.ms)} s (premier mot en ${seconds(s.firstMs)} s)`, `Test request succeeded in ${seconds(s.ms)} s (first word in ${seconds(s.firstMs)} s)`),
+            billing: (s) => s.state === 'ok' ? t('Facturation confirmée : abonnement, aucune clé API', 'Billing confirmed: subscription, no API key') : s.state === 'fail' ? t('La requête passait par une clé API : refusée', 'The request went through an API key: refused') : t('Facturation non confirmée', 'Billing not confirmed'),
+            quota: (s) => {
+                const worst = Math.max(0, ...(s.limits || []).map((item) => item.utilization || 0));
+                return s.state === 'skip' ? t('Quota non communiqué', 'Quota not reported') : s.state === 'fail' ? t('Limite atteinte', 'Limit reached')
+                    : s.state === 'warn' ? t(`Quota presque atteint (${Math.round(worst * 100)} %)`, `Quota nearly reached (${Math.round(worst * 100)}%)`) : t(`Quota correct (${Math.round(worst * 100)} % utilisé)`, `Quota fine (${Math.round(worst * 100)}% used)`);
+            },
+        };
+        const list = document.createElement('ul');
+        list.className = 'cc-diag-list';
+        for (const step of diag.steps) {
+            const item = document.createElement('li');
+            item.className = `cc-diag-${step.state}`;
+            item.textContent = `${step.state === 'ok' ? '✓' : step.state === 'warn' ? '!' : step.state === 'fail' ? '✗' : '–'} ${(TEXT[step.id] || (() => step.id))(step)}`;
+            list.appendChild(item);
+        }
+        box.appendChild(list);
+        box.appendChild(paragraph(diag.ok ? t(`Tout fonctionne (${seconds(diag.ms)} s).`, `Everything works (${seconds(diag.ms)} s).`) : t('Un point est à corriger (voir ✗ ci-dessus).', 'One thing needs fixing (see ✗ above).'), diag.ok ? 'cc-billing' : 'chatgpt-sub-error'));
+        return box;
+    }
 
     function row(provider) {
         const info = provider.claudeCode || {};
@@ -235,18 +358,22 @@
                 : t(`Facturation : votre abonnement Claude${info.plan ? ` ${planName(info.plan)}` : ''} (pas l’API).`, `Billing: your Claude${info.plan ? ` ${planName(info.plan)}` : ''} subscription (not the API).`)
                     + (used === 'subscription' ? t(` Confirmé à la dernière requête (${clock(info.lastUse.at)}).`, ` Confirmed on the last request (${clock(info.lastUse.at)}).`) : t(' Sera confirmé à la première requête.', ' Will be confirmed on the first request.'));
             card.appendChild(billing);
+            card.appendChild(quotaBlock(info));
+            card.appendChild(fallbackBlock(info));
             const detail = [info.account, info.version && `Claude Code ${info.version}`].filter(Boolean).join(' · ');
             if (detail) card.appendChild(paragraph(detail, 'account-sub-note'));
             actions.appendChild(info.enabled
                 ? button(t('Désactiver', 'Turn off'), 'btn-ghost', () => setEnabled(false))
                 : button(t('Activer', 'Turn on'), 'btn-primary', () => setEnabled(true)));
             actions.appendChild(button(t('Vérifier à nouveau', 'Check again'), 'btn-ghost', refresh, busy));
+            actions.appendChild(button(t('Diagnostiquer', 'Diagnose'), 'btn-ghost', runDiagnostic, busy || !!(diag && diag.running)));
         }
         if (!job && info.installed && info.updateAvailable) {
             card.appendChild(paragraph(t(`Mise à jour disponible : ${info.version} → ${info.latest}.`, `Update available: ${info.version} → ${info.latest}.`), 'account-sub-note'));
             actions.appendChild(button(t('Mettre à jour', 'Update'), 'btn-ghost', () => startJob('update'), busy || !!flow));
         }
         card.appendChild(actions);
+        if (diag) card.appendChild(diagnosticBlock());
         if (lastError) {
             const error = paragraph(lastError, 'chatgpt-sub-error');
             error.setAttribute('role', 'alert');
