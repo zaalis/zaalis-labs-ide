@@ -1500,7 +1500,8 @@ function compatStatus(user) {
       status.beta = true;
       status.subscription = true;
       status.claudeCode = { enabled: claudeCodeEnabled(user), installed: !!state.installed, version: state.version || '', loggedIn: !!state.loggedIn,
-        ready: !!state.ready, reason: state.reason || 'unknown', plan: state.plan || '', account: state.account || '', installHint: claudeCode.INSTALL_HINT };
+        ready: !!state.ready, reason: state.reason || 'unknown', plan: state.plan || '', account: state.account || '', installHint: claudeCode.INSTALL_HINT,
+        latest: state.latest || '', updateAvailable: !!state.updateAvailable, canAutoInstall: !!state.canAutoInstall };
       status.configured = claudeCodeReady(user);
     }
     if (provider.oauth) {
@@ -2057,6 +2058,19 @@ app.get('/api/claude-code/login', async (req, res) => {
 app.delete('/api/claude-code/login', (req, res) => {
   if (!claudeCodeGuard(req, res, { write: true })) return;
   res.json(claudeCode.cancelLogin());
+});
+app.post('/api/claude-code/install', (req, res) => {
+  if (!claudeCodeGuard(req, res, { write: true })) return;
+  try { res.status(202).json(claudeCode.startInstall(req.body && req.body.action)); } catch (error) { res.status(error.status || 500).json({ error: error.message, code: error.code }); }
+});
+app.get('/api/claude-code/install', async (req, res) => {
+  if (!claudeCodeGuard(req, res)) return;
+  const job = claudeCode.installState(String(req.query.id || ''));
+  res.json({ ...job, ...(job.state === 'done' ? { providers: compatStatus(req.user), status: { ...(await claudeCode.status()), path: undefined } } : {}) });
+});
+app.delete('/api/claude-code/install', (req, res) => {
+  if (!claudeCodeGuard(req, res, { write: true })) return;
+  res.json(claudeCode.cancelInstall());
 });
 app.put('/api/claude-code/enabled', (req, res) => {
   if (!claudeCodeGuard(req, res, { write: true })) return;

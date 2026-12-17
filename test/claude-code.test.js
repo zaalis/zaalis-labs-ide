@@ -177,3 +177,69 @@ test('signing in runs `claude auth login` and reports the outcome', async () => 
   assert.equal((await claudeCode.status({ force: true })).ready, true);
   assert.equal(claudeCode.loginState('autre').state, 'none');
 });
+
+test('versions are compared number by number', () => {
+  assert.equal(claudeCode.compareVersions('2.1.351', '2.1.172'), 1);
+  assert.equal(claudeCode.compareVersions('2.1.9', '2.1.10'), -1);
+  assert.equal(claudeCode.compareVersions('3.0.0', '3.0.0'), 0);
+});
+
+async function finished(read) {
+  let now = read();
+  for (let i = 0; i < 100 && now.state === 'running'; i += 1) { await new Promise((r) => setTimeout(r, 100)); now = read(); }
+  return now;
+}
+
+test('an old version is flagged and updated with `claude update`', async () => {
+  process.env.FAKE_VERSION_FILE = path.join(tmp(), 'version');
+  process.env.ZAALIS_CLAUDE_LATEST = '99.0.0';
+  try {
+    const before = await claudeCode.status({ force: true });
+    assert.equal(before.version, '9.9.9'); assert.equal(before.latest, '99.0.0'); assert.equal(before.updateAvailable, true);
+    assert.throws(() => claudeCode.startInstall('install'), (error) => error.code === 'already_installed');
+    const job = claudeCode.startInstall('update');
+    assert.equal(job.state, 'running');
+    assert.equal(claudeCode.startInstall('update').id, job.id, 'one job at a time');
+    const now = await finished(() => claudeCode.installState(job.id));
+    assert.equal(now.state, 'done');
+    const after = await claudeCode.status({ force: true });
+    assert.equal(after.version, '99.0.0'); assert.equal(after.updateAvailable, false);
+    process.env.FAKE_UPDATE_FAIL = '1';
+    const failed = await finished(() => claudeCode.startInstall('update'));
+    const end = await finished(() => claudeCode.installState(failed.id));
+    assert.equal(end.state, 'error'); assert.match(end.error, /winget install/);
+  } finally { delete process.env.FAKE_VERSION_FILE; delete process.env.ZAALIS_CLAUDE_LATEST; delete process.env.FAKE_UPDATE_FAIL; await claudeCode.status({ force: true }); }
+});
+
+test('a missing Claude Code is installed with winget, then found', async () => {
+  const dir = tmp();
+  const target = path.join(dir, 'claude.js');
+  const argsFile = path.join(dir, 'winget-args.json');
+  process.env.ZAALIS_CLAUDE_BIN = target;
+  process.env.ZAALIS_WINGET_BIN = path.join(__dirname, 'fixtures', 'fake-winget.js');
+  process.env.FAKE_WINGET_TARGET = target;
+  process.env.FAKE_ARGS_FILE = argsFile;
+  try {
+    const missing = await claudeCode.status({ force: true });
+    assert.equal(missing.installed, false); assert.equal(missing.canAutoInstall, true);
+    assert.throws(() => claudeCode.startInstall('update'), (error) => error.code === 'not_installed');
+    const job = claudeCode.startInstall('install');
+    const now = await finished(() => claudeCode.installState(job.id));
+    assert.equal(now.state, 'done');
+    assert.deepEqual(JSON.parse(fs.readFileSync(argsFile, 'utf8')).slice(0, 3), ['install', '--id', 'Anthropic.ClaudeCode']);
+    assert.equal((await claudeCode.status({ force: true })).installed, true);
+    fs.unlinkSync(target);
+    process.env.FAKE_WINGET_FAIL = '1';
+    await claudeCode.status({ force: true });
+    const failed = claudeCode.startInstall('install');
+    const end = await finished(() => claudeCode.installState(failed.id));
+    assert.equal(end.state, 'error'); assert.match(end.error, /Installer failed/);
+    delete process.env.ZAALIS_WINGET_BIN;
+    process.env.ZAALIS_WINGET_BIN = path.join(dir, 'absent.js');
+    assert.throws(() => claudeCode.startInstall('install'), (error) => error.code === 'no_winget');
+  } finally {
+    process.env.ZAALIS_CLAUDE_BIN = FAKE;
+    for (const key of ['ZAALIS_WINGET_BIN', 'FAKE_WINGET_TARGET', 'FAKE_ARGS_FILE', 'FAKE_WINGET_FAIL']) delete process.env[key];
+    await claudeCode.status({ force: true });
+  }
+});

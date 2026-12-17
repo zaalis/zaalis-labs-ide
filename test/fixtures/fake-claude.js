@@ -8,7 +8,10 @@ const state = process.env.FAKE_STATE;
 const mode = () => (state && fs.existsSync(state) ? 'ready' : process.env.FAKE_AUTH || 'ready');
 const say = (value) => process.stdout.write(JSON.stringify(value) + '\n');
 
-if (args[0] === '--version') { console.log('9.9.9 (Claude Code)'); process.exit(0); }
+const versionFile = process.env.FAKE_VERSION_FILE;
+const version = () => (versionFile && fs.existsSync(versionFile) ? fs.readFileSync(versionFile, 'utf8').trim() : '9.9.9');
+if (args[0] === '--version') { console.log(version() + ' (Claude Code)'); process.exit(0); }
+if (args[0] === 'update') { if (versionFile) fs.writeFileSync(versionFile, '99.0.0'); console.log('Updated'); process.exit(process.env.FAKE_UPDATE_FAIL ? 1 : 0); }
 if (args[0] === 'auth' && args[1] === 'status') {
   const m = mode();
   say(m === 'out' ? { loggedIn: false } : { loggedIn: true, authMethod: m === 'console' ? 'console' : 'claude.ai', subscriptionType: 'max' });

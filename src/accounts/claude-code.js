@@ -28,6 +28,8 @@ const IDLE_MS = 180000;
 const TOTAL_MS = 15 * 60 * 1000;
 const STATUS_TTL_MS = 20000;
 const LOGIN_TTL_MS = 5 * 60 * 1000;
+const INSTALL_TTL_MS = 10 * 60 * 1000;
+const LATEST_TTL_MS = 6 * 60 * 60 * 1000;
 const INSTALL_HINT = 'winget install Anthropic.ClaudeCode';
 const SYSTEM_STUB = 'Tu es le moteur de langage d’un environnement de développement. Les consignes complètes, les outils disponibles et la conversation sont fournis dans le message de l’utilisateur : suis-les à la lettre. Réponds directement.';
 
@@ -112,12 +114,100 @@ function run(bin, args, { timeout = 15000, input = '' } = {}) {
   });
 }
 
+// --- Versions ---------------------------------------------------------------
+// The latest published version is read from the public npm registry (no
+// account data is sent), cached for hours, and silently ignored when offline.
+
+function compareVersions(a, b) {
+  const left = String(a).split('.').map((part) => parseInt(part, 10) || 0);
+  const right = String(b).split('.').map((part) => parseInt(part, 10) || 0);
+  for (let i = 0; i < 3; i += 1) if ((left[i] || 0) !== (right[i] || 0)) return (left[i] || 0) > (right[i] || 0) ? 1 : -1;
+  return 0;
+}
+let latestCache = { at: 0, value: '' };
+async function latestVersion() {
+  if (process.env.ZAALIS_CLAUDE_LATEST !== undefined) return process.env.ZAALIS_CLAUDE_LATEST;
+  if (process.env.ZAALIS_CLAUDE_BIN) return '';
+  if (Date.now() - latestCache.at < LATEST_TTL_MS) return latestCache.value;
+  let value = '';
+  try {
+    const response = await fetch('https://registry.npmjs.org/@anthropic-ai/claude-code/latest', { signal: AbortSignal.timeout(4000), headers: { Accept: 'application/json' } });
+    if (response.ok) value = (/^\d+\.\d+\.\d+$/.exec(String((await response.json()).version || '')) || [''])[0];
+  } catch { /* offline: no update hint */ }
+  // A failed lookup is retried soon, a successful one only after hours.
+  latestCache = { at: value ? Date.now() : Date.now() - LATEST_TTL_MS + 5 * 60 * 1000, value: value || latestCache.value };
+  return latestCache.value;
+}
+
+// --- Install and update -----------------------------------------------------
+// Only on an explicit click in Settings. Installing uses winget (Anthropic's
+// signed package); updating uses `claude update`, or winget for a winget copy.
+
+function isWinget(bin) { return /[\\/]WinGet[\\/]/i.test(String(bin || '')); }
+function findWinget() {
+  if (process.env.ZAALIS_WINGET_BIN) return isFile(process.env.ZAALIS_WINGET_BIN) ? process.env.ZAALIS_WINGET_BIN : '';
+  if (process.platform !== 'win32') return '';
+  const local = process.env.LOCALAPPDATA || path.join(os.homedir(), 'AppData', 'Local');
+  const dirs = [...String(process.env.PATH || process.env.Path || '').split(path.delimiter), path.join(local, 'Microsoft', 'WindowsApps')].filter(Boolean);
+  for (const dir of dirs) { const candidate = path.join(dir.replace(/^"|"$/g, ''), 'winget.exe'); if (isFile(candidate)) return candidate; }
+  return '';
+}
+const WINGET_FLAGS = ['--id', 'Anthropic.ClaudeCode', '-e', '--accept-package-agreements', '--accept-source-agreements', '--disable-interactivity'];
+// winget answers 0x8A15002B (no applicable update) when already up to date.
+const WINGET_NOTHING_TO_DO = new Set([-1978335189, 2316632107]);
+
+let installJob = null;
+const publicInstall = (job) => job ? { id: job.id, action: job.action, state: job.state, error: job.error, log: job.log.slice(-4).join(' ').slice(-300) } : { state: 'none' };
+function startInstall(action) {
+  if (installJob && installJob.state === 'running') return publicInstall(installJob);
+  const bin = findBinary();
+  const kind = action === 'update' ? 'update' : 'install';
+  if (kind === 'update' && !bin) throw fail(409, 'Claude Code n’est pas installé : installez-le d’abord.', 'not_installed');
+  if (kind === 'install' && bin) throw fail(409, 'Claude Code est déjà installé.', 'already_installed');
+  const winget = findWinget();
+  let command, args;
+  if (kind === 'update' && !isWinget(bin)) { command = bin; args = ['update']; }
+  else if (winget) { command = winget; args = [kind === 'update' ? 'upgrade' : 'install', ...WINGET_FLAGS]; }
+  else throw fail(501, `Installation automatique indisponible (winget introuvable). Lancez manuellement : ${INSTALL_HINT}`, 'no_winget');
+  const job = { id: crypto.randomBytes(12).toString('hex'), action: kind, state: 'running', error: '', log: [], child: null };
+  installJob = job;
+  const child = track(launch(command, args, { env: cleanEnv(), cwd: workDir(), windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] }));
+  job.child = child;
+  const settle = (state, error = '') => { if (job.state !== 'running') return; job.state = state; job.error = error; clearTimeout(timer); killTree(child); };
+  const timer = setTimeout(() => settle('error', 'L’installation a pris trop de temps et a été arrêtée.'), INSTALL_TTL_MS);
+  const onData = (data) => {
+    for (const line of String(data).replace(/\u001b\[[0-9;?]*[A-Za-z]/g, '').split(/[\r\n]+/)) {
+      const clean = line.replace(/[\u0000-\u001f]/g, '').trim();
+      if (clean.length > 2 && !/^[-\\|/ ]+$/.test(clean)) job.log = [...job.log, clean.slice(0, 160)].slice(-12);
+    }
+  };
+  child.stdout.on('data', onData);
+  child.stderr.on('data', onData);
+  child.on('error', () => settle('error', 'Impossible de lancer l’installation.'));
+  child.on('close', async (code) => {
+    if (job.state !== 'running') return;
+    const now = await status({ force: true });
+    const okay = code === 0 || WINGET_NOTHING_TO_DO.has(code);
+    if (okay && now.installed) settle('done');
+    else if (okay) settle('error', 'Claude Code est installé mais introuvable : redémarrez l’IDE puis vérifiez à nouveau.');
+    else settle('error', `L’opération a échoué${job.log.length ? ` : ${job.log[job.log.length - 1]}` : ''}. Vous pouvez la lancer à la main : ${INSTALL_HINT}`);
+  });
+  return publicInstall(job);
+}
+function installState(id) { return installJob && (!id || installJob.id === id) ? publicInstall(installJob) : { state: 'none' }; }
+function cancelInstall() {
+  if (installJob && installJob.state === 'running') { installJob.state = 'cancelled'; killTree(installJob.child); }
+  return { state: 'cancelled' };
+}
+
 // --- Status -----------------------------------------------------------------
 
 async function readStatus() {
   const bin = findBinary();
-  if (!bin) return { installed: false, loggedIn: false, ready: false, reason: 'not_installed', installHint: INSTALL_HINT };
+  const latest = await latestVersion();
+  if (!bin) return { installed: false, loggedIn: false, ready: false, reason: 'not_installed', installHint: INSTALL_HINT, latest, canAutoInstall: !!findWinget() };
   const [version, auth] = await Promise.all([run(bin, ['--version'], { timeout: 15000 }), run(bin, ['auth', 'status', '--json'], { timeout: 20000 })]);
+  const current = (/\d+\.\d+\.\d+/.exec(version.stdout) || [''])[0];
   let data = {};
   try { data = JSON.parse(auth.stdout.slice(auth.stdout.indexOf('{'))); } catch {}
   const loggedIn = auth.code === 0 && data.loggedIn === true;
@@ -126,7 +216,10 @@ async function readStatus() {
   return {
     installed: true,
     path: bin,
-    version: (/\d+\.\d+\.\d+/.exec(version.stdout) || [''])[0],
+    version: current,
+    latest,
+    updateAvailable: !!(current && latest && compareVersions(latest, current) > 0),
+    canAutoInstall: !!findWinget() || !isWinget(bin),
     loggedIn,
     method,
     subscription,
@@ -174,6 +267,7 @@ function startLogin() {
   const flow = { id: crypto.randomBytes(12).toString('hex'), state: 'pending', url: '', error: '', startedAt: Date.now() };
   login = flow;
   const child = track(launch(bin, ['auth', 'login', '--claudeai'], { env: cleanEnv(), cwd: workDir(), windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] }));
+  flow.child = child;
   const settle = (state, error = '') => {
     if (flow.state !== 'pending') return;
     flow.state = state; flow.error = error; clearTimeout(timer); killTree(child);
@@ -458,6 +552,6 @@ async function collect(body, options) {
 }
 
 module.exports = {
-  MODELS, INSTALL_HINT, findBinary, cleanEnv, status, cachedStatus, startLogin, loginState, cancelLogin, killAll,
+  MODELS, INSTALL_HINT, findBinary, cleanEnv, status, cachedStatus, startLogin, loginState, cancelLogin, startInstall, installState, cancelInstall, compareVersions, killAll,
   buildPrompt, ToolCallParser, describeError, streamCompletion, collect, loginUrl,
 };

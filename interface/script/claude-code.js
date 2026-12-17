@@ -6,6 +6,7 @@
     const en = () => state.language === 'en';
     const t = (fr, english) => (en() ? english : fr);
     let flow = null;          // sign-in in progress: { id, timer }
+    let job = null;           // install or update in progress: { id, action, timer, log }
     let busy = false;
     let lastError = '';
 
@@ -67,6 +68,44 @@
         } catch (error) { lastError = error.message; }
         busy = false; rerender();
     }
+    function stopJob(cancel) {
+        if (!job) return;
+        clearTimeout(job.timer);
+        if (cancel) call('DELETE', '/api/claude-code/install').catch(() => {});
+        job = null;
+    }
+    async function pollJob() {
+        if (!job) return;
+        const current = job;
+        try {
+            const data = await call('GET', `/api/claude-code/install?id=${encodeURIComponent(current.id)}`);
+            if (job !== current) return;
+            if (data.state === 'done') {
+                const action = current.action;
+                stopJob(false);
+                apply(data.providers);
+                window.showToast?.('Claude Code', action === 'update' ? t('Claude Code est à jour.', 'Claude Code is up to date.') : t('Claude Code est installé : connectez-vous pour terminer.', 'Claude Code is installed: sign in to finish.'));
+                return;
+            }
+            if (data.state !== 'running') {
+                stopJob(false);
+                if (data.state === 'error') lastError = data.error || t('L’opération a échoué.', 'The operation failed.');
+                rerender();
+                return;
+            }
+            if (data.log !== current.log) { current.log = data.log; rerender(); }
+        } catch (error) { /* the server is busy: try again */ }
+        if (job === current) current.timer = setTimeout(pollJob, 1500);
+    }
+    async function startJob(action) {
+        if (job || busy) return;
+        busy = true; lastError = ''; rerender();
+        try {
+            const data = await call('POST', '/api/claude-code/install', { action });
+            job = { id: data.id, action, log: '', timer: setTimeout(pollJob, 1500) };
+        } catch (error) { lastError = error.message; }
+        busy = false; rerender();
+    }
     async function setEnabled(enabled) {
         try { apply((await call('PUT', '/api/claude-code/enabled', { enabled })).providers); }
         catch (error) { lastError = error.message; rerender(); }
@@ -108,7 +147,8 @@
         const stateLabel = document.createElement('strong');
         stateLabel.className = 'account-sub-status';
         let text;
-        if (flow) text = t('Connexion en cours…', 'Signing in…');
+        if (job) text = job.action === 'update' ? t('Mise à jour en cours…', 'Updating…') : t('Installation en cours…', 'Installing…');
+        else if (flow) text = t('Connexion en cours…', 'Signing in…');
         else if (!info.installed) text = t('Claude Code absent', 'Claude Code missing');
         else if (!info.loggedIn) text = t('Non connecté', 'Not connected');
         else if (info.reason === 'api_billing') text = t('Compte API (pas un abonnement)', 'API account (not a subscription)');
@@ -125,7 +165,11 @@
 
         const actions = document.createElement('div');
         actions.className = 'chatgpt-sub-actions';
-        if (flow) {
+        if (job) {
+            card.appendChild(paragraph(t('Cela peut prendre quelques minutes. Windows peut demander une autorisation.', 'This can take a few minutes. Windows may ask for permission.'), 'chatgpt-sub-wait'));
+            if (job.log) card.appendChild(paragraph(job.log, 'account-sub-note'));
+            actions.appendChild(button(t('Annuler', 'Cancel'), 'btn-ghost', () => { stopJob(true); rerender(); }));
+        } else if (flow) {
             card.appendChild(paragraph(t('Une page Claude s’est ouverte dans votre navigateur : connectez-vous puis revenez ici.', 'A Claude page opened in your browser: sign in, then come back here.'), 'chatgpt-sub-wait'));
             if (flow.url) actions.appendChild(button(t('Ouvrir la page', 'Open the page'), 'btn-primary', () => openUrl(flow.url)));
             actions.appendChild(button(t('Annuler', 'Cancel'), 'btn-ghost', () => { stopFlow(true); rerender(); }));
@@ -135,9 +179,10 @@
             command.textContent = info.installHint || 'winget install Anthropic.ClaudeCode';
             card.appendChild(paragraph(t('Installez Claude Code (commande à lancer dans un terminal), puis vérifiez à nouveau :', 'Install Claude Code (run in a terminal), then check again:')));
             card.appendChild(command);
+            if (info.canAutoInstall) actions.appendChild(button(t('Installer Claude Code', 'Install Claude Code'), 'btn-primary', () => startJob('install'), busy));
             actions.append(
                 button(t('Copier la commande', 'Copy command'), 'btn-ghost', async () => { try { await navigator.clipboard.writeText(command.textContent); } catch {} }),
-                button(t('Vérifier à nouveau', 'Check again'), 'btn-primary', refresh, busy));
+                button(t('Vérifier à nouveau', 'Check again'), info.canAutoInstall ? 'btn-ghost' : 'btn-primary', refresh, busy));
         } else if (!info.loggedIn || info.reason === 'api_billing') {
             if (info.reason === 'api_billing') card.appendChild(paragraph(t('Claude Code est connecté avec la facturation API (Console). Reconnectez-vous avec votre abonnement Claude.', 'Claude Code is signed in with API billing (Console). Sign in again with your Claude subscription.'), 'chatgpt-sub-error'));
             actions.appendChild(button(info.reason === 'api_billing' ? t('Se reconnecter', 'Sign in again') : t('Se connecter avec Claude', 'Sign in with Claude'), 'btn-primary', connect, busy));
@@ -149,6 +194,10 @@
                 ? button(t('Désactiver', 'Turn off'), 'btn-ghost', () => setEnabled(false))
                 : button(t('Activer', 'Turn on'), 'btn-primary', () => setEnabled(true)));
             actions.appendChild(button(t('Vérifier à nouveau', 'Check again'), 'btn-ghost', refresh, busy));
+        }
+        if (!job && info.installed && info.updateAvailable) {
+            card.appendChild(paragraph(t(`Mise à jour disponible : ${info.version} → ${info.latest}.`, `Update available: ${info.version} → ${info.latest}.`), 'account-sub-note'));
+            actions.appendChild(button(t('Mettre à jour', 'Update'), 'btn-ghost', () => startJob('update'), busy || !!flow));
         }
         card.appendChild(actions);
         if (lastError) {
