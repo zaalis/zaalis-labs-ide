@@ -19,7 +19,7 @@
 
 const PROVIDERS = Object.freeze([
   { id: 'chatgpt', label: 'ChatGPT (abonnement)', baseUrl: 'https://chatgpt.com/backend-api/codex', oauth: 'chatgpt',
-    models: ['gpt-6.2-astra', 'gpt-6.2-sol', 'gpt-6-astra', 'gpt-6.1-sol', 'gpt-6.1-terra', 'gpt-6-luna', 'gpt-6-sol', 'gpt-5.6-sol', 'gpt-5.6-terra', 'gpt-5.6-luna', 'gpt-5.5', 'gpt-5.4', 'gpt-5.4-mini'] },
+    models: [] },
   { id: 'xai-sub', label: 'Grok / xAI (abonnement)', baseUrl: 'https://api.x.ai/v1', oauth: 'xai',
     models: ['grok-4.7', 'grok-4.6'] },
   { id: 'minimax-sub', label: 'MiniMax (abonnement)', baseUrl: 'https://api.minimax.io/anthropic/v1', oauth: 'minimax',
@@ -32,7 +32,7 @@ const PROVIDERS = Object.freeze([
   // Claude Code program they installed and signed in to (claude-code.js).
   // No key and no URL: the loopback adapter in server.js runs `claude -p`.
   { id: 'claude-code', label: 'Claude (abonnement, bêta)', baseUrl: 'https://claude.ai', claudeCode: true, beta: true, context: 200000,
-    models: ['claude-opus-5-5', 'claude-sonnet-5-5', 'claude-haiku-5-5', 'claude-fable-5-2'] },
+    models: [] },
   { id: 'openrouter', label: 'OpenRouter', baseUrl: 'https://openrouter.ai/api/v1', models: [] },
   { id: 'deepseek', label: 'DeepSeek', baseUrl: 'https://api.deepseek.com/v1', models: ['deepseek-v4-pro', 'deepseek-flash'] },
   { id: 'zai', label: 'Z.AI (GLM)', baseUrl: 'https://api.z.ai/api/paas/v4',
@@ -110,24 +110,31 @@ function binding(provider, model) {
   return { provider: 'compat', model: `${entry.id}::${name}` };
 }
 
-// The subscription backend takes `low | medium | high`, which is also all the
-// Rust chat-completions adapter can express: no level is offered beyond that.
-const SUBSCRIPTION_REASONING = Object.freeze([
-  { id: 'low', label: 'Faible', value: 1 },
-  { id: 'medium', label: 'Moyen', value: 2 },
-  { id: 'high', label: 'Élevé', value: 3 },
+// Wire values must match the compat adapter in openai.rs.
+const subscriptionLevels = new Map([
+  ['none', [9, 'Désactivé']], ['minimal', [8, 'Minimal']], ['low', [1, 'Faible']],
+  ['medium', [2, 'Moyen']], ['high', [3, 'Élevé']], ['xhigh', [5, 'Très élevé']],
+  ['max', [4, 'Maximum']], ['ultra', [6, 'Ultra']], ['persistent', [7, 'Persistant']],
 ]);
 
-function capabilities(provider, model, ready) {
+function subscriptionReasoning(efforts = []) {
+  const levels = [];
+  for (const [id, [value, label]] of subscriptionLevels) {
+    if (efforts.includes(id)) levels.push({ id, value, label });
+  }
+  if (!levels.length) return { mode: 'native', supported: false, levels };
+  levels.unshift({ id: 'default', value: 0, label: 'Par défaut' });
+  return { mode: 'effort', supported: true, levels };
+}
+
+function capabilities(provider, model, ready, efforts) {
   const entry = get(provider);
   const lower = String(model || '').toLowerCase();
   if (entry.claudeCode) {
     return {
       provider: `${PREFIX}${entry.id}`,
       model: String(model || ''),
-      // The Rust chat-completions adapter sends no effort level to a compat
-      // endpoint; the thinking Claude streams back is displayed.
-      reasoning: { mode: 'native', supported: false, levels: [] },
+      reasoning: subscriptionReasoning(efforts),
       contextWindow: entry.context,
       tools: true,
       vision: false,
@@ -138,7 +145,7 @@ function capabilities(provider, model, ready) {
     return {
       provider: `${PREFIX}${entry.id}`,
       model: String(model || ''),
-      reasoning: { mode: 'effort', supported: entry.oauth === 'chatgpt', levels: entry.oauth === 'chatgpt' ? SUBSCRIPTION_REASONING : [] },
+      reasoning: subscriptionReasoning(efforts),
       contextWindow: entry.oauth === 'minimax' ? 200000 : 272000,
       tools: true,
       vision: entry.oauth === 'minimax' ? /^minimax-m3/i.test(lower) : true,

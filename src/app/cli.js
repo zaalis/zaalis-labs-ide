@@ -424,7 +424,7 @@ async function ensureAuth() {
 // first; the first entry of each list is that provider's default.
 // ---------------------------------------------------------------------------
 const SUBMODELS = {
-  codex:  ['gpt-6.2-astra', 'gpt-6.2-sol', 'gpt-6-astra', 'gpt-6.1-sol', 'gpt-6.1-terra', 'gpt-6-luna', 'gpt-6-sol', 'gpt-daybreak-blue-latest', 'gpt-daybreak-red-latest', 'gpt-5.6-sol', 'gpt-5.6-terra', 'gpt-5.6-luna', 'gpt-5.5', 'gpt-5.4', 'gpt-5.4-mini', 'gpt-5.4-nano', 'gpt-5.2', 'gpt-5.1', 'o3-mini', 'o1', 'gpt-4o-mini', 'gpt-3.5-turbo', 'gpt-4'],
+  codex:  ['gpt-6.3-astra', 'gpt-6.2-astra', 'gpt-6.2-sol', 'gpt-6-astra', 'gpt-6.1-sol', 'gpt-6.1-terra', 'gpt-6-luna', 'gpt-6-sol', 'gpt-daybreak-blue-latest', 'gpt-daybreak-red-latest', 'gpt-5.6-sol', 'gpt-5.6-terra', 'gpt-5.6-luna', 'gpt-5.5', 'gpt-5.4', 'gpt-5.4-mini', 'gpt-5.4-nano', 'gpt-5.2', 'gpt-5.1', 'o3-mini', 'o1'],
   claude: ['claude-fable-5-2', 'claude-opus-5-5', 'claude-sonnet-5-5', 'claude-haiku-5-5', 'claude-fable-5-1', 'claude-opus-5', 'claude-fable-5', 'claude-opus-4-8', 'claude-sonnet-5', 'claude-haiku-4-5'],
   gemini: ['gemini-4-neon', 'gemini-4-carbon', 'gemini-4-argon', 'gemini-4-hydrogen', 'gemini-3.8-flash', 'gemini-3.1-pro-preview', 'gemini-3.1-flash-lite', 'gemini-3-flash-preview'],
   grok:   ['grok-4.7', 'grok-4.6', 'grok-4.5', 'grok-4.3', 'grok-4.20-multi-agent-0309', 'grok-4.20-0309-reasoning', 'grok-4.20-0309-non-reasoning', 'grok-build-0.1', 'grok-imagine-image-2.0', 'grok-imagine-image'],
@@ -432,7 +432,7 @@ const SUBMODELS = {
   kimi:   ['kimi-k3.1-pro', 'kimi-k3.1-pro-highspeed', 'kimi-k3', 'kimi-k2.7-code', 'kimi-k2.7-code-highspeed', 'kimi-k2.6'],
 };
 const MODEL_LABELS = {
-  'gpt-6.2-astra': 'GPT-6.2 Astra', 'gpt-6.2-sol': 'GPT-6.2 Sol', 'gpt-6-astra': 'GPT-6 Astra', 'gpt-6.1-sol': 'GPT-6.1 Sol', 'gpt-6.1-terra': 'GPT-6.1 Terra', 'gpt-6-luna': 'GPT-6 Luna', 'gpt-6-sol': 'GPT-6 Sol', 'gpt-daybreak-blue-latest': 'Daybreak Blue', 'gpt-daybreak-red-latest': 'Daybreak Red', 'gpt-5.6-sol': 'GPT-5.6 Sol', 'gpt-5.6-terra': 'GPT-5.6 Terra', 'gpt-5.6-luna': 'GPT-5.6 Luna',
+  'gpt-6.3-astra': 'GPT-6.3 Astra', 'gpt-6.2-astra': 'GPT-6.2 Astra', 'gpt-6.2-sol': 'GPT-6.2 Sol', 'gpt-6-astra': 'GPT-6 Astra', 'gpt-6.1-sol': 'GPT-6.1 Sol', 'gpt-6.1-terra': 'GPT-6.1 Terra', 'gpt-6-luna': 'GPT-6 Luna', 'gpt-6-sol': 'GPT-6 Sol', 'gpt-daybreak-blue-latest': 'Daybreak Blue', 'gpt-daybreak-red-latest': 'Daybreak Red', 'gpt-5.6-sol': 'GPT-5.6 Sol', 'gpt-5.6-terra': 'GPT-5.6 Terra', 'gpt-5.6-luna': 'GPT-5.6 Luna',
   'gpt-5.5': 'GPT-5.5', 'gpt-5.4': 'GPT-5.4', 'gpt-5.4-mini': 'GPT-5.4 mini', 'gpt-5.4-nano': 'GPT-5.4 nano',
   'gpt-5.2': 'GPT-5.2', 'gpt-5.1': 'GPT-5.1', 'o3-mini': 'o3-mini', 'o1': 'o1', 'gpt-4o-mini': 'GPT-4o mini',
   'gpt-3.5-turbo': 'GPT-3.5 Turbo', 'gpt-4': 'GPT-4',
@@ -462,16 +462,19 @@ const CLOUD = [
 
 async function gatherModels() {
   const out = { cloud: [], ollama: [], gguf: [] };
+  const cloud = await authed('GET', '/api/cloud-models').catch(() => ({}));
+  Object.assign(SUBMODELS, cloud.json?.catalogs || {});
   const keysR = await authed('GET', '/api/keys');
   const keys = (keysR.json && keysR.json.keys) || {};
-  out.cloud = CLOUD.map((m) => ({ ...m, ready: !!keys[m.keyName] }));
+  out.cloud = CLOUD.map((m) => ({ ...m, ready: !!keys[m.keyName]?.set }));
   try {
     const providers = (await authed('GET', '/api/compat/providers')).json?.providers || [];
     for (const p of providers) {
-      let models = p.models || [];
+      let models = p.oauth === 'chatgpt' || p.claudeCode ? [] : p.models || [];
       if (p.configured) {
         const catalogue = await authed('GET', '/api/compat/models?provider=' + encodeURIComponent(p.id));
-        if (catalogue.json?.models?.length) models = catalogue.json.models;
+        if (Array.isArray(catalogue.json?.models)) models = catalogue.json.models;
+        if (catalogue.json?.labels) Object.assign(MODEL_LABELS, catalogue.json.labels);
       }
       const id = 'compat:' + p.id; SUBMODELS[id] = models;
       out.cloud.push({id,label:p.label,models,submodel:models[0],ready:p.configured,oauth:p.oauth});
@@ -493,9 +496,12 @@ async function listModels() {
   console.log('\n' + bold('Modèles disponibles'));
   console.log(brand('  ☁  Cloud'));
   for (const x of m.cloud) {
+    // Keep the interactive catalogue readable in a standard console.
+    if (process.stdout.isTTY && !x.ready && !x.oauth && x.id.startsWith('compat:') && x.id !== 'compat:claude-code') continue;
     const mark = x.ready ? green('●') : gray('○');
     const note = x.ready ? '' : dim(x.oauth ? '  (connexion requise : /connect ' + x.oauth + ')' : '  (pas de clé API)');
     console.log(`     ${mark} ${x.label}  ${dim('[' + x.id + ']')}${note}`);
+    if (!x.ready) continue;
     const variants = (x.models || SUBMODELS[x.id] || [])
       .map((id, i) => (i === 0 ? bold(modelLabel(id)) : modelLabel(id)))
       .join(dim(', '));
@@ -562,7 +568,9 @@ async function chooseModel(arg) {
   // Direct switch: `/model grok`, `/model grok-4.3`, `/model "Grok 4.3"` or `/model qwen...`.
   if (arg) {
     const provider = normalizeModelQuery(arg);
-    const hit = flat.find((f) => f.providerDefault && normalizeModelQuery(f.model) === provider)
+    const exact = flat.filter(f => normalizeModelQuery(f.submodel) === provider);
+    const hit = exact.find(f => f.ready) || exact[0]
+      || flat.find((f) => f.providerDefault && normalizeModelQuery(f.model) === provider)
       || flat.find((f) => modelEntryMatches(f, arg));
     if (hit) { session.model = hit.model; session.submodel = hit.submodel; saveSession(session); console.log(green('✓ ') + 'Modèle : ' + currentModelLabel()); return; }
     console.log(brand('✗ ') + `Modèle introuvable : ${arg}`); return;
@@ -1151,9 +1159,22 @@ const EFFORT = {
   local:   [{ label: 'OFF', level: 0 }, { label: 'MED', level: 1 }, { label: 'MAX', level: 2 }],
   gguf:    [{ label: 'OFF', level: 0 }, { label: 'MED', level: 1 }, { label: 'MAX', level: 2 }],
 };
-function effortListFor(modelId) { return EFFORT[modelId] || EFFORT.local; }
+const terminalEfforts = new Map();
+function effortListFor(modelId, submodel = session.submodel) {
+  return terminalEfforts.get(JSON.stringify([modelId, submodel])) || EFFORT[modelId]
+    || [{ label: 'Par défaut', level: session.model === modelId ? session.reasoningLevel || 0 : 0 }];
+}
+async function loadEfforts(provider, model) {
+  const result = await authed('GET', '/api/model-capabilities?' + new URLSearchParams({ provider, model }));
+  const levels = result.json?.reasoning?.levels || [];
+  const choices = levels.map(item => ({ label: item.label, level: item.value }));
+  if (!choices.length) choices.push({ label: 'Par défaut', level: 0 });
+  terminalEfforts.set(JSON.stringify([provider, model]), choices);
+  return choices;
+}
 function currentEffort() {
   const list = effortListFor(session.model || 'claude');
+  if (session.model?.startsWith('compat:')) return list.find(e => e.level === session.reasoningLevel) || list[0];
   return list.find((e) => e.level === session.reasoningLevel)
     || list.find((e) => e.label === 'MED') || list[Math.floor(list.length / 2)] || list[0];
 }
@@ -1397,6 +1418,7 @@ async function rawPickModel() {
   if (src.kind === 'cloud') {
     // Step 2 — exact sub-model for this provider
     const subs = src.models || SUBMODELS[src.id] || [];
+    if (!subs.length) { console.log('Catalogue indisponible pour ce compte.'); return; }
     const sj = await rawSelect({
       title: '\n' + bold(' Version ') + src.id + dim('   ↑↓ · ⏎ valider · Échap'),
       items: subs.map((id) => ({ label: modelLabel(id), hint: id })),
@@ -1408,9 +1430,9 @@ async function rawPickModel() {
   }
 
   // Final step — reasoning effort for the chosen model
-  const list = effortListFor(model);
+  const list = await loadEfforts(model, submodel);
   const med = list.findIndex((e) => e.label === 'MED');
-  const def = med >= 0 ? med : Math.floor(list.length / 2);
+  const def = model.startsWith("compat:") ? 0 : med >= 0 ? med : Math.floor(list.length / 2);
   const ei = await rawSelect({
     title: '\n' + bold(' Réflexion pour ') + modelLabel(submodel || model) + dim('   ↑↓ · ⏎ charger · Échap'),
     items: list.map((e) => ({ label: e.label })),
@@ -1425,7 +1447,7 @@ async function rawPickModel() {
 
 // Arrow-key effort picker for the current model.
 async function pickEffort() {
-  const list = effortListFor(session.model || 'claude');
+  const list = await loadEfforts(session.model || 'claude', session.submodel);
   const items = list.map((e) => ({ label: e.label, level: e.level }));
   const cur = list.findIndex((e) => e.level === currentEffort().level);
   const idx = await rawSelect({
@@ -2676,6 +2698,9 @@ async function main() {
   void interactive;
 
   if (!(await ensureAuth())) process.exit(1);
+  if (session.model?.startsWith('compat:') && session.submodel) {
+    await loadEfforts(session.model, session.submodel).catch(() => {});
+  }
 
   if (cmd === 'connect') { await connectSubscription(argv[1]); return; }
   if (cmd === 'memory') { await experienceCommand(argv.slice(1).join(' ')); return; }

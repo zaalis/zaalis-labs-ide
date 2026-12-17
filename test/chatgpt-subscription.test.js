@@ -132,11 +132,22 @@ test('the subscription entry declares what the backend really accepts', () => {
   const entry = compat.get('compat:chatgpt');
   assert.equal(entry.oauth, 'chatgpt');
   assert.deepEqual(compat.binding('compat:chatgpt', 'gpt-5.5'), { provider: 'compat', model: 'chatgpt::gpt-5.5' });
-  const caps = compat.capabilities('compat:chatgpt', 'gpt-5.5', true);
+  const caps = compat.capabilities('compat:chatgpt', 'gpt-5.5', true, ['low', 'high', 'xhigh', 'max', 'ultra', 'persistent']);
   assert.equal(caps.reasoning.mode, 'effort');
-  assert.deepEqual(caps.reasoning.levels.map((level) => level.id), ['low', 'medium', 'high']);
+  assert.deepEqual(caps.reasoning.levels.map((level) => level.id), ['default', 'low', 'high', 'xhigh', 'max', 'ultra', 'persistent']);
   assert.equal(caps.vision, true);
   assert.equal(caps.tools, true);
+});
+
+test('subscription levels follow the selected model, including Claude aliases and ChatGPT extensions', () => {
+  const opus = compat.capabilities('compat:claude-code', 'opus', true, ['low', 'max']);
+  assert.deepEqual(opus.reasoning.levels.map(level => level.id), ['default', 'low', 'max']);
+  assert.equal(compat.capabilities('compat:claude-code', 'haiku', true).reasoning.supported, false);
+  assert.equal(compat.capabilities('compat:chatgpt', 'unknown', true).reasoning.supported, false);
+  for (const effort of ['xhigh', 'max', 'ultra', 'persistent']) {
+    const request = chatgpt.toResponsesRequest({ model: 'gpt-6.3-astra', reasoning_effort: effort, messages: [] });
+    assert.equal(request.reasoning.effort, effort);
+  }
 });
 
 function jwt(claims) {
@@ -176,7 +187,7 @@ function fakeOpenAi() {
       }
       if (req.headers.authorization !== `Bearer ${tokens.second}`) return json(401, { detail: 'token refusé' });
       if (req.url.startsWith('/models')) {
-        return json(200, { models: [{ slug: 'gpt-hidden', visibility: 'hide' }, { slug: 'gpt-b', priority: 2 }, { slug: 'gpt-a', priority: 1 }] });
+        return json(200, { models: [{ slug: 'gpt-hidden', visibility: 'hide' }, { slug: 'gpt-b', priority: 2 }, { slug: 'gpt-a', priority: 1, supported_reasoning_levels: [{ effort: 'xhigh' }] }] });
       }
       if (req.url === '/responses' && body.model === 'gpt-limit') {
         return json(429, { error: { type: 'usage_limit_reached', message: 'The usage limit has been reached', resets_in_seconds: 7200 } });
@@ -281,7 +292,7 @@ test('sign-in with a code, encrypted session, renewal and chat through the Rust 
     if (!findAgentd(path.join(__dirname, '..'))) {
       t.diagnostic('zaalis-agentd absent : partie Rust ignorée');
     } else {
-      const chat = await post('/api/chat', { model: 'compat:chatgpt', submodel: 'gpt-a', message: 'Dis bonjour', root: project, language: 'fr', reasoningLevel: 3 });
+      const chat = await post('/api/chat', { model: 'compat:chatgpt', submodel: 'gpt-a', message: 'Dis bonjour', root: project, language: 'fr', reasoningLevel: 5 });
       const answer = await chat.json();
       assert.equal(chat.status, 200, JSON.stringify(answer));
       assert.equal(answer.response, 'Bonjour depuis l’abonnement.');
@@ -294,7 +305,7 @@ test('sign-in with a code, encrypted session, renewal and chat through the Rust 
       assert.equal(call.headers.originator, 'zaalis-ide');
       assert.equal(call.body.model, 'gpt-a');
       assert.equal(call.body.store, false);
-      assert.deepEqual(call.body.reasoning, { effort: 'high', summary: 'auto' });
+      assert.deepEqual(call.body.reasoning, { effort: 'xhigh', summary: 'auto' });
       assert.ok(call.body.instructions.length > 0);
       assert.deepEqual(call.body.input.at(-1), { role: 'user', content: [{ type: 'input_text', text: 'Dis bonjour' }] });
       assert.ok(Array.isArray(call.body.tools) && call.body.tools.every((tool) => tool.type === 'function' && tool.name));

@@ -40,27 +40,36 @@ function prettyModelLabel(full) {
 // (with the user's own key, from this PC), otherwise the starter list, plus
 // any model ID the user typed in the dropdown search.
 const compatLiveModels = new Map();
+const compatLabels = new Map();
 const compatModelFetches = new Map();
+const compatExpiry = new Map();
 function compatModelsFor(id) {
     const provider = (window.compatProviders || []).find(p => p.id === id);
     const base = compatLiveModels.get(id) || provider?.models || [];
+    if (id === 'claude-code' || id === 'chatgpt') return compatLiveModels.get(id) || [];
     const custom = (state.config.compatCustomModels || {})[id] || [];
     return [...new Set([...base, ...custom])];
 }
 function fetchCompatModels(id) {
-    if (compatLiveModels.has(id) || compatModelFetches.has(id)) return;
+    if (compatExpiry.get(id) > Date.now() || compatModelFetches.has(id)) return;
     const request = fetch(`/api/compat/models?provider=${encodeURIComponent(id)}`)
         .then(response => response.ok ? response.json() : null)
         .then(data => {
             if (!data || !Array.isArray(data.models)) return;
+            if (compatModelFetches.get(id) !== request) return;
+            compatExpiry.set(id, Date.now() + (data.live ? 600000 : 15000));
             compatLiveModels.set(id, data.models);
+            compatLabels.set(id, data.labels || {});
             // Rebuild only if the provider is still selected; the current
             // choice is kept when it still exists.
-            if (modelSelect.value === `compat:${id}`) updateSubmodelDropdown();
+            if (modelSelect.value === `compat:${id}`) {
+                updateSubmodelDropdown();
+                window.ZaalisWorkspace?.refreshCapabilities(true);
+            }
             window.refreshAgentCatalog?.();
         })
         .catch(() => {})
-        .finally(() => compatModelFetches.delete(id));
+        .finally(() => { if (compatModelFetches.get(id) === request) compatModelFetches.delete(id); });
     compatModelFetches.set(id, request);
 }
 function rememberCompatModel(model, submodel) {
@@ -80,6 +89,7 @@ function submodelsFor(model) {
     return SUBMODELS[model] || [];
 }
 function submodelLabelFor(model, s) {
+    if (model.startsWith('compat:')) return compatLabels.get(model.slice(7))?.[s] || modelLabel(s);
     if (model === 'gguf') return s.replace(/\.gguf$/i, '');
     if (model === 'local') return /^hf\.co\//i.test(s) ? prettyModelLabel(s) : s;
     return modelLabel(s);
@@ -105,12 +115,15 @@ function updateSubmodelDropdown() {
     }
     const compat = model.startsWith('compat:');
     // Any model ID can be typed in the dropdown search for these providers.
-    submodelSelect.dataset.allowCustom = compat ? '1' : '';
+    const subscription = ['compat:chatgpt', 'compat:claude-code'].includes(model);
+    submodelSelect.dataset.allowCustom = compat && !subscription ? '1' : '';
     if (compat) {
         if (!subs.length) {
             const option = document.createElement('option');
             option.value = '';
-            option.textContent = state.language === 'en' ? 'Type a model ID…' : 'Saisir un ID de modèle…';
+            option.textContent = subscription
+                ? (state.language === 'en' ? 'No model available' : 'Aucun modèle disponible')
+                : (state.language === 'en' ? 'Type a model ID…' : 'Saisir un ID de modèle…');
             submodelSelect.appendChild(option);
         }
         fetchCompatModels(model.slice(7));

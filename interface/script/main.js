@@ -220,6 +220,15 @@ const API_KEY_FIELDS = ['openai', 'anthropic', 'google', 'grok', 'mistral', 'moo
 // core calls each provider directly from this PC.
 window.compatProviders = [];
 async function loadCompatProviders() {
+    fetch('/api/cloud-models').then(response => response.json()).then(({ catalogs }) => {
+        if (!catalogs) return;
+        Object.assign(SUBMODELS, catalogs);
+        if (catalogs[modelSelect.value]) {
+            updateSubmodelDropdown();
+            window.ZaalisWorkspace?.refreshCapabilities(true);
+        }
+        window.refreshAgentCatalog?.();
+    }).catch(() => {});
     try {
         const response = await fetch('/api/compat/providers');
         if (!response.ok) return;
@@ -236,6 +245,16 @@ function renderCompatModelOptions() {
     const subscriptions = $('#subscription-model-group');
     if (!group || !subscriptions) return;
     const select = $('#ai-model');
+    for (const id of ['chatgpt', 'claude-code']) {
+        const provider = window.compatProviders.find(item => item.id === id);
+        const account = JSON.stringify([provider?.configured, provider?.claudeCode?.account, provider?.claudeCode?.version, provider?.connectedAt]);
+        if (group.dataset[id.replace('-', '')] === account) continue;
+        group.dataset[id.replace('-', '')] = account;
+        compatExpiry.delete(id);
+        compatLiveModels.delete(id);
+        compatModelFetches.delete(id);
+        if (provider?.configured) fetchCompatModels(id);
+    }
     const wanted = state.config.aiModel;
     const add = group.querySelector('option[data-action="add"]');
     group.querySelectorAll('option[value^="compat:"]').forEach(option => option.remove());

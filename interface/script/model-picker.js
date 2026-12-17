@@ -10,7 +10,7 @@
     const providerSelect=document.getElementById('ai-model'),modelSelect=document.getElementById('ai-submodel');
     const park=node('div','ui-legacy-source');park.hidden=true;
 
-    const names={off:text('Désactivé','Off'),none:text('Désactivé','Off'),minimal:text('Minimal','Minimal'),low:text('Faible','Low'),medium:text('Moyen','Medium'),high:text('Élevé','High'),xhigh:text('Très élevé','Very high'),max:text('Maximum','Maximum'),ultra:'Ultra'};
+    const names={default:text('Par défaut','Default'),persistent:text('Persistant','Persistent'),off:text('Désactivé','Off'),none:text('Désactivé','Off'),minimal:text('Minimal','Minimal'),low:text('Faible','Low'),medium:text('Moyen','Medium'),high:text('Élevé','High'),xhigh:text('Très élevé','Very high'),max:text('Maximum','Maximum'),ultra:'Ultra'};
     const svg=(size,path,width=2.4)=>`<svg width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="${width}" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${path}</svg>`;
     const ICON_CHECK=svg(15,'<polyline points="20 6 9 17 4 12"/>',2.6);
     const ICON_NEXT=svg(13,'<path d="m9 6 6 6-6 6"/>');

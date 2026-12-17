@@ -19,8 +19,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 
-const MODELS = Object.freeze(['claude-opus-5-5', 'claude-sonnet-5-5', 'claude-haiku-5-5', 'claude-fable-5-2']);
-const MODEL_RE = /^[a-z0-9][a-z0-9._-]{0,63}$/i;
+const MODEL_RE = /^[a-z0-9][a-z0-9._-]{0,63}(?:\[1m\])?$/i;
 const EFFORTS = new Set(['low', 'medium', 'high', 'xhigh', 'max']);
 const MAX_PROMPT_BYTES = 3 * 1024 * 1024;
 const MAX_PARALLEL = 3;
@@ -114,6 +113,26 @@ function run(bin, args, { timeout = 15000, input = '' } = {}) {
   });
 }
 
+async function modelCatalog() {
+  const state = await status();
+  if (!state.ready) return [];
+  const input = JSON.stringify({ type: 'control_request', request_id: 'catalog', request: { subtype: 'initialize' } });
+  const result = await run(state.path, ['-p', '--input-format', 'stream-json', '--output-format', 'stream-json',
+    '--verbose', '--no-session-persistence', '--tools', '', '--setting-sources', ''], { input: input + '\n' });
+  for (const line of result.stdout.split('\n')) {
+    let packet;
+    try { packet = JSON.parse(line); } catch { continue; }
+    const rows = packet.response?.response?.models;
+    if (packet.response?.request_id !== 'catalog' || !Array.isArray(rows)) continue;
+    return rows.filter(row => typeof row?.value === 'string' && MODEL_RE.test(row.value)).map(row => ({
+      slug: row.value, displayName: row.displayName, description: row.description,
+      efforts: row.supportsEffort && Array.isArray(row.supportedEffortLevels)
+        ? row.supportedEffortLevels.filter(level => EFFORTS.has(level)) : [],
+    }));
+  }
+  return [];
+}
+
 // --- Versions ---------------------------------------------------------------
 // The latest published version is read from the public npm registry (no
 // account data is sent), cached for hours, and silently ignored when offline.
@@ -174,6 +193,7 @@ function startInstall(action) {
   const child = track(launch(command, args, { env: cleanEnv(), cwd: workDir(), windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] }));
   job.child = child;
   const settle = (state, error = '') => { if (job.state !== 'running') return; job.state = state; job.error = error; clearTimeout(timer); killTree(child); };
+  job.cancel = () => settle('cancelled');
   const timer = setTimeout(() => settle('error', 'L’installation a pris trop de temps et a été arrêtée.'), INSTALL_TTL_MS);
   const onData = (data) => {
     for (const line of String(data).replace(/\u001b\[[0-9;?]*[A-Za-z]/g, '').split(/[\r\n]+/)) {
@@ -196,7 +216,7 @@ function startInstall(action) {
 }
 function installState(id) { return installJob && (!id || installJob.id === id) ? publicInstall(installJob) : { state: 'none' }; }
 function cancelInstall() {
-  if (installJob && installJob.state === 'running') { installJob.state = 'cancelled'; killTree(installJob.child); }
+  if (installJob && installJob.state === 'running') installJob.cancel();
   return { state: 'cancelled' };
 }
 
@@ -294,6 +314,7 @@ function startLogin({ browser = 'system', openUrl = null, findCode = null } = {}
     if (flow.state !== 'pending') return;
     flow.state = state; flow.error = error; clearTimeout(timer); clearInterval(watcher); killTree(child);
   };
+  flow.cancel = () => settle('cancelled');
   const timer = setTimeout(() => settle('error', 'La connexion a expiré. Relancez-la.'), LOGIN_TTL_MS);
   // The code goes straight from the browser tab to Claude Code, nowhere else.
   flow.submit = (code) => {
@@ -303,7 +324,7 @@ function startLogin({ browser = 'system', openUrl = null, findCode = null } = {}
     try { child.stdin.write(clean + '\n'); return true; } catch { return false; }
   };
   const onData = (data) => {
-    if (flow.url) return;
+    if (flow.state !== 'pending' || flow.url) return;
     flow.url = loginUrl(data);
     if (!flow.url || flow.browser !== 'ide' || typeof openUrl !== 'function') return;
     Promise.resolve(openUrl(flow.url)).then((where) => { flow.opened = where || 'ide'; }, () => { flow.opened = ''; });
@@ -333,7 +354,7 @@ function submitLoginCode(id, code) {
   return publicLogin(login);
 }
 function cancelLogin() {
-  if (login && login.state === 'pending') { login.state = 'cancelled'; killTree(login.child); }
+  if (login && login.state === 'pending') login.cancel();
   return { state: 'cancelled' };
 }
 
@@ -563,7 +584,9 @@ async function* streamCompletion(body, { signal } = {}) {
     if (signal) signal.addEventListener('abort', () => killTree(child), { once: true });
     arm();
     let pending = '';
+    child.stdout.setEncoding('utf8');
     child.stdout.on('data', (data) => {
+      if (!total) return;
       arm();
       pending += data;
       let newline;
@@ -625,7 +648,7 @@ async function* streamCompletion(body, { signal } = {}) {
     const length = result && result.stop_reason === 'max_tokens';
     yield chunk(id, model, {}, parser.calls.length ? 'tool_calls' : length ? 'length' : 'stop', { prompt_tokens, completion_tokens, total_tokens: prompt_tokens + completion_tokens });
   } finally {
-    clearTimeout(idle); clearTimeout(total);
+    clearTimeout(idle); clearTimeout(total); total = null;
     killTree(child);
     release();
   }
@@ -651,7 +674,7 @@ async function collect(body, options) {
 // --- Diagnostic ---------------------------------------------------------------
 // One click: is the program there, current, signed in with the subscription,
 // does a tiny request answer, which billing was used, how much quota is left.
-async function diagnose({ model = 'claude-haiku-5-5' } = {}) {
+async function diagnose({ model = 'haiku' } = {}) {
   const started = Date.now();
   const steps = [];
   const add = (id, state, extra = {}) => steps.push({ id, state, ...extra });
@@ -682,6 +705,6 @@ async function diagnose({ model = 'claude-haiku-5-5' } = {}) {
 }
 
 module.exports = {
-  MODELS, INSTALL_HINT, findBinary, cleanEnv, status, cachedStatus, lastBilling, quotaSnapshot, noteFallback, lastFallbackNote, configure, diagnose, startLogin, loginState, cancelLogin, submitLoginCode, codeFromUrl, startInstall, installState, cancelInstall, compareVersions, killAll,
+  modelCatalog, INSTALL_HINT, findBinary, cleanEnv, status, cachedStatus, lastBilling, quotaSnapshot, noteFallback, lastFallbackNote, configure, diagnose, startLogin, loginState, cancelLogin, submitLoginCode, codeFromUrl, startInstall, installState, cancelInstall, compareVersions, killAll,
   buildPrompt, ToolCallParser, describeError, streamCompletion, collect, loginUrl,
 };

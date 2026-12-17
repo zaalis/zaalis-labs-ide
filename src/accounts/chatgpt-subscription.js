@@ -25,11 +25,6 @@ const DEVICE_CODE_LIFETIME_MS = 15 * 60 * 1000;
 const REFRESH_SKEW_MS = 5 * 60 * 1000;
 const MAX_CALL_ID_LENGTH = 64;
 
-// Starter list shown before the account's live catalogue answers.
-const DEFAULT_MODELS = Object.freeze([
-  'gpt-6.2-astra', 'gpt-6.2-sol', 'gpt-6-astra', 'gpt-6.1-sol', 'gpt-6.1-terra', 'gpt-6-luna', 'gpt-6-sol', 'gpt-5.6-sol', 'gpt-5.6-terra', 'gpt-5.6-luna', 'gpt-5.5', 'gpt-5.4', 'gpt-5.4-mini',
-]);
-
 // Tests point both hosts at a fake server. Only a loopback http URL is ever
 // honoured, so an environment variable cannot send tokens to another machine.
 function loopbackOverride(name, fallback) {
@@ -208,12 +203,20 @@ async function refreshSession(session, { fetchImpl = fetch } = {}) {
 
 // The endpoint gates models on a Codex client version: ask as the newest
 // client first, then as the ungated legacy sentinel.
-async function listModels(accessToken, { fetchImpl = fetch, publicApi = false } = {}) {
+async function listModels(accessToken, { fetchImpl = fetch, publicApi = false, onCatalog } = {}) {
+  function catalog(rows) {
+    onCatalog?.(rows.map(row => ({
+      slug: row.slug.trim(), displayName: row.display_name,
+      efforts: (Array.isArray(row.supported_reasoning_levels) ? row.supported_reasoning_levels : [])
+        .map(level => level?.effort ?? level).filter(level => EFFORTS.has(level)),
+    })));
+    return [...new Set(rows.map(row => row.slug.trim()))];
+  }
   if (publicApi) {
     const response = await fetchImpl(`${publicBaseUrl()}/models`, { headers: { Authorization: `Bearer ${accessToken}` }, signal: AbortSignal.timeout(10000) });
     if (!response.ok) throw await upstreamError(response);
     const data = await response.json();
-    return (data.models || []).filter(m => m.visibility === 'list' && typeof m.slug === 'string').map(m => m.slug);
+    return catalog((data.models || []).filter(m => m.visibility === 'list' && typeof m.slug === 'string'));
   }
   for (const version of ['99.0.0', '0.0.0']) {
     const response = await fetchImpl(`${baseUrl()}/models?client_version=${version}`, {
@@ -227,9 +230,9 @@ async function listModels(accessToken, { fetchImpl = fetch, publicApi = false } 
     const ranked = entries
       .filter((item) => item && typeof item.slug === 'string' && item.slug.trim())
       .filter((item) => !['hide', 'hidden'].includes(String(item.visibility || '').trim().toLowerCase()))
-      .map((item) => ({ rank: Number.isFinite(Number(item.priority)) ? Number(item.priority) : 10000, slug: item.slug.trim() }))
+      .map((item) => ({ ...item, rank: Number.isFinite(Number(item.priority)) ? Number(item.priority) : 10000, slug: item.slug.trim() }))
       .sort((a, b) => a.rank - b.rank || a.slug.localeCompare(b.slug));
-    if (ranked.length) return [...new Set(ranked.map((item) => item.slug))];
+    if (ranked.length) return catalog(ranked);
   }
   return [];
 }
@@ -303,7 +306,7 @@ function clampCallId(id) {
   return `call_${crypto.createHash('sha256').update(value).digest('hex').slice(0, 32)}`;
 }
 
-const EFFORTS = new Set(['none', 'low', 'medium', 'high', 'xhigh', 'max']);
+const EFFORTS = new Set(['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra', 'persistent']);
 
 function toResponsesRequest(chat, { cacheScope = '', publicApi = false, subscription = false, cyber = 'standard' } = {}) {
   const body = chat && typeof chat === 'object' ? chat : {};
@@ -588,7 +591,7 @@ async function openResponseStream(accessToken, request, { signal, fetchImpl = fe
 }
 
 module.exports = {
-  CLIENT_ID, DEFAULT_MODELS, DEFAULT_BASE_URL,
+  CLIENT_ID, DEFAULT_BASE_URL,
   setVersion, jwtClaims, needsRefresh, sessionFromTokens, issuer, publicBaseUrl,
   requestDeviceCode, pollDeviceCode, refreshSession, listModels, fetchUsageLimits,
   toResponsesRequest, createSseReader, createChunkTranslator, openResponseStream,

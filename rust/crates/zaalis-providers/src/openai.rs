@@ -343,6 +343,17 @@ pub fn build_request(config: &OpenAiConfig, request: &TurnRequest, stream: bool)
     if reasoning_style == ReasoningStyle::Effort {
         let effort = if config.provider == ProviderId::Gguf {
             gguf_effort_label(request.reasoning)
+        } else if config.provider == ProviderId::Compat {
+            // Stable values shared with subscriptionLevels in compat-providers.js.
+            match request.reasoning.0 {
+                4 => Some("max"),
+                5 => Some("xhigh"),
+                6 => Some("ultra"),
+                7 => Some("persistent"),
+                8 => Some("minimal"),
+                9 => Some("none"),
+                level => effort_label(ReasoningLevel(level)),
+            }
         } else { effort_label(request.reasoning) };
         if let Some(effort) = effort {
             body["reasoning_effort"] = json!(effort);

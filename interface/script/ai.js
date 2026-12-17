@@ -2823,7 +2823,7 @@ function updateAttachAvailability() {
     }
 }
 
-const REASONING_SHORT_LABELS = { off: 'OFF', none: 'OFF', minimal: 'MIN', low: 'LOW', medium: 'MED', high: 'HIGH', xhigh: 'XHIGH', max: 'MAX', ultra: 'ULTRA' };
+const REASONING_SHORT_LABELS = { default: 'AUTO', persistent: 'PERS.', off: 'OFF', none: 'OFF', minimal: 'MIN', low: 'LOW', medium: 'MED', high: 'HIGH', xhigh: 'XHIGH', max: 'MAX', ultra: 'ULTRA' };
 
 // Levels come from /api/model-capabilities (cached by workspace.js) on the
 // runtime's 0..4 scale. An empty list means the model reasons natively or not
@@ -2867,7 +2867,7 @@ function updateSliderVisuals() {
         node.classList.toggle('active', levels.length > 1 && Number(node.dataset.index) === index);
     });
     if (levels.length) {
-        sliderBar.setAttribute('aria-valuenow', String(levels[index].value));
+        sliderBar.setAttribute('aria-valuenow', String(index));
         sliderBar.setAttribute('aria-valuetext', levels[index].label || levels[index].id);
     } else {
         sliderBar.removeAttribute('aria-valuenow');
@@ -2913,8 +2913,8 @@ function renderReasoningSlider(caps) {
         : '';
     sliderBar.setAttribute('aria-disabled', String(levels.length < 2));
     if (levels.length > 1) {
-        sliderBar.setAttribute('aria-valuemin', String(levels[0].value));
-        sliderBar.setAttribute('aria-valuemax', String(levels[levels.length - 1].value));
+        sliderBar.setAttribute('aria-valuemin', '0');
+        sliderBar.setAttribute('aria-valuemax', String(levels.length - 1));
     } else {
         sliderBar.removeAttribute('aria-valuemin');
         sliderBar.removeAttribute('aria-valuemax');

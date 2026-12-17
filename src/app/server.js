@@ -975,14 +975,22 @@ claudeCode.configure({ file: path.join(DATA_DIR, 'claude-code-state.json') });
 // to the chosen (or automatic) provider and its answer is streamed back as is.
 async function claudeFallbackResponse(user, body, res, signal, error) {
   const setting = claudeFallback.normalize(user.claudeCode && user.claudeCode.fallback);
-  const target = claudeFallback.pickFallback(compatStatus(user), setting);
+  if (!setting.enabled) return false;
+  const providers = compatStatus(user);
+  const chatgpt = providers.find(item => item.id === 'chatgpt' && item.configured);
+  if (chatgpt) {
+    const rows = await subscriptionCatalog(user, chatgpt);
+    chatgpt.models = rows.map(row => row.slug);
+    if (setting.provider === chatgpt.id && !chatgpt.models.includes(setting.model)) setting.model = '';
+  }
+  const target = claudeFallback.pickFallback(providers, setting);
   const endpoint = target && compatEndpointsFor(user).find((entry) => entry.id === target.id);
   if (!endpoint) return false;
   const streaming = body.stream !== false;
   const upstream = await fetch(`${String(endpoint.base_url).replace(/\/+$/, '')}/chat/completions`, {
     method: 'POST', signal,
     headers: { 'Content-Type': 'application/json', ...(endpoint.key ? { Authorization: `Bearer ${endpoint.key}` } : {}) },
-    body: JSON.stringify({ ...body, model: target.model, stream: streaming }),
+    body: JSON.stringify({ ...body, reasoning_effort: undefined, model: target.model, stream: streaming }),
   });
   if (!upstream.ok) { try { await upstream.body.cancel(); } catch {} return false; }
   claudeCode.noteFallback({ at: Date.now(), label: target.label, model: target.model, kind: target.kind, reason: error.code });
@@ -1568,6 +1576,12 @@ function compatStatusBase(user) {
       // Signed in with an account instead of a key.
       status.oauth = provider.oauth;
       status.configured = provider.oauth === 'chatgpt' ? !!chatgptSession(user) : !!accountSession(user, provider.oauth);
+      if (provider.oauth === 'chatgpt') {
+        const session = chatgptSession(user);
+        status.connectedAt = session?.connectedAt;
+        const cached = subscriptionCache.get(subscriptionKey(user, provider, session));
+        status.models = cached?.expires > Date.now() ? cached.models || [] : [];
+      }
     }
     return status;
   });
@@ -2056,6 +2070,7 @@ app.delete('/api/subscriptions/:provider/session', (req, res) => {
 // server), so the list is right at startup and the last model used can be restored.
 app.get('/api/compat/providers', async (req, res) => {
   if (userOnBeta(req.user) && !claudeCode.cachedStatus()) await claudeCode.status().catch(() => {});
+  if (chatgptSession(req.user)) await subscriptionCatalog(req.user, compatProviders.get('chatgpt'));
   res.json({ providers: compatStatus(req.user) });
 });
 
@@ -2200,29 +2215,76 @@ app.put('/api/claude-code/enabled', (req, res) => {
   res.json({ enabled: claudeCodeEnabled(user), providers: compatStatus(user) });
 });
 
+app.get('/api/cloud-models', async (req, res) => {
+  const keys = userApiKeys(req.user);
+  const catalogs = {};
+  await Promise.all(modelCatalog.PROVIDERS.map(async provider => {
+    if (!provider.keyName || !keys[provider.keyName]) return;
+    const ids = await modelCatalog.liveModels(provider.id, keys[provider.keyName]).catch(() => []);
+    if (ids.length) catalogs[provider.id] = ids;
+  }));
+  res.json({ catalogs });
+});
+
 // GET /api/compat/models?provider=deepseek -> live /models of that provider,
 // fetched from this PC with the user's own key.
 const compatModelCache = new Map();
+const subscriptionCache = new Map();
+function subscriptionKey(user, provider, session) {
+  return JSON.stringify([user.id, provider.id, session?.connectedAt, session?.account, session?.version]);
+}
+async function subscriptionCatalog(user, provider, refresh = false) {
+  const claude = provider.claudeCode;
+  if (claude && (!userOnBeta(user) || !claudeCodeEnabled(user))) return [];
+  const session = claude ? await claudeCode.status() : chatgptSession(user);
+  if (!session || (claude && !claudeCodeReady(user))) return [];
+  const key = subscriptionKey(user, provider, session);
+  const cached = subscriptionCache.get(key);
+  if (cached && (!refresh || cached.pending) && Date.now() < cached.expires) return cached.rows;
+  const entry = { pending: true, expires: Date.now() + 600000 };
+  entry.rows = (async () => {
+    if (claude) return claudeCode.modelCatalog();
+    let rows = [];
+    await withChatgptToken(user.id, token => chatgptSubscription.listModels(token, {
+      publicApi: session.transport === 'public', onCatalog: list => { rows = list; },
+    }));
+    return rows;
+  })().catch(() => []).then(rows => {
+    entry.pending = false;
+    entry.models = rows.map(row => row.slug);
+    if (!rows.length) entry.expires = Date.now() + 15000;
+    return rows;
+  });
+  for (const [id, old] of subscriptionCache) if (old.expires < Date.now()) subscriptionCache.delete(id);
+  subscriptionCache.set(key, entry);
+  return entry.rows;
+}
+
 app.get('/api/compat/models', async (req, res) => {
   const provider = compatProviders.get(req.query.provider);
   if (!provider) return res.status(404).json({ error: 'Fournisseur inconnu.' });
+  if (provider.claudeCode || provider.oauth === 'chatgpt') {
+    const rows = await subscriptionCatalog(req.user, provider, !!req.query.refresh);
+    const labels = Object.fromEntries(rows.filter(row => row.displayName).map(row => [row.slug,
+      provider.claudeCode ? [row.displayName, row.description].filter(Boolean).join(' · ') : row.displayName]));
+    return res.json({ models: rows.map(row => row.slug), live: rows.length > 0,
+      ...(Object.keys(labels).length ? { labels } : {}) });
+  }
   const baseUrl = compatBaseUrl(req.user, provider);
   const key = compatKey(req.user, provider);
   // An account has its own catalogue: signing in again must not reuse the last one.
-  const session = provider.oauth === 'chatgpt' ? chatgptSession(req.user) : provider.oauth ? accountSession(req.user, provider.oauth) : null;
+  const session = provider.oauth ? accountSession(req.user, provider.oauth) : null;
   const cacheKey = crypto.createHash('sha256')
     .update(`${req.user.id}|${provider.id}|${baseUrl}|${key}|${session ? session.connectedAt : ''}`).digest('hex');
   const cached = compatModelCache.get(cacheKey);
   if (cached && Date.now() - cached.at < 10 * 60 * 1000 && !req.query.refresh) return res.json({ models: cached.models, live: true });
   // Vertex AI has no OpenAI-style model list: the curated list is the catalogue.
-  if (provider.vertex || provider.claudeCode) return res.json({ models: provider.models, live: false });
+  if (provider.vertex) return res.json({ models: provider.models, live: false });
   if (provider.oauth) {
     if (!session) return res.json({ models: provider.models, live: false });
     try {
       if (provider.oauth === 'minimax') return res.json({ models: provider.models, live: false });
-      const live = provider.oauth === 'chatgpt'
-        ? await withChatgptToken(req.user.id, (token) => chatgptSubscription.listModels(token, { publicApi: session.transport === 'public' }))
-        : await withAccountToken(req.user.id, 'xai', async (token) => {
+      const live = await withAccountToken(req.user.id, 'xai', async (token) => {
           const answer = await fetch(`${accountSubscriptions.XAI_API}/models`, {
             headers: { Authorization: `Bearer ${token}` }, signal: AbortSignal.timeout(8000),
           });
@@ -4323,12 +4385,19 @@ app.get('/api/gguf-engine-pull', async (req, res) => {
 
 app.get('/api/rust-core/status', (req, res) => res.json(rustAgentBridge.status()));
 
+function validEffort(facts, value) {
+  if (!facts || !['compat:claude-code', 'compat:chatgpt'].includes(facts.provider)) return value;
+  return facts.reasoning.levels.some(level => level.value === value) ? value : 0;
+}
+
 async function capabilitiesForUser(user, provider, model) {
   const id = String(provider || '').trim().toLowerCase();
   if (compatProviders.isCompat(id)) {
     const provider = compatProviders.get(id);
     if (!provider) throw Object.assign(new Error('Fournisseur de modèle inconnu.'), { status: 400 });
-    return compatProviders.capabilities(id, model, compatReady(user, provider));
+    const rows = provider.claudeCode || provider.oauth === 'chatgpt' ? await subscriptionCatalog(user, provider) : [];
+    const row = rows.find(item => item.slug === model);
+    return compatProviders.capabilities(id, model, compatReady(user, provider), row?.efforts);
   }
   if (!modelCatalog.PROVIDERS.some((entry) => entry.id === id)) {
     throw Object.assign(new Error('Fournisseur de modèle inconnu.'), { status: 400 });
@@ -4812,15 +4881,19 @@ async function rustAgentHttp(req, res, next) {
       });
     }
     const modelFacts = selectedTeam ? null : await capabilitiesForUser(req.user, model, body.submodel);
-    const team = selectedTeam ? await Promise.all(selectedTeam.map(async (agent) => ({
-      ...agent,
-      ...(githubReadOnly ? { permissions: { ...agent.permissions, mode: 'read-only' } } : {}),
-      model: {
-        ...agent.model,
-        ...(providerBinding(agent.model?.provider, agent.model?.model) || {}),
-        capabilities: bindingCapabilities(await capabilitiesForUser(req.user, agent.model?.provider, agent.model?.model)),
-      },
-    }))) : null;
+    const team = selectedTeam ? await Promise.all(selectedTeam.map(async (agent) => {
+      const facts = await capabilitiesForUser(req.user, agent.model?.provider, agent.model?.model);
+      return {
+        ...agent,
+        ...(githubReadOnly ? { permissions: { ...agent.permissions, mode: 'read-only' } } : {}),
+        model: {
+          ...agent.model,
+          ...(providerBinding(agent.model?.provider, agent.model?.model) || {}),
+          reasoning: validEffort(facts, agent.model?.reasoning),
+          capabilities: bindingCapabilities(facts),
+        },
+      };
+    })) : null;
     const lead = providerBinding(model, body.submodel) || { provider: model, model: body.submodel };
     if (conversation) {
       recordedTurn = { user: req.user.id, id: conversation.id, kind, body, turnId: crypto.randomUUID() };
@@ -4850,7 +4923,7 @@ async function rustAgentHttp(req, res, next) {
         workspaceRun ? 'MÉMOIRE ET SKILLS AUTOMATIQUES : quand l’utilisateur exprime une préférence durable ou une convention, ou que tu établis un fait stable utile plus tard (commande de build, piège, configuration), enregistre-le sans demander avec workspace memory save (titre court, tags), après une recherche memory search pour éviter les doublons ; jamais de secret ni de donnée personnelle sensible. Après une tâche réussie de plusieurs étapes que l’utilisateur pourrait redemander, propose une procédure réutilisable avec workspace skills propose (name, description, instructions : étapes vérifiées, pièges, vérifications) ; consulte skills list pour ne pas créer de doublon.' : '', finalReport].filter(Boolean).join('\n\n'),
       permissionMode: githubReadOnly ? 'read-only' : body.permissionMode || 'supervised',
       language: body.language || 'fr',
-      reasoningLevel: body.reasoningLevel,
+      reasoningLevel: validEffort(modelFacts, body.reasoningLevel),
       images: Array.isArray(body.images) ? body.images : [],
       history: Array.isArray(body.history) ? body.history : [],
       team,
@@ -5005,7 +5078,7 @@ async function rustChatHttp(req, res, next) {
       systemPrompt: body.systemPrompt,
       permissionMode: 'read-only',
       language: body.language || 'fr',
-      reasoningLevel: body.reasoningLevel,
+      reasoningLevel: validEffort(modelFacts, body.reasoningLevel),
       images: Array.isArray(body.images) ? body.images : [],
       history: Array.isArray(body.history) ? body.history : [],
       mcpServers: await agentMcpServersFor(req.user),
