@@ -1,0 +1,53 @@
+/* Editor surface: compact agent panel (see script/editor-composer.js). */
+
+/* Composer: "+" and the model on the left, Send on the right. */
+.ec-editor-composer #ai-panel :is(.mode-select-wrap,.computer-control-btn,.wb-colony-trigger,.wb-team-trigger,.wb-branch){display:none!important}
+.ec-editor-composer #ai-panel .voice-btn:not(.recording):not(.transcribing){display:none!important}
+.ec-editor-composer #ai-panel .chat-input-area{margin:4px 10px 10px;border-radius:14px;background:var(--bg-2);border:1px solid var(--border)}
+.ec-editor-composer #ai-panel .chat-input-area:focus-within{border-color:color-mix(in srgb,var(--text-2) 55%,var(--border))}
+.ec-editor-composer #ai-panel .chat-input-bottom{flex-wrap:nowrap;gap:4px;min-height:32px}
+.ec-editor-composer #ai-panel .chat-input-bottom-left{flex:0 0 auto;gap:2px}
+.ec-editor-composer #ai-panel .chat-input-bottom-right{flex:1 1 auto;min-width:0;justify-content:flex-end}
+/* The model pill sits right after "+", Send stays at the far right. */
+.ec-editor-composer #ai-panel .chat-input-bottom-right>.ui-model-controls{margin-right:auto;min-width:0}
+.ec-editor-composer #ai-panel .attach-btn{position:relative;width:28px;height:28px;border-radius:8px;color:var(--text-1)}
+.ec-editor-composer #ai-panel .attach-btn:hover{background:var(--bg-hover);color:var(--text-0)}
+.ec-editor-composer #ai-panel .attach-btn.ec-has-state::after{content:"";position:absolute;top:4px;right:4px;width:6px;height:6px;border-radius:50%;background:#e0a030}
+.ec-editor-composer #ai-panel .send-btn{width:28px;height:28px}
+
+/* Project name above the composer. */
+.ec-project{margin:10px 14px 6px;font-size:15px;font-weight:650;color:var(--text-0);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.ec-project[hidden]{display:none}
+
+/* "+" menu: grouped rows with a state column. */
+.ec-editor-composer .attach-menu.ec-menu{min-width:236px;padding:6px;border-radius:12px;background:var(--bg-1);box-shadow:0 16px 40px rgba(0,0,0,.45)}
+.ec-menu .ec-heading{margin:6px 8px 4px;font-size:11px;font-weight:600;color:var(--text-2)}
+.ec-menu .ec-rule{height:1px;margin:5px 4px;background:var(--border)}
+.attach-menu.ec-menu button.ec-item{display:flex;align-items:center;gap:10px;min-height:30px;padding:6px 8px;border-radius:8px;font:13px/1.3 var(--font-sans);color:var(--text-1)}
+.attach-menu.ec-menu button.ec-item:hover,.attach-menu.ec-menu button.ec-item:focus-visible{background:var(--bg-hover);color:var(--text-0)}
+.ec-item .ec-icon{display:grid;place-items:center;width:16px;color:var(--text-2)}
+.ec-item .ec-icon svg{width:14px;height:14px}
+.ec-item .ec-label{flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.ec-item .ec-state{flex:none;display:grid;place-items:center;font-size:11.5px;color:var(--text-2)}
+.ec-item.is-checked{color:var(--text-0)}
+.ec-item.is-checked .ec-icon,.ec-item.is-checked .ec-state{color:var(--accent)}
+.ec-item.ec-toggle.is-checked .ec-state{color:#e0a030}
+
+/* Header: tabs on the left, history / new / clear on the right. */
+.ec-editor-composer #ai-panel .ai-panel-header{gap:6px}
+.ec-header-actions{display:flex;align-items:center;gap:2px;margin-left:auto}
+.ec-header-actions>button{display:grid;place-items:center;width:28px;height:28px;min-height:28px;padding:0;border-radius:7px;color:var(--text-2)}
+.ec-header-actions>button:hover{background:var(--bg-hover);color:var(--text-0)}
+.ec-header-actions>button svg{width:15px;height:15px}
+.ec-header-actions>button>span:not(.ws-icon){display:none}
+
+/* Branch in the editor status bar, as in VS Code-like editors. */
+.ec-editor-composer #editor-statusbar{display:flex;align-items:center;gap:12px}
+#editor-statusbar .wb-branch.ec-status-branch{display:inline-flex!important;min-height:20px;padding:0 6px;border-radius:5px;font-size:11.5px;color:var(--text-1)}
+#editor-statusbar .wb-branch.ec-status-branch svg{width:13px;height:13px}
+#editor-statusbar .wb-branch.ec-status-branch:hover{background:var(--bg-hover);color:var(--text-0)}
+
+/* The "+" menu opens above the whole composer, not over the text. */
+.ec-editor-composer #ai-panel .chat-input-area{position:relative}
+.ec-editor-composer #ai-panel .attach-wrap{position:static}
+.ec-editor-composer #ai-panel .attach-menu.ec-menu{bottom:calc(100% + 6px);left:0;max-height:min(70vh,520px);overflow:auto}
