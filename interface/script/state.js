@@ -395,8 +395,8 @@ const TRANSLATIONS = {
         'settings-fontsize-small': 'Petite',
         'settings-fontsize-normal': 'Normale',
         'settings-fontsize-large': 'Grande',
-        'settings-models-title': 'Modèles par défaut',
-        'settings-models-hint': "Choix présélectionnés à l'ouverture de l'application.",
+        'settings-models-title': 'Reprise au démarrage',
+        'settings-models-hint': "L'IDE reprend à chaque démarrage le dernier modèle utilisé, le dernier mode de travail et le dernier effort de raisonnement.",
         'settings-default-chat-label': 'Modèle chat par défaut',
         'settings-default-chat-hint': 'Modèle sélectionné par défaut dans le chat.',
         'settings-default-agent-label': 'Modèle agents par défaut',
@@ -626,8 +626,8 @@ const TRANSLATIONS = {
         'settings-fontsize-small': 'Small',
         'settings-fontsize-normal': 'Normal',
         'settings-fontsize-large': 'Large',
-        'settings-models-title': 'Default models',
-        'settings-models-hint': 'Preselected choices when the app starts.',
+        'settings-models-title': 'Resume on startup',
+        'settings-models-hint': 'The IDE resumes the last model, working mode and reasoning effort you used each time it starts.',
         'settings-default-chat-label': 'Default chat model',
         'settings-default-chat-hint': 'Model selected by default in chat.',
         'settings-default-agent-label': 'Default agents model',
@@ -933,6 +933,12 @@ const THINKING_PHRASES = {
 };
 
 // xAI image models (API key or subscription), matched the same way as the server.
+// Agents mode starts with the model last used in chat as its lead.
+function leadAgentModel() {
+    const last = state.config.aiModel;
+    if (last && document.querySelector(`.agent-check[data-agent="${last}"]`)) return last;
+    return state.config.defaultAgentModel || 'codex';
+}
 function isImageGenModel(model = state.config.aiModel, submodel = state.config.aiSubmodel) {
     if (model !== 'grok' && model !== 'compat:xai-sub') return false;
     return /grok-imagine-image|grok-[\w.]*-image(?:$|[-.])/i.test(String(submodel || ''));

@@ -2961,6 +2961,7 @@ function initReasoningSlider() {
 
     function commit(levels, index) {
         state.reasoningLevel = Number(levels[index].value);
+        state.config.defaultReasoning = state.reasoningLevel; // resumed at the next start
         updateSliderVisuals();
         window.ZaalisWorkspace?.syncReasoning();
         saveState();

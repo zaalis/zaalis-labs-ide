@@ -201,7 +201,7 @@
             if (!card) {
                 card = newCard(provider.value, provider.textContent);
                 card.dataset.catalogAgent = '1';
-                card.querySelector('.agent-check').checked = state.config.defaultAgentModel === provider.value;
+                card.querySelector('.agent-check').checked = leadAgentModel() === provider.value;
                 list().append(card);
             }
         }

@@ -61,7 +61,6 @@ function applyAppearance() {
 const SETTINGS_SELECT_IDS = [
     'settings-lang-select', 'settings-terminal-profile', 'gguf-variant-select', 'gguf-ngl-select', 'gguf-tools-select',
     'settings-theme-select', 'settings-density-select', 'settings-fontsize-select', 'settings-fontfamily-select',
-    'settings-default-chat-select', 'settings-default-agent-select',
     'settings-default-reasoning-select', 'settings-default-permission-select', 'settings-channel-select'
 ];
 let _settingsSelectsReady = false;
@@ -188,8 +187,6 @@ function populateSettingsControls() {
     setVal('settings-density-select', c.density || 'normal');
     setVal('settings-fontsize-select', c.fontSize || 'normal');
     setVal('settings-fontfamily-select', c.fontFamily || 'system');
-    setVal('settings-default-chat-select', c.aiModel || 'codex');
-    setVal('settings-default-agent-select', c.defaultAgentModel || 'codex');
     setVal('settings-default-reasoning-select', c.defaultReasoning || 0);
     setVal('settings-default-permission-select', ['plan', 'supervised', 'semi', 'auto'].includes(state.permissionMode) ? state.permissionMode : c.defaultPermissionMode);
     setVal('settings-channel-select', c.updateChannel || 'stable');
@@ -2165,9 +2162,17 @@ function migrateRetiredModelState() {
 function restoreConfiguredModelSelection() {
     if (modelSelect) {
         const savedSubmodel = state.config.aiSubmodel;
-        modelSelect.value = state.config.aiModel || 'codex';
+        const wantedModel = state.config.aiModel || 'codex';
+        modelSelect.value = wantedModel;
         if (!modelSelect.value) modelSelect.value = 'codex';
         modelSelect.dispatchEvent(new Event('change'));
+        // A subscription or provider that is not ready yet (still being detected)
+        // must not erase the last model used: keep it, it is applied as soon as it appears.
+        if (String(wantedModel).startsWith('compat:') && modelSelect.value !== wantedModel) {
+            state.config.aiModel = wantedModel;
+            if (savedSubmodel) state.config.aiSubmodel = savedSubmodel;
+            saveState();
+        }
         if (savedSubmodel && Array.from(submodelSelect.options).some(opt => opt.value === savedSubmodel)) {
             submodelSelect.value = savedSubmodel;
         } else {
@@ -2215,8 +2220,8 @@ document.addEventListener('DOMContentLoaded', async () => {
     if (typeof initAgentModelDropdowns === 'function') initAgentModelDropdowns();
     window.refreshAgentCatalog?.();
     // Make sure the preferred default agent is enabled in Agents mode.
-    if (state.config.defaultAgentModel) {
-        const defAgent = document.querySelector(`.agent-check[data-agent="${state.config.defaultAgentModel}"]`);
+    if (leadAgentModel()) {
+        const defAgent = document.querySelector(`.agent-check[data-agent="${leadAgentModel()}"]`);
         if (defAgent) {
             defAgent.checked = true;
             // The preferred agent is always on the team, even if it was benched.

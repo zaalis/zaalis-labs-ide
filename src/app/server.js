@@ -1994,7 +1994,12 @@ app.delete('/api/subscriptions/:provider/session', (req, res) => {
   res.json({ account: accountStatus(user, kind), providers: compatStatus(user) });
 });
 
-app.get('/api/compat/providers', (req, res) => res.json({ providers: compatStatus(req.user) }));
+// On the beta channel the first answer waits for Claude Code's state (started with the
+// server), so the list is right at startup and the last model used can be restored.
+app.get('/api/compat/providers', async (req, res) => {
+  if (userOnBeta(req.user) && !claudeCode.cachedStatus()) await claudeCode.status().catch(() => {});
+  res.json({ providers: compatStatus(req.user) });
+});
 
 // PUT /api/compat/keys { keys: { deepseek: 'sk-…' | null }, baseUrls: { lmstudio: 'http://…' | null } }
 app.put('/api/compat/keys', (req, res) => {
