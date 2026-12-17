@@ -106,7 +106,7 @@ function register(app, deps) {
       jobs.push([provider, { label: info.label, baseUrl: info.baseUrl, key, models }]);
     }
     for (const provider of compatProviders.PROVIDERS) {
-      if (provider.oauth || provider.vertex || provider.keyless) continue;
+      if (provider.oauth || provider.vertex || provider.claudeCode || provider.keyless) continue;
       const key = compatKey(req.user, provider);
       if (!key) continue;
       const baseUrl = compatBaseUrl(req.user, provider);

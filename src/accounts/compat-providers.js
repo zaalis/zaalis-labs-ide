@@ -28,6 +28,11 @@ const PROVIDERS = Object.freeze([
   // ADC) instead of a key; reached through a loopback adapter (vertex-ai.js).
   { id: 'vertex', label: 'Google Vertex AI (bêta)', baseUrl: 'https://aiplatform.googleapis.com', vertex: true, beta: true, context: 1048576,
     models: ['google/gemini-4-neon', 'google/gemini-4-carbon', 'google/gemini-4-argon', 'google/gemini-4-hydrogen', 'google/gemini-3.8-flash', 'google/gemini-3.1-pro-preview'] },
+  // Beta channel only. The user's Claude subscription, through the official
+  // Claude Code program they installed and signed in to (claude-code.js).
+  // No key and no URL: the loopback adapter in server.js runs `claude -p`.
+  { id: 'claude-code', label: 'Claude (abonnement, bêta)', baseUrl: 'https://claude.ai', claudeCode: true, beta: true, context: 200000,
+    models: ['claude-opus-5-5', 'claude-sonnet-5-5', 'claude-haiku-5-5', 'claude-fable-5-2'] },
   { id: 'openrouter', label: 'OpenRouter', baseUrl: 'https://openrouter.ai/api/v1', models: [] },
   { id: 'deepseek', label: 'DeepSeek', baseUrl: 'https://api.deepseek.com/v1', models: ['deepseek-v4-pro', 'deepseek-flash'] },
   { id: 'zai', label: 'Z.AI (GLM)', baseUrl: 'https://api.z.ai/api/paas/v4',
@@ -116,6 +121,19 @@ const SUBSCRIPTION_REASONING = Object.freeze([
 function capabilities(provider, model, ready) {
   const entry = get(provider);
   const lower = String(model || '').toLowerCase();
+  if (entry.claudeCode) {
+    return {
+      provider: `${PREFIX}${entry.id}`,
+      model: String(model || ''),
+      // The Rust chat-completions adapter sends no effort level to a compat
+      // endpoint; the thinking Claude streams back is displayed.
+      reasoning: { mode: 'native', supported: false, levels: [] },
+      contextWindow: entry.context,
+      tools: true,
+      vision: false,
+      ready: !!ready,
+    };
+  }
   if (entry.oauth) {
     return {
       provider: `${PREFIX}${entry.id}`,

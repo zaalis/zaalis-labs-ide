@@ -19,6 +19,7 @@ const { registerSecret } = require('../agent/secrets-mask');
 const modelCatalog = require('../accounts/model-catalog');
 const compatProviders = require('../accounts/compat-providers');
 const vertexAi = require('../accounts/vertex-ai');
+const claudeCode = require('../accounts/claude-code');
 const passwordReset = require('../services/password-reset');
 const chatgptSubscription = require('../accounts/chatgpt-subscription');
 const { beginSignIn } = require('../accounts/chatgpt-sign-in');
@@ -965,6 +966,43 @@ app.post('/api/internal/vertex/v1/chat/completions', async (req, res) => {
   }
 });
 
+// Private loopback adapter for the Claude subscription (beta channel): the Rust
+// core speaks chat-completions; the official Claude Code program answers.
+app.post('/api/internal/claude-code/v1/chat/completions', async (req, res) => {
+  const refuse = (status, message, code, detail = '') => {
+    if (status !== 499) errorJournal.record({ source: 'claude-code', code, message, detail, userId: user && user.id });
+    return res.status(status).json({ error: { message } });
+  };
+  const user = chatgptProxyUser(req);
+  if (!user) return res.status(401).json({ error: { message: 'Jeton Claude interne invalide.' } });
+  if (!userOnBeta(user)) return refuse(403, 'L’abonnement Claude est disponible uniquement sur le canal Bêta.', 'not_beta');
+  if (!claudeCodeEnabled(user)) return refuse(403, 'L’abonnement Claude est désactivé dans Paramètres › Clés et abonnements.', 'disabled');
+  const controller = new AbortController();
+  res.once('close', () => { if (!res.writableEnded) controller.abort(); });
+  const body = req.body || {};
+  try {
+    if (body.stream === false) return res.json(await claudeCode.collect(body, { signal: controller.signal }));
+    let started = false;
+    for await (const part of claudeCode.streamCompletion(body, { signal: controller.signal })) {
+      if (!started) {
+        started = true;
+        res.status(200);
+        res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
+        res.setHeader('Cache-Control', 'no-cache, no-transform');
+        if (typeof res.flushHeaders === 'function') res.flushHeaders();
+      }
+      res.write(`data: ${JSON.stringify(part)}\n\n`);
+    }
+    res.write('data: [DONE]\n\n');
+    return res.end();
+  } catch (error) {
+    if (controller.signal.aborted) return res.end();
+    const message = error.status ? error.message : 'Claude Code a rencontré une erreur inattendue.';
+    if (res.headersSent) { try { res.write(`data: ${JSON.stringify({ error: { message } })}\n\n`); } catch {} return res.end(); }
+    return refuse(error.status || 502, message, error.code || 'failed', error.stack || String(error));
+  }
+});
+
 app.post('/api/internal/subscription/:provider/v1/chat/completions', async (req, res) => {
   const provider = req.params.provider;
   if (!['xai-sub', 'minimax-sub'].includes(provider)) return res.status(404).json({ error: { message: 'Abonnement inconnu.' } });
@@ -1419,9 +1457,17 @@ function compatKey(user, provider) {
   if (value) registerSecret(`clé ${provider.id}`, value);
   return value;
 }
+// Claude subscription (beta): ready once the official Claude Code program is
+// installed and signed in with a subscription, unless the user switched it off.
+function claudeCodeEnabled(user) { return !user || !user.claudeCode || user.claudeCode.enabled !== false; }
+function claudeCodeReady(user) {
+  const state = claudeCode.cachedStatus();
+  return !!(state && state.ready) && claudeCodeEnabled(user);
+}
 function compatReady(user, provider) {
   if (provider.beta && !userOnBeta(user)) return false;
   if (provider.vertex) return !!vertexCredentials(user);
+  if (provider.claudeCode) return claudeCodeReady(user);
   if (provider.oauth) return provider.oauth === 'chatgpt' ? !!chatgptSession(user) : !!accountSession(user, provider.oauth);
   if (!compatBaseUrl(user, provider)) return false;
   return provider.keyless ? true : !!compatKey(user, provider);
@@ -1448,6 +1494,15 @@ function compatStatus(user) {
         adcAvailable: !!vertexAi.readAdc(), credentialType, resolvedProject: resolved ? resolved.project : '' };
       status.configured = !!resolved;
     }
+    if (provider.claudeCode) {
+      const state = claudeCode.cachedStatus() || {};
+      status.key.last4 = '';
+      status.beta = true;
+      status.subscription = true;
+      status.claudeCode = { enabled: claudeCodeEnabled(user), installed: !!state.installed, version: state.version || '', loggedIn: !!state.loggedIn,
+        ready: !!state.ready, reason: state.reason || 'unknown', plan: state.plan || '', account: state.account || '', installHint: claudeCode.INSTALL_HINT };
+      status.configured = claudeCodeReady(user);
+    }
     if (provider.oauth) {
       // Signed in with an account instead of a key.
       status.oauth = provider.oauth;
@@ -1459,7 +1514,10 @@ function compatStatus(user) {
 // Every configured endpoint goes to the daemon at once, so switching provider
 // does not restart it. The keys travel as separate environment variables.
 function compatEndpointsFor(user) {
-  const endpoints = compatStatus(user).filter((entry) => entry.configured && entry.baseUrl).map((entry) => (entry.vertex
+  const endpoints = compatStatus(user).filter((entry) => entry.configured && entry.baseUrl).map((entry) => (entry.claudeCode
+    // The official Claude Code program runs behind the loopback adapter.
+    ? { id: entry.id, base_url: `http://127.0.0.1:${PORT}/api/internal/claude-code/v1`, key: chatgptProxyKey(user.id) }
+    : entry.vertex
     // Google Cloud credentials stay here: the daemon calls the loopback adapter.
     ? { id: entry.id, base_url: `http://127.0.0.1:${PORT}/api/internal/vertex/v1`, key: chatgptProxyKey(user.id) }
     : entry.oauth
@@ -1955,7 +2013,7 @@ app.put('/api/compat/keys', (req, res) => {
       try { user.vertexSettings = vertexAi.normalizeSettings(vertexBody); } catch (error) { return res.status(400).json({ error: error.message }); }
     }
     for (const provider of compatProviders.PROVIDERS) {
-      if (provider.oauth) continue;
+      if (provider.oauth || provider.claudeCode) continue;
       if (provider.beta && !userOnBeta(user)) continue;
       if (provider.id in keys) {
         const value = keys[provider.id];
@@ -1976,6 +2034,40 @@ app.put('/api/compat/keys', (req, res) => {
   }
 });
 
+// Settings: state of the Claude subscription, sign-in and on/off switch.
+function claudeCodeGuard(req, res, { write = false } = {}) {
+  if (!userOnBeta(req.user)) { res.status(403).json({ error: 'L’abonnement Claude est disponible uniquement sur le canal Bêta (Paramètres › Mises à jour › Canal).', code: 'not_beta' }); return false; }
+  if (write && (req.isMobile || req.isBrowser || req.isTunnel)) { res.status(403).json({ error: 'Action réservée au desktop.' }); return false; }
+  return true;
+}
+app.get('/api/claude-code/status', async (req, res) => {
+  if (!claudeCodeGuard(req, res)) return;
+  const state = await claudeCode.status({ force: req.query.refresh === '1' });
+  res.json({ ...state, path: undefined, enabled: claudeCodeEnabled(req.user), installHint: claudeCode.INSTALL_HINT, providers: compatStatus(req.user) });
+});
+app.post('/api/claude-code/login', (req, res) => {
+  if (!claudeCodeGuard(req, res, { write: true })) return;
+  try { res.status(201).json(claudeCode.startLogin()); } catch (error) { res.status(error.status || 500).json({ error: error.message, code: error.code }); }
+});
+app.get('/api/claude-code/login', async (req, res) => {
+  if (!claudeCodeGuard(req, res)) return;
+  const flow = claudeCode.loginState(String(req.query.id || ''));
+  res.json({ ...flow, ...(flow.state === 'connected' ? { providers: compatStatus(req.user) } : {}) });
+});
+app.delete('/api/claude-code/login', (req, res) => {
+  if (!claudeCodeGuard(req, res, { write: true })) return;
+  res.json(claudeCode.cancelLogin());
+});
+app.put('/api/claude-code/enabled', (req, res) => {
+  if (!claudeCodeGuard(req, res, { write: true })) return;
+  const users = loadUsers();
+  const user = users.find((entry) => entry.id === req.user.id);
+  if (!user) return res.status(404).json({ error: 'Utilisateur introuvable.' });
+  user.claudeCode = { ...(user.claudeCode || {}), enabled: req.body && req.body.enabled === false ? false : true };
+  saveUsers(users);
+  res.json({ enabled: claudeCodeEnabled(user), providers: compatStatus(user) });
+});
+
 // GET /api/compat/models?provider=deepseek -> live /models of that provider,
 // fetched from this PC with the user's own key.
 const compatModelCache = new Map();
@@ -1991,7 +2083,7 @@ app.get('/api/compat/models', async (req, res) => {
   const cached = compatModelCache.get(cacheKey);
   if (cached && Date.now() - cached.at < 10 * 60 * 1000 && !req.query.refresh) return res.json({ models: cached.models, live: true });
   // Vertex AI has no OpenAI-style model list: the curated list is the catalogue.
-  if (provider.vertex) return res.json({ models: provider.models, live: false });
+  if (provider.vertex || provider.claudeCode) return res.json({ models: provider.models, live: false });
   if (provider.oauth) {
     if (!session) return res.json({ models: provider.models, live: false });
     try {
@@ -5365,6 +5457,7 @@ const server = app.listen(PORT, () => {
   console.log(`Server running on http://localhost:${bound} (local access only)`);
   publishCodestraleBridge(bound);
   startOllamaIfNeeded();
+  claudeCode.status().catch(() => {}); // installed? signed in? known before the first request
   messengers.restore();
   taskService.start();
 });
@@ -5373,6 +5466,7 @@ const server = app.listen(PORT, () => {
 // the signals cover the IDE shell closing the server — Node's default handler
 // is replaced once we listen, so each one has to terminate explicitly.
 process.on('exit', unpublishCodestraleBridge);
+process.on('exit', claudeCode.killAll); // no Claude Code process outlives the IDE
 for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP', 'SIGBREAK']) {
   process.on(signal, async () => {
     unpublishCodestraleBridge();

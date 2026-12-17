@@ -1,0 +1,163 @@
+// Claude subscription (beta channel): one card in Settings › Subscriptions.
+// It uses the official Claude Code program installed on this PC: signing in
+// happens in the browser on Anthropic's page, and Zaalis never sees the login.
+(() => {
+    'use strict';
+    const en = () => state.language === 'en';
+    const t = (fr, english) => (en() ? english : fr);
+    let flow = null;          // sign-in in progress: { id, timer }
+    let busy = false;
+    let lastError = '';
+
+    function apply(providers) {
+        if (!Array.isArray(providers)) return;
+        window.compatProviders = providers;
+        renderCompatModelOptions();
+        renderCompatKeyFields();
+    }
+    async function call(method, url, body) {
+        const response = await fetch(url, { method, headers: body ? { 'Content-Type': 'application/json' } : undefined, body: body ? JSON.stringify(body) : undefined });
+        const data = await response.json().catch(() => ({}));
+        if (!response.ok) throw Object.assign(new Error(data.error || t('Action impossible.', 'Action failed.')), { code: data.code });
+        return data;
+    }
+    function rerender() {
+        renderCompatKeyFields();
+    }
+    async function refresh() {
+        busy = true; lastError = ''; rerender();
+        try { apply((await call('GET', '/api/claude-code/status?refresh=1')).providers); }
+        catch (error) { lastError = error.message; }
+        busy = false; rerender();
+    }
+    function stopFlow(cancel) {
+        if (!flow) return;
+        clearTimeout(flow.timer);
+        if (cancel) call('DELETE', '/api/claude-code/login').catch(() => {});
+        flow = null;
+    }
+    async function poll() {
+        if (!flow) return;
+        const current = flow;
+        try {
+            const data = await call('GET', `/api/claude-code/login?id=${encodeURIComponent(current.id)}`);
+            if (flow !== current) return;
+            if (data.url && data.url !== current.url) { current.url = data.url; rerender(); }
+            if (data.state === 'connected') {
+                stopFlow(false);
+                apply(data.providers);
+                window.showToast?.('Claude', t('Abonnement connecté : choisissez un modèle Claude dans la liste.', 'Subscription connected: pick a Claude model in the list.'));
+                return;
+            }
+            if (data.state === 'error' || data.state === 'none' || data.state === 'cancelled') {
+                stopFlow(false);
+                lastError = data.error || t('La connexion n’a pas abouti.', 'Sign-in did not complete.');
+                rerender();
+                return;
+            }
+        } catch (error) { /* the server is busy: try again */ }
+        if (flow === current) current.timer = setTimeout(poll, 1500);
+    }
+    async function connect() {
+        if (flow || busy) return;
+        busy = true; lastError = ''; rerender();
+        try {
+            const data = await call('POST', '/api/claude-code/login');
+            flow = { id: data.id, url: data.url || '', timer: setTimeout(poll, 1500) };
+        } catch (error) { lastError = error.message; }
+        busy = false; rerender();
+    }
+    async function setEnabled(enabled) {
+        try { apply((await call('PUT', '/api/claude-code/enabled', { enabled })).providers); }
+        catch (error) { lastError = error.message; rerender(); }
+    }
+    async function openUrl(url) {
+        try { const response = await fetch(`/api/browser-open?external=1&url=${encodeURIComponent(url)}`); if (!response.ok) throw new Error(); }
+        catch { window.open(url, '_blank', 'noopener,noreferrer'); }
+    }
+
+    function button(label, className, onClick, disabled) {
+        const element = document.createElement('button');
+        element.type = 'button'; element.className = `btn ${className}`; element.textContent = label;
+        element.disabled = !!disabled;
+        element.addEventListener('click', onClick);
+        return element;
+    }
+    function paragraph(text, className) {
+        const element = document.createElement('p');
+        if (className) element.className = className;
+        element.textContent = text;
+        return element;
+    }
+
+    function row(provider) {
+        const info = provider.claudeCode || {};
+        const card = document.createElement('div');
+        card.className = 'chatgpt-sub account-sub-card claude-code-card';
+        card.dataset.compatProvider = provider.id;
+        card.dataset.search = `${provider.label} claude anthropic abonnement subscription beta`.toLowerCase();
+
+        const head = document.createElement('div');
+        head.className = 'settings-status-row';
+        const title = document.createElement('strong');
+        title.className = 'account-sub-label';
+        title.textContent = t('Claude (abonnement)', 'Claude (subscription)');
+        const badge = document.createElement('span');
+        badge.className = 'beta-badge'; badge.textContent = t('Bêta', 'Beta');
+        title.appendChild(badge);
+        const stateLabel = document.createElement('strong');
+        stateLabel.className = 'account-sub-status';
+        let text;
+        if (flow) text = t('Connexion en cours…', 'Signing in…');
+        else if (!info.installed) text = t('Claude Code absent', 'Claude Code missing');
+        else if (!info.loggedIn) text = t('Non connecté', 'Not connected');
+        else if (info.reason === 'api_billing') text = t('Compte API (pas un abonnement)', 'API account (not a subscription)');
+        else if (!info.enabled) text = t('Désactivé', 'Disabled');
+        else text = t('Compte connecté', 'Account connected');
+        stateLabel.textContent = text;
+        stateLabel.classList.toggle('connected', !flow && !!info.ready && !!info.enabled);
+        head.append(title, stateLabel);
+        card.appendChild(head);
+
+        card.appendChild(paragraph(t(
+            'Utilise votre abonnement Claude (Pro/Max) par le programme officiel Claude Code installé sur ce PC. Zaalis ne voit jamais vos identifiants. Les outils de l’agent restent ceux de Zaalis.',
+            'Uses your Claude subscription (Pro/Max) through the official Claude Code program installed on this PC. Zaalis never sees your credentials. The agent keeps using Zaalis’s own tools.'), 'account-sub-note'));
+
+        const actions = document.createElement('div');
+        actions.className = 'chatgpt-sub-actions';
+        if (flow) {
+            card.appendChild(paragraph(t('Une page Claude s’est ouverte dans votre navigateur : connectez-vous puis revenez ici.', 'A Claude page opened in your browser: sign in, then come back here.'), 'chatgpt-sub-wait'));
+            if (flow.url) actions.appendChild(button(t('Ouvrir la page', 'Open the page'), 'btn-primary', () => openUrl(flow.url)));
+            actions.appendChild(button(t('Annuler', 'Cancel'), 'btn-ghost', () => { stopFlow(true); rerender(); }));
+        } else if (!info.installed) {
+            const command = document.createElement('code');
+            command.className = 'cc-command';
+            command.textContent = info.installHint || 'winget install Anthropic.ClaudeCode';
+            card.appendChild(paragraph(t('Installez Claude Code (commande à lancer dans un terminal), puis vérifiez à nouveau :', 'Install Claude Code (run in a terminal), then check again:')));
+            card.appendChild(command);
+            actions.append(
+                button(t('Copier la commande', 'Copy command'), 'btn-ghost', async () => { try { await navigator.clipboard.writeText(command.textContent); } catch {} }),
+                button(t('Vérifier à nouveau', 'Check again'), 'btn-primary', refresh, busy));
+        } else if (!info.loggedIn || info.reason === 'api_billing') {
+            if (info.reason === 'api_billing') card.appendChild(paragraph(t('Claude Code est connecté avec la facturation API (Console). Reconnectez-vous avec votre abonnement Claude.', 'Claude Code is signed in with API billing (Console). Sign in again with your Claude subscription.'), 'chatgpt-sub-error'));
+            actions.appendChild(button(info.reason === 'api_billing' ? t('Se reconnecter', 'Sign in again') : t('Se connecter avec Claude', 'Sign in with Claude'), 'btn-primary', connect, busy));
+            actions.appendChild(button(t('Vérifier à nouveau', 'Check again'), 'btn-ghost', refresh, busy));
+        } else {
+            const detail = [info.account, info.plan, info.version && `Claude Code ${info.version}`].filter(Boolean).join(' · ');
+            if (detail) card.appendChild(paragraph(detail, 'account-sub-note'));
+            actions.appendChild(info.enabled
+                ? button(t('Désactiver', 'Turn off'), 'btn-ghost', () => setEnabled(false))
+                : button(t('Activer', 'Turn on'), 'btn-primary', () => setEnabled(true)));
+            actions.appendChild(button(t('Vérifier à nouveau', 'Check again'), 'btn-ghost', refresh, busy));
+        }
+        card.appendChild(actions);
+        if (lastError) {
+            const error = paragraph(lastError, 'chatgpt-sub-error');
+            error.setAttribute('role', 'alert');
+            card.appendChild(error);
+        }
+        return card;
+    }
+
+    window.ZaalisClaudeCode = { row, refresh };
+})();
