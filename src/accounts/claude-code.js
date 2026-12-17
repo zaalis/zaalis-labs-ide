@@ -258,22 +258,58 @@ function loginUrl(text) {
   try { const url = new URL(match[0].replace(/[).,]+$/, '')); return LOGIN_HOST.test(url.hostname) ? url.toString() : ''; } catch { return ''; }
 }
 function publicLogin(flow) {
-  return flow ? { id: flow.id, state: flow.state, url: flow.url, error: flow.error, expiresAt: flow.startedAt + LOGIN_TTL_MS } : { state: 'none' };
+  return flow ? { id: flow.id, state: flow.state, url: flow.url, error: flow.error, browser: flow.browser, opened: flow.opened, expiresAt: flow.startedAt + LOGIN_TTL_MS } : { state: 'none' };
 }
-function startLogin() {
+// With the IDE browser chosen, Claude Code must not open the Windows one: it is
+// pointed at a do-nothing program (it only has to exit with success).
+function quietBrowser() {
+  if (process.env.ZAALIS_QUIET_BROWSER) return process.env.ZAALIS_QUIET_BROWSER;
+  const candidate = process.platform === 'win32' ? path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'help.exe') : '/usr/bin/true';
+  return isFile(candidate) ? candidate : '';
+}
+// The code Anthropic's page shows (and puts in its address) once the user agrees.
+const CODE_RE = /^[A-Za-z0-9_-]{8,200}#[A-Za-z0-9_-]{8,200}$/;
+function codeFromUrl(value) {
+  try {
+    const url = new URL(String(value));
+    if (url.protocol !== 'https:' || !LOGIN_HOST.test(url.hostname) || !/\/oauth\/code\/callback\/?$/.test(url.pathname)) return '';
+    const code = url.searchParams.get('code'), state = url.searchParams.get('state');
+    return code && state && CODE_RE.test(`${code}#${state}`) ? `${code}#${state}` : '';
+  } catch { return ''; }
+}
+function startLogin({ browser = 'system', openUrl = null, findCode = null } = {}) {
   const bin = findBinary();
   if (!bin) throw fail(404, `Claude Code n’est pas installé sur ce PC. Installez-le (${INSTALL_HINT}) puis réessayez.`, 'not_installed');
   if (login && login.state === 'pending') return publicLogin(login);
-  const flow = { id: crypto.randomBytes(12).toString('hex'), state: 'pending', url: '', error: '', startedAt: Date.now() };
+  const quiet = browser === 'ide' ? quietBrowser() : '';
+  const flow = { id: crypto.randomBytes(12).toString('hex'), state: 'pending', url: '', error: '', startedAt: Date.now(), browser: quiet ? 'ide' : 'system', opened: '' };
   login = flow;
-  const child = track(launch(bin, ['auth', 'login', '--claudeai'], { env: cleanEnv(), cwd: workDir(), windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] }));
+  const env = cleanEnv();
+  if (quiet) env.BROWSER = quiet;
+  const child = track(launch(bin, ['auth', 'login', '--claudeai'], { env, cwd: workDir(), windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] }));
   flow.child = child;
+  let watcher = null;
   const settle = (state, error = '') => {
     if (flow.state !== 'pending') return;
-    flow.state = state; flow.error = error; clearTimeout(timer); killTree(child);
+    flow.state = state; flow.error = error; clearTimeout(timer); clearInterval(watcher); killTree(child);
   };
   const timer = setTimeout(() => settle('error', 'La connexion a expiré. Relancez-la.'), LOGIN_TTL_MS);
-  const onData = (data) => { if (!flow.url) flow.url = loginUrl(data); };
+  // The code goes straight from the browser tab to Claude Code, nowhere else.
+  flow.submit = (code) => {
+    const clean = String(code || '').trim();
+    if (flow.state !== 'pending' || flow.submitted || !CODE_RE.test(clean)) return false;
+    flow.submitted = true;
+    try { child.stdin.write(clean + '\n'); return true; } catch { return false; }
+  };
+  const onData = (data) => {
+    if (flow.url) return;
+    flow.url = loginUrl(data);
+    if (!flow.url || flow.browser !== 'ide' || typeof openUrl !== 'function') return;
+    Promise.resolve(openUrl(flow.url)).then((where) => { flow.opened = where || 'ide'; }, () => { flow.opened = ''; });
+    if (typeof findCode === 'function') {
+      watcher = setInterval(() => { try { const code = findCode(); if (code) flow.submit(code); } catch { /* keep watching */ } }, 1000);
+    }
+  };
   child.stdout.on('data', onData);
   child.stderr.on('data', onData);
   child.stdin.on('error', () => {});
@@ -289,6 +325,11 @@ function startLogin() {
 }
 function loginState(id) {
   return login && (!id || login.id === id) ? publicLogin(login) : { state: 'none' };
+}
+function submitLoginCode(id, code) {
+  if (!login || login.state !== 'pending' || (id && login.id !== id)) throw fail(409, 'Aucune connexion en cours.', 'no_login');
+  if (!login.submit(code)) throw fail(400, 'Code invalide : copiez-le en entier tel qu’affiché par Claude.', 'bad_code');
+  return publicLogin(login);
 }
 function cancelLogin() {
   if (login && login.state === 'pending') { login.state = 'cancelled'; killTree(login.child); }
@@ -552,6 +593,6 @@ async function collect(body, options) {
 }
 
 module.exports = {
-  MODELS, INSTALL_HINT, findBinary, cleanEnv, status, cachedStatus, startLogin, loginState, cancelLogin, startInstall, installState, cancelInstall, compareVersions, killAll,
+  MODELS, INSTALL_HINT, findBinary, cleanEnv, status, cachedStatus, startLogin, loginState, cancelLogin, submitLoginCode, codeFromUrl, startInstall, installState, cancelInstall, compareVersions, killAll,
   buildPrompt, ToolCallParser, describeError, streamCompletion, collect, loginUrl,
 };

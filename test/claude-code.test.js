@@ -243,3 +243,60 @@ test('a missing Claude Code is installed with winget, then found', async () => {
     await claudeCode.status({ force: true });
   }
 });
+
+test('the code is read only from Anthropic’s callback address', () => {
+  const good = 'https://platform.claude.com/oauth/code/callback?code=abcdefgh12345&state=zyxwvuts98765';
+  assert.equal(claudeCode.codeFromUrl(good), 'abcdefgh12345#zyxwvuts98765');
+  assert.equal(claudeCode.codeFromUrl('https://evil.example/oauth/code/callback?code=abcdefgh12345&state=zyxwvuts98765'), '');
+  assert.equal(claudeCode.codeFromUrl('http://platform.claude.com/oauth/code/callback?code=abcdefgh12345&state=zyxwvuts98765'), '');
+  assert.equal(claudeCode.codeFromUrl('https://platform.claude.com/other?code=abcdefgh12345&state=zyxwvuts98765'), '');
+  assert.equal(claudeCode.codeFromUrl('https://platform.claude.com/oauth/code/callback?code=a b&state=x'), '');
+  assert.equal(claudeCode.codeFromUrl('pas une url'), '');
+});
+
+async function loginOutcome(options, mutate) {
+  process.env.FAKE_AUTH = 'out';
+  process.env.FAKE_STATE = path.join(tmp(), 'state');
+  process.env.FAKE_LOGIN_CODE = 'abcdefgh12345#zyxwvuts98765';
+  process.env.FAKE_ARGS_FILE = path.join(tmp(), 'login.json');
+  await claudeCode.status({ force: true });
+  const flow = claudeCode.startLogin(options);
+  if (mutate) await mutate(flow);
+  let now = flow;
+  for (let i = 0; i < 80 && now.state === 'pending'; i += 1) { await new Promise((r) => setTimeout(r, 100)); now = claudeCode.loginState(flow.id); }
+  return now;
+}
+
+test('with the IDE browser, the page opens there and the code is picked up by itself', async () => {
+  const opened = [];
+  let tabs = '';
+  const now = await loginOutcome(
+    { browser: 'ide', openUrl: async (url) => { opened.push(url); setTimeout(() => { tabs = 'abcdefgh12345#zyxwvuts98765'; }, 200); return 'ide'; }, findCode: () => tabs },
+    async (flow) => { assert.equal(flow.browser, 'ide'); });
+  try {
+    assert.equal(now.state, 'connected');
+    assert.equal(opened.length, 1);
+    assert.match(opened[0], /^https:\/\/claude\.com\/cai\/oauth\/authorize/);
+    assert.equal(now.opened, 'ide');
+    const seen = JSON.parse(fs.readFileSync(process.env.FAKE_ARGS_FILE, 'utf8'));
+    assert.ok(seen.browser && /help\.exe$|true$/.test(seen.browser), 'Claude Code must not open the Windows browser itself');
+  } finally { await claudeCode.status({ force: true }); }
+});
+
+test('a code pasted by hand finishes the sign-in, a wrong one is refused', async () => {
+  const now = await loginOutcome({ browser: 'ide', openUrl: async () => 'system' }, async (flow) => {
+    await new Promise((r) => setTimeout(r, 400));
+    assert.throws(() => claudeCode.submitLoginCode(flow.id, 'trop court'), (error) => error.code === 'bad_code');
+    assert.throws(() => claudeCode.submitLoginCode('autre', 'abcdefgh12345#zyxwvuts98765'), (error) => error.code === 'no_login');
+    claudeCode.submitLoginCode(flow.id, 'abcdefgh12345#zyxwvuts98765');
+  });
+  assert.equal(now.state, 'connected');
+  assert.equal(now.opened, 'system');
+  const wrong = await loginOutcome({ browser: 'system' }, async (flow) => {
+    await new Promise((r) => setTimeout(r, 400));
+    claudeCode.submitLoginCode(flow.id, 'zzzzzzzz1111#yyyyyyyy2222');
+  });
+  assert.equal(wrong.state, 'error');
+  assert.equal(JSON.parse(fs.readFileSync(process.env.FAKE_ARGS_FILE, 'utf8')).browser, null, 'the system mode leaves Claude Code its own browser');
+  await claudeCode.status({ force: true });
+});

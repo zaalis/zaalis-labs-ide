@@ -17,6 +17,19 @@ if (args[0] === 'auth' && args[1] === 'status') {
   say(m === 'out' ? { loggedIn: false } : { loggedIn: true, authMethod: m === 'console' ? 'console' : 'claude.ai', subscriptionType: 'max' });
   process.exit(m === 'out' ? 1 : 0);
 }
+if (args[0] === 'auth' && args[1] === 'login' && process.env.FAKE_LOGIN_CODE) {
+  // Manual flow: the page's code must be pasted on stdin.
+  if (process.env.FAKE_ARGS_FILE) fs.writeFileSync(process.env.FAKE_ARGS_FILE, JSON.stringify({ browser: process.env.BROWSER || null }));
+  console.log('Opening browser to sign in…\nIf the browser didn\'t open, visit: https://claude.com/cai/oauth/authorize?code=true&state=s1\nPaste code here if prompted > ');
+  let typed = '';
+  process.stdin.on('data', (d) => {
+    typed += d;
+    if (!typed.includes('\n')) return;
+    if (typed.trim() === process.env.FAKE_LOGIN_CODE) { if (state) fs.writeFileSync(state, 'ok'); process.exit(0); }
+    process.exit(1);
+  });
+  return;
+}
 if (args[0] === 'auth' && args[1] === 'login') {
   console.log('Ouvrez https://claude.ai/oauth/authorize?code=1 pour vous connecter');
   setTimeout(() => { if (state) fs.writeFileSync(state, 'ok'); process.exit(0); }, 250);

@@ -43,7 +43,7 @@
         try {
             const data = await call('GET', `/api/claude-code/login?id=${encodeURIComponent(current.id)}`);
             if (flow !== current) return;
-            if (data.url && data.url !== current.url) { current.url = data.url; rerender(); }
+            if ((data.url && data.url !== current.url) || data.opened !== current.opened) { current.url = data.url || current.url; current.opened = data.opened; rerender(); }
             if (data.state === 'connected') {
                 stopFlow(false);
                 apply(data.providers);
@@ -64,7 +64,7 @@
         busy = true; lastError = ''; rerender();
         try {
             const data = await call('POST', '/api/claude-code/login');
-            flow = { id: data.id, url: data.url || '', timer: setTimeout(poll, 1500) };
+            flow = { id: data.id, url: data.url || '', opened: '', timer: setTimeout(poll, 1500) };
         } catch (error) { lastError = error.message; }
         busy = false; rerender();
     }
@@ -110,9 +110,20 @@
         try { apply((await call('PUT', '/api/claude-code/enabled', { enabled })).providers); }
         catch (error) { lastError = error.message; rerender(); }
     }
-    async function openUrl(url) {
-        try { const response = await fetch(`/api/browser-open?external=1&url=${encodeURIComponent(url)}`); if (!response.ok) throw new Error(); }
+    async function openUrl(url, external) {
+        try { const response = await fetch(`/api/browser-open?${external ? 'external=1&' : ''}url=${encodeURIComponent(url)}`); if (!response.ok) throw new Error(); }
         catch { window.open(url, '_blank', 'noopener,noreferrer'); }
+    }
+    async function sendCode(input) {
+        const code = input.value.trim();
+        if (!code || !flow) return;
+        try { await call('POST', '/api/claude-code/login/code', { id: flow.id, code }); input.value = ''; lastError = ''; }
+        catch (error) { lastError = error.message; }
+        rerender();
+    }
+    async function chooseBrowser(browser) {
+        try { apply((await call('PUT', '/api/claude-code/login-browser', { browser })).providers); }
+        catch (error) { lastError = error.message; rerender(); }
     }
 
     function button(label, className, onClick, disabled) {
@@ -170,8 +181,21 @@
             if (job.log) card.appendChild(paragraph(job.log, 'account-sub-note'));
             actions.appendChild(button(t('Annuler', 'Cancel'), 'btn-ghost', () => { stopJob(true); rerender(); }));
         } else if (flow) {
-            card.appendChild(paragraph(t('Une page Claude s’est ouverte dans votre navigateur : connectez-vous puis revenez ici.', 'A Claude page opened in your browser: sign in, then come back here.'), 'chatgpt-sub-wait'));
-            if (flow.url) actions.appendChild(button(t('Ouvrir la page', 'Open the page'), 'btn-primary', () => openUrl(flow.url)));
+            const where = flow.opened === 'ide' ? t('dans le navigateur de l’IDE', 'in the IDE browser') : flow.opened === 'system' ? t('dans le navigateur Windows', 'in the Windows browser') : t('dans votre navigateur', 'in your browser');
+            card.appendChild(paragraph(t(`La page Claude s’ouvre ${where} : connectez-vous (Google possible), puis revenez ici. La suite est automatique.`, `The Claude page opens ${where}: sign in (Google works), then come back here. The rest is automatic.`), 'chatgpt-sub-wait'));
+            if (flow.url) {
+                if (info.ideBrowser) actions.appendChild(button(t('Ouvrir dans le navigateur de l’IDE', 'Open in the IDE browser'), flow.opened === 'ide' ? 'btn-ghost' : 'btn-primary', () => openUrl(flow.url, false)));
+                actions.appendChild(button(t('Ouvrir dans le navigateur Windows', 'Open in the Windows browser'), 'btn-ghost', () => openUrl(flow.url, true)));
+                const manual = document.createElement('details');
+                manual.className = 'cc-manual';
+                const summary = document.createElement('summary');
+                summary.textContent = t('Un code s’affiche à l’écran ?', 'A code is shown on screen?');
+                const field = Object.assign(document.createElement('input'), { type: 'text', spellcheck: false, autocomplete: 'off', placeholder: t('Collez le code ici', 'Paste the code here') });
+                field.setAttribute('aria-label', t('Code de connexion', 'Sign-in code'));
+                field.addEventListener('keydown', (event) => { if (event.key === 'Enter') sendCode(field); });
+                manual.append(summary, field, button(t('Valider', 'Submit'), 'btn-ghost', () => sendCode(field)));
+                card.appendChild(manual);
+            }
             actions.appendChild(button(t('Annuler', 'Cancel'), 'btn-ghost', () => { stopFlow(true); rerender(); }));
         } else if (!info.installed) {
             const command = document.createElement('code');
@@ -186,6 +210,17 @@
         } else if (!info.loggedIn || info.reason === 'api_billing') {
             if (info.reason === 'api_billing') card.appendChild(paragraph(t('Claude Code est connecté avec la facturation API (Console). Reconnectez-vous avec votre abonnement Claude.', 'Claude Code is signed in with API billing (Console). Sign in again with your Claude subscription.'), 'chatgpt-sub-error'));
             actions.appendChild(button(info.reason === 'api_billing' ? t('Se reconnecter', 'Sign in again') : t('Se connecter avec Claude', 'Sign in with Claude'), 'btn-primary', connect, busy));
+            if (info.ideBrowser) {
+                const choice = document.createElement('select');
+                choice.className = 'cc-browser-choice';
+                choice.setAttribute('aria-label', t('Navigateur pour la connexion', 'Browser for sign-in'));
+                for (const [value, label] of [['ide', t('Dans le navigateur de l’IDE', 'In the IDE browser')], ['system', t('Dans le navigateur Windows', 'In the Windows browser')]]) {
+                    const option = Object.assign(document.createElement('option'), { value, textContent: label, selected: info.loginBrowser === value });
+                    choice.appendChild(option);
+                }
+                choice.addEventListener('change', () => chooseBrowser(choice.value));
+                actions.appendChild(choice);
+            }
             actions.appendChild(button(t('Vérifier à nouveau', 'Check again'), 'btn-ghost', refresh, busy));
         } else {
             const detail = [info.account, info.plan, info.version && `Claude Code ${info.version}`].filter(Boolean).join(' · ');

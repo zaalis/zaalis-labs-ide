@@ -1501,7 +1501,8 @@ function compatStatus(user) {
       status.subscription = true;
       status.claudeCode = { enabled: claudeCodeEnabled(user), installed: !!state.installed, version: state.version || '', loggedIn: !!state.loggedIn,
         ready: !!state.ready, reason: state.reason || 'unknown', plan: state.plan || '', account: state.account || '', installHint: claudeCode.INSTALL_HINT,
-        latest: state.latest || '', updateAvailable: !!state.updateAvailable, canAutoInstall: !!state.canAutoInstall };
+        latest: state.latest || '', updateAvailable: !!state.updateAvailable, canAutoInstall: !!state.canAutoInstall,
+        loginBrowser: claudeLoginBrowser(user), ideBrowser: browserHost.available() };
       status.configured = claudeCodeReady(user);
     }
     if (provider.oauth) {
@@ -2046,9 +2047,43 @@ app.get('/api/claude-code/status', async (req, res) => {
   const state = await claudeCode.status({ force: req.query.refresh === '1' });
   res.json({ ...state, path: undefined, enabled: claudeCodeEnabled(req.user), installHint: claudeCode.INSTALL_HINT, providers: compatStatus(req.user) });
 });
+// Where the Claude sign-in page opens: the IDE browser (default when it is
+// running) or the Windows default one. The choice is remembered per user.
+function claudeLoginBrowser(user) {
+  const saved = user && user.claudeCode && user.claudeCode.loginBrowser;
+  const ide = browserHost.available();
+  return saved === 'system' || !ide ? 'system' : 'ide';
+}
+async function openClaudeLoginPage(url) {
+  const opened = await openInIntegratedBrowser(url);
+  if (opened.ok) return 'ide';
+  return openInExternalBrowser(url) ? 'system' : '';
+}
+function claudeLoginCodeInTabs() {
+  for (const tab of browserHost.tabs()) { const code = claudeCode.codeFromUrl(tab.url); if (code) return code; }
+  return '';
+}
 app.post('/api/claude-code/login', (req, res) => {
   if (!claudeCodeGuard(req, res, { write: true })) return;
-  try { res.status(201).json(claudeCode.startLogin()); } catch (error) { res.status(error.status || 500).json({ error: error.message, code: error.code }); }
+  const asked = req.body && ['ide', 'system'].includes(req.body.browser) ? req.body.browser : claudeLoginBrowser(req.user);
+  try { res.status(201).json(claudeCode.startLogin({ browser: asked === 'ide' && browserHost.available() ? 'ide' : 'system', openUrl: openClaudeLoginPage, findCode: claudeLoginCodeInTabs })); }
+  catch (error) { res.status(error.status || 500).json({ error: error.message, code: error.code }); }
+});
+app.post('/api/claude-code/login/code', (req, res) => {
+  if (!claudeCodeGuard(req, res, { write: true })) return;
+  try { res.json(claudeCode.submitLoginCode(String(req.body && req.body.id || ''), String(req.body && req.body.code || ''))); }
+  catch (error) { res.status(error.status || 500).json({ error: error.message, code: error.code }); }
+});
+app.put('/api/claude-code/login-browser', (req, res) => {
+  if (!claudeCodeGuard(req, res, { write: true })) return;
+  const choice = req.body && req.body.browser;
+  if (!['ide', 'system'].includes(choice)) return res.status(400).json({ error: 'Choix invalide.' });
+  const users = loadUsers();
+  const user = users.find((entry) => entry.id === req.user.id);
+  if (!user) return res.status(404).json({ error: 'Utilisateur introuvable.' });
+  user.claudeCode = { ...(user.claudeCode || {}), loginBrowser: choice };
+  saveUsers(users);
+  res.json({ loginBrowser: claudeLoginBrowser(user), providers: compatStatus(user) });
 });
 app.get('/api/claude-code/login', async (req, res) => {
   if (!claudeCodeGuard(req, res)) return;
