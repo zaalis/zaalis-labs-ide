@@ -243,7 +243,7 @@
     }
     function toggleCard(open){
         card.hidden=!open;ring.setAttribute('aria-expanded',String(open));
-        if(open){renderCard();loadLimits();picker.open=false;placeMenu(usage,card);}
+        if(open){renderCard();loadLimits();picker.open=false;if(controls.contains(usage))placeMenu(usage,card);}
     }
     ring.addEventListener('click',()=>toggleCard(card.hidden));
 
@@ -252,7 +252,10 @@
     controls.setAttribute('aria-label',text('Modèle et contexte','Model and context'));
     // Same row as the microphone: brand · model · context ring · mic · send,
     // in Chat IDE and in the editor's AI panel alike.
-    controls.append(picker,usage);right.prepend(controls);
+    // The usage ring sits at the bottom of the left sidebar, beside the
+    // profile (as in Codex); the composer keeps only the model pill.
+    const usageHome=()=>document.getElementById('ws-sidebar-footer')||controls;
+    controls.append(picker);right.prepend(controls);usageHome().append(usage);
     park.append(bar,original);picker.append(park);
 
     let last='';
@@ -261,7 +264,7 @@
         if(bar.parentElement!==park)park.append(bar);
         if(original.parentElement!==park)park.append(original);
         if(controls.parentElement!==right)right.prepend(controls);
-        if(!controls.contains(usage))controls.append(usage);
+        if(usage.parentElement!==usageHome())usageHome().append(usage);
         if(!controls.contains(picker))controls.prepend(picker);
         const levels=reasoningLevels();
         const providers=[...providerSelect.options].map(o=>({value:o.value,label:clean(o.textContent),action:o.dataset.action||'',group:o.parentElement.label||''}));

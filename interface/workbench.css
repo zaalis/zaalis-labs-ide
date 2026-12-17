@@ -101,3 +101,44 @@ body[data-workspace-mode="chat"] #ai-panel .chat-input-bottom-left{flex:1 1 auto
 .colony-entry-head{display:flex;align-items:center;flex-wrap:wrap;gap:5px;font-size:12px;color:var(--text-1)}
 .colony-entry-head strong{color:var(--text-0)}
 .colony-entry-head time{margin-left:auto;font:11px var(--font-mono)}
+
+/* Sidebar, Codex-like: shortcuts, projects as folders with their chats
+   indented below, recent chats, then the profile with the usage ring. */
+#sidebar .ws-nav-footer{border-bottom:0;padding-bottom:6px}
+#sidebar .workspace-navigation .ws-nav-section-title{font-size:13px;font-weight:500;letter-spacing:0;text-transform:none;color:var(--text-2)}
+#sidebar .workspace-navigation .ws-nav-section-head{margin:14px 2px 4px}
+#sidebar .workspace-navigation .ws-nav-section-head .ws-nav-section-title{margin-left:10px}
+#sidebar .workspace-navigation>.ws-nav-section-title{margin:14px 12px 4px}
+#sidebar .ws-nav-section-head>.ws-icon-button{opacity:0;transition:opacity .12s}
+#sidebar .ws-nav-section-head:hover>.ws-icon-button,#sidebar .ws-nav-section-head>.ws-icon-button:focus-visible{opacity:1}
+#sidebar .ws-project-group{margin:0 0 2px}
+#sidebar .ws-project-heading{padding-right:2px}
+#sidebar .is-current-project>.ws-project-heading{background:transparent}
+#sidebar .is-current-project>.ws-project-heading:hover{background:var(--bg-hover)}
+#sidebar .ws-project-toggle{gap:10px;padding:6px 8px;font-weight:450;color:var(--text-1)}
+#sidebar .ws-project-toggle>.ws-icon{color:var(--text-2)}
+#sidebar .ws-project-toggle>.ws-icon svg{width:17px;height:17px}
+#sidebar .ws-project-toggle[aria-expanded="false"]{opacity:1}
+#sidebar .ws-project-heading>.ws-icon-button{opacity:0;transition:opacity .12s}
+#sidebar .ws-project-heading:hover>.ws-icon-button,#sidebar .ws-project-heading:focus-within>.ws-icon-button{opacity:1}
+#sidebar .ws-project-chats-inner{padding:1px 0 6px}
+#sidebar .ws-project-group .ws-conversation-row{margin:0 4px 0 28px}
+#sidebar .workspace-navigation>.ws-conversation-row{margin:0 4px}
+#sidebar .ws-conversation-row .ws-conversation{padding:6px 8px;color:var(--text-1)}
+#sidebar .ws-conversation-row.is-active .ws-conversation{color:var(--text-0)}
+#sidebar .ws-project-group .ws-empty-project{display:block;margin:0 4px 0 28px;padding:6px 8px;min-height:0;font-size:12.5px;color:var(--text-2);background:none}
+.ws-show-more{display:block;width:calc(100% - 32px);margin:1px 4px 4px 28px;padding:6px 8px;border:0;border-radius:8px;background:transparent;color:var(--text-2);font:450 12.5px/1.4 var(--font-sans);text-align:left;cursor:pointer;transition:background .12s,color .12s}
+.workspace-navigation>.ws-show-more{width:calc(100% - 8px);margin-left:4px}
+.ws-show-more:hover,.ws-show-more:focus-visible{background:var(--bg-hover);color:var(--text-0)}
+/* Footer: profile on the left, usage ring on the right. */
+.ws-sidebar-footer{flex:none;position:relative;display:flex;align-items:center;gap:4px;margin-top:auto;padding:8px 10px;border-top:1px solid var(--border)}
+#sidebar .ws-view-switch:not([hidden])+.ws-sidebar-footer{margin-top:0}
+#sidebar .ws-sidebar-footer .sidebar-profile{flex:1;min-width:0;margin:0;padding:6px 8px;border:0;border-radius:8px}
+.ws-sidebar-footer .profile-name{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.ws-sidebar-footer .ui-usage{position:static;flex:none}
+.ws-sidebar-footer .ui-ring{width:30px;height:30px}
+.ws-sidebar-footer .ui-usage-card{left:6px;right:auto;bottom:calc(100% + 6px);width:min(340px,calc(100vw - 24px))}
+@media(min-width:901px){
+    #sidebar.collapsed .ws-sidebar-footer{flex-direction:column;padding:6px 4px;gap:2px}
+    #sidebar.collapsed .ws-sidebar-footer .sidebar-profile{flex:none;justify-content:center;padding:6px}
+}

@@ -29,6 +29,9 @@
         history: '<path d="M3.5 12a8.5 8.5 0 1 0 2.6-6.1L3.5 8.5"/><path d="M3.5 3.8v4.7h4.7M12 7.5V12l3 2"/>',
         pin: '<path d="m16 3 5 5-4 1-3 5-4 1-1-4 5-3zM9 15l-6 6"/>',
         more: '<circle cx="5" cy="12" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/>',
+        glyph: '<path d="M8.6 3.5h6.8a2 2 0 0 1 1.7 1l3.4 5.9a2 2 0 0 1 0 2l-3.4 5.9a2 2 0 0 1-1.7 1H8.6a2 2 0 0 1-1.7-1L3.5 12.4a2 2 0 0 1 0-2l3.4-5.9a2 2 0 0 1 1.7-1z"/><ellipse cx="9.6" cy="11.6" rx="1.1" ry="1.7" fill="currentColor" stroke="none"/><ellipse cx="14.4" cy="11.6" rx="1.1" ry="1.7" fill="currentColor" stroke="none"/>',
+        folder: '<path d="M3 6.5A1.5 1.5 0 0 1 4.5 5h4.2l2 2.2h8.8A1.5 1.5 0 0 1 21 8.7v9.8a1.5 1.5 0 0 1-1.5 1.5h-15A1.5 1.5 0 0 1 3 18.5z"/>',
+        folderOpen: '<path d="M3 18.5V6.5A1.5 1.5 0 0 1 4.5 5h4.2l2 2.2h7.8A1.5 1.5 0 0 1 20 8.7V10"/><path d="M3 18.5 5.6 11.1A1.5 1.5 0 0 1 7 10h14.2l-2.8 8.9a1.5 1.5 0 0 1-1.4 1.1H4.5A1.5 1.5 0 0 1 3 18.5z"/>',
         tasks: '<rect x="4" y="5" width="16" height="16" rx="2"/><path d="M8 3v4m8-4v4M4 11h16m-11 5 2 2 4-4"/>',
         settings: '<circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.6 1.6 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.6 1.6 0 0 0-1.8-.3 1.6 1.6 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.6 1.6 0 0 0-1.1-1.5 1.6 1.6 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.6 1.6 0 0 0 .3-1.8 1.6 1.6 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.6 1.6 0 0 0 1.5-1.1 1.6 1.6 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.6 1.6 0 0 0 1.8.3H9a1.6 1.6 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.6 1.6 0 0 0 1 1.5 1.6 1.6 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.6 1.6 0 0 0-.3 1.8V9a1.6 1.6 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.6 1.6 0 0 0-1.5 1z"/>',
     };
@@ -111,12 +114,16 @@
         // No "Customize" shortcut: it only opened Settings, which the profile
         // menu and the settings button already do.
         button(text('Automatisations', 'Automations'), 'tasks', () => window.ZaalisTaskCenter?.open(), 'ws-nav-link'),
+        button(text('Glyphes', 'Glyphs'), 'glyph', () => window.ZaalisGlyphes?.show(), 'ws-nav-link'),
         button(text('Historique', 'History'), 'history', () => window.ZaalisConversations?.open(searchInput.value), 'ws-nav-link'));
     navigation.before(shortcuts);
-    // Settings has its own zone, separated from the conversations and the profile.
-    const settingsZone = el('div', 'ws-nav-settings');
-    settingsZone.append(button(text('Paramètres', 'Settings'), 'settings', () => byId('settings-btn').click(), 'ws-nav-link'));
-    byId('sidebar-profile').before(settingsZone);
+    // No Settings entry here: the gear at the top right already opens it.
+    // The footer holds the profile and, at its right, the usage ring
+    // (placed there by model-picker.js), as in Codex.
+    const sidebarFooter = el('div', 'ws-sidebar-footer');
+    sidebarFooter.id = 'ws-sidebar-footer';
+    byId('sidebar-profile').before(sidebarFooter);
+    sidebarFooter.append(byId('sidebar-profile'));
     const chatsTitle = el('span', 'ws-sidebar-title', text('Conversations', 'Conversations'));
     byId('project-btn').after(chatsTitle);
     const filesEmpty = el('div', 'ws-files-empty');
@@ -125,7 +132,7 @@
     viewSwitch.type = 'button';
     viewSwitch.hidden = !editorSurface;
     viewSwitch.addEventListener('click', () => setSidebarView(sidebarViews[mode] === 'files' ? 'chats' : 'files'));
-    settingsZone.before(viewSwitch);
+    sidebarFooter.before(viewSwitch);
     const modeControl = el('div', 'workspace-modes');
     modeControl.setAttribute('role', 'group');
     modeControl.setAttribute('aria-label', text('Disposition', 'Workspace layout'));
@@ -460,6 +467,23 @@
             removeRecentProject(group.path);
         } catch (error) { showError(error); }
     }
+    // Long lists stay short, as in Codex: a few chats, then "Show more".
+    const PROJECT_LIMIT = 5, RECENT_LIMIT = 12;
+    const showingAll = new Set();
+    function appendLimited(target, items, key, limit, render) {
+        const all = showingAll.has(key);
+        // The open conversation always stays visible, even past the limit.
+        const selected = ({ conv, kind }) => kind === activeKind() && conv.id === state[kind === 'chat' ? 'currentConvId' : 'currentAgentConvId'];
+        const visible = all || items.length <= limit ? items : items.filter((item, index) => index < limit || selected(item));
+        for (const item of visible) target.append(render(item));
+        if (items.length <= limit) return;
+        const more = button(all ? text('Afficher moins', 'Show less') : text('Afficher plus', 'Show more'), null, () => {
+            if (all) showingAll.delete(key); else showingAll.add(key);
+            renderNavigation();
+        }, 'ws-show-more');
+        more.dataset.focusKey = `more:${key}`;
+        target.append(more);
+    }
     function renderNavigation() {
         refreshEditorContext();
         const focusKey = navigation.contains(document.activeElement) ? document.activeElement.dataset.focusKey : null;
@@ -507,11 +531,14 @@
             if (!key && !items.length) continue;
             visibleGroups++;
             if (!key) {
+                // Chats without a folder: a flat "Recent" list, as in Codex.
                 const freeHead = el('div', 'ws-nav-section-head ws-free-title');
-                freeHead.append(el('h2', 'ws-nav-section-title', text('Sans projet', 'No project')),
+                freeHead.append(el('h2', 'ws-nav-section-title', text('Récents', 'Recent')),
                     button(text('Nouveau chat sans projet', 'New chat without project'), 'plus', () => safelyNavigate(() => { clearProject({ preserveConversation: true }); newConversation('chat'); }), 'ws-icon-button'));
-                navigation.append(freeHead, el('p', 'ws-nav-note', text('Ces discussions ne sont liées à aucun dossier.', 'These chats are not attached to a folder.')));
-                for (const item of [...items].reverse()) navigation.append(conversationRow(item));
+                freeHead.title = text('Discussions liées à aucun dossier', 'Chats not attached to a folder');
+                navigation.append(freeHead);
+                const recent = [...items].reverse();
+                appendLimited(navigation, recent, '', RECENT_LIMIT, item => conversationRow(item));
                 continue;
             }
             const section = el('section', 'ws-project-group');
@@ -524,18 +551,17 @@
                 toggle.setAttribute('aria-label',`${value?text('Replier','Collapse'):text('Déplier','Expand')} ${group.label}`);
                 const body=section.querySelector('.ws-project-chats');body?.classList.toggle('is-collapsed',!value);
                 if(body){body.inert=!value;body.setAttribute('aria-hidden',String(!value));body.classList.add('is-animating');clearTimeout(body.motionTimer);body.motionTimer=setTimeout(()=>body.classList.remove('is-animating'),matchMedia('(prefers-reduced-motion: reduce)').matches?0:200);}
+                if(folderIcon)folderIcon.querySelector('svg').innerHTML=icons[value?'folderOpen':'folder'];
                 const collapsed=projectKeys.every(k=>expanded.get(k)===false);
                 foldAll.title=collapsed?text('Déplier tous les projets','Expand all projects'):text('Replier tous les projets','Collapse all projects');
                 foldAll.setAttribute('aria-label',foldAll.title);
             };section.setExpanded=setExpanded;
-            const toggle = button(group.label, preference.pinned ? 'pin' : group.path ? 'files' : 'chat', () => setExpanded(!open), 'ws-project-toggle');
+            // Codex-like row: a folder (open when expanded) and the name; the
+            // options and "new chat" buttons appear on hover.
+            const toggle = button(group.label, preference.pinned ? 'pin' : open ? 'folderOpen' : 'folder', () => setExpanded(!open), 'ws-project-toggle');
             toggle.lastElementChild.className = 'ws-project-name';
-            const chevron = icon('chevron');
-            chevron.classList.add('ws-project-chevron');
-            toggle.prepend(chevron);
-            const count = el('span', 'ws-project-count', String(group.items.length));
-            count.setAttribute('aria-hidden', 'true');
-            toggle.append(count);
+            const folderIcon = preference.pinned ? null : toggle.querySelector('.ws-icon');
+            folderIcon?.classList.add('ws-project-folder');
             toggle.dataset.focusKey = `project:${key}`;
             toggle.setAttribute('aria-expanded', String(open));
             toggle.setAttribute('aria-label', `${open ? text('Replier', 'Collapse') : text('Déplier', 'Expand')} ${group.label} (${group.items.length} ${text('chats', 'chats')})`);
@@ -575,9 +601,10 @@
                 list.id = `ws-project-chats-${groupIndex++}`;
                 body.id=list.id;list.removeAttribute('id');
                 toggle.setAttribute('aria-controls', body.id);
-                for (const item of [...items].sort((a, b) => Number(b.conv.updatedAt || b.conv.createdAt || b.conv.id || 0) - Number(a.conv.updatedAt || a.conv.createdAt || a.conv.id || 0))) list.append(conversationRow(item));
+                const sorted = [...items].sort((a, b) => Number(b.conv.updatedAt || b.conv.createdAt || b.conv.id || 0) - Number(a.conv.updatedAt || a.conv.createdAt || a.conv.id || 0));
+                appendLimited(list, sorted, key, needle ? Infinity : PROJECT_LIMIT, item => conversationRow(item));
                 if (!items.length) {
-                    if (group.path) list.append(button(text('Ouvrir les fichiers', 'Open files'), null, () => openProjectFiles(group.path), 'ws-empty-project'));
+                    if (group.path) list.append(el('p', 'ws-empty-project', text('Aucune discussion', 'No chats')));
                     else list.append(el('p', 'ws-empty-project', text('Vos conversations libres apparaîtront ici.', 'Your conversations will appear here.')));
                 }
                 section.append(body);
