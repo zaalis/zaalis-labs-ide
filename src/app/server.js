@@ -1502,7 +1502,8 @@ function compatStatus(user) {
       status.claudeCode = { enabled: claudeCodeEnabled(user), installed: !!state.installed, version: state.version || '', loggedIn: !!state.loggedIn,
         ready: !!state.ready, reason: state.reason || 'unknown', plan: state.plan || '', account: state.account || '', installHint: claudeCode.INSTALL_HINT,
         latest: state.latest || '', updateAvailable: !!state.updateAvailable, canAutoInstall: !!state.canAutoInstall,
-        loginBrowser: claudeLoginBrowser(user), ideBrowser: browserHost.available() };
+        loginBrowser: claudeLoginBrowser(user), ideBrowser: browserHost.available(),
+        billing: state.billing || '', lastUse: claudeCode.lastBilling() };
       status.configured = claudeCodeReady(user);
     }
     if (provider.oauth) {

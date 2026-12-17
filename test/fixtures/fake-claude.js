@@ -41,7 +41,7 @@ if (args.includes('-p')) {
   process.stdin.on('end', () => {
     if (process.env.FAKE_ARGS_FILE) fs.writeFileSync(process.env.FAKE_ARGS_FILE, JSON.stringify({ args, env: { key: process.env.ANTHROPIC_API_KEY || null }, prompt }));
     if (process.env.FAKE_PID_FILE) fs.writeFileSync(process.env.FAKE_PID_FILE, String(process.pid));
-    say({ type: 'system', subtype: 'init', tools: [] });
+    say({ type: 'system', subtype: 'init', tools: [], apiKeySource: process.env.FAKE_KEY_SOURCE || 'none' });
     const delta = (text) => say({ type: 'stream_event', event: { type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text } } });
     const done = (text, extra = {}) => say({ type: 'result', subtype: 'success', is_error: false, result: text, usage: { input_tokens: 7, output_tokens: 3, cache_read_input_tokens: 2 }, ...extra });
     if (prompt.includes('FAIL-CREDIT')) return say({ type: 'result', subtype: 'success', is_error: true, api_error_status: 400, result: 'Credit balance is too low' });

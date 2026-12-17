@@ -140,6 +140,9 @@
         return element;
     }
 
+    const planName = (plan) => ({ pro: 'Pro', max: 'Max', team: 'Team', enterprise: 'Enterprise', free: 'Free' }[String(plan || '').toLowerCase()] || (plan ? String(plan) : ''));
+    const clock = (time) => new Date(time).toLocaleTimeString(en() ? 'en-GB' : 'fr-FR', { hour: '2-digit', minute: '2-digit' });
+
     function row(provider) {
         const info = provider.claudeCode || {};
         const card = document.createElement('div');
@@ -164,15 +167,15 @@
         else if (!info.loggedIn) text = t('Non connecté', 'Not connected');
         else if (info.reason === 'api_billing') text = t('Compte API (pas un abonnement)', 'API account (not a subscription)');
         else if (!info.enabled) text = t('Désactivé', 'Disabled');
-        else text = t('Compte connecté', 'Account connected');
+        else text = info.plan ? t(`Abonnement Claude ${planName(info.plan)}`, `Claude ${planName(info.plan)} subscription`) : t('Abonnement Claude connecté', 'Claude subscription connected');
         stateLabel.textContent = text;
         stateLabel.classList.toggle('connected', !flow && !!info.ready && !!info.enabled);
         head.append(title, stateLabel);
         card.appendChild(head);
 
         card.appendChild(paragraph(t(
-            'Utilise votre abonnement Claude (Pro/Max) par le programme officiel Claude Code installé sur ce PC. Zaalis ne voit jamais vos identifiants. Les outils de l’agent restent ceux de Zaalis.',
-            'Uses your Claude subscription (Pro/Max) through the official Claude Code program installed on this PC. Zaalis never sees your credentials. The agent keeps using Zaalis’s own tools.'), 'account-sub-note'));
+            'Utilise votre abonnement Claude (Pro/Max) par le programme officiel Claude Code installé sur ce PC, jamais une clé API : une requête qui passerait par l’API est refusée. Zaalis ne voit jamais vos identifiants. Les outils de l’agent restent ceux de Zaalis.',
+            'Uses your Claude subscription (Pro/Max) through the official Claude Code program installed on this PC, never an API key: a request that would go through the API is refused. Zaalis never sees your credentials. The agent keeps using Zaalis’s own tools.'), 'account-sub-note'));
 
         const actions = document.createElement('div');
         actions.className = 'chatgpt-sub-actions';
@@ -223,7 +226,16 @@
             }
             actions.appendChild(button(t('Vérifier à nouveau', 'Check again'), 'btn-ghost', refresh, busy));
         } else {
-            const detail = [info.account, info.plan, info.version && `Claude Code ${info.version}`].filter(Boolean).join(' · ');
+            // Which billing is really used: the subscription, or an API key.
+            const used = info.lastUse && info.lastUse.billing;
+            const billing = document.createElement('p');
+            billing.className = used === 'api' ? 'chatgpt-sub-error' : 'cc-billing';
+            billing.textContent = used === 'api'
+                ? t('La dernière requête passait par une clé API (facturée à l’usage) : elle a été refusée.', 'The last request went through an API key (pay per use): it was refused.')
+                : t(`Facturation : votre abonnement Claude${info.plan ? ` ${planName(info.plan)}` : ''} (pas l’API).`, `Billing: your Claude${info.plan ? ` ${planName(info.plan)}` : ''} subscription (not the API).`)
+                    + (used === 'subscription' ? t(` Confirmé à la dernière requête (${clock(info.lastUse.at)}).`, ` Confirmed on the last request (${clock(info.lastUse.at)}).`) : t(' Sera confirmé à la première requête.', ' Will be confirmed on the first request.'));
+            card.appendChild(billing);
+            const detail = [info.account, info.version && `Claude Code ${info.version}`].filter(Boolean).join(' · ');
             if (detail) card.appendChild(paragraph(detail, 'account-sub-note'));
             actions.appendChild(info.enabled
                 ? button(t('Désactiver', 'Turn off'), 'btn-ghost', () => setEnabled(false))

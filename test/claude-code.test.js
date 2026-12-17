@@ -300,3 +300,19 @@ test('a code pasted by hand finishes the sign-in, a wrong one is refused', async
   assert.equal(JSON.parse(fs.readFileSync(process.env.FAKE_ARGS_FILE, 'utf8')).browser, null, 'the system mode leaves Claude Code its own browser');
   await claudeCode.status({ force: true });
 });
+
+test('the billing really used is confirmed by each request, and an API key is refused', async () => {
+  await claudeCode.status({ force: true });
+  assert.equal((await claudeCode.status({ force: true })).billing, 'subscription');
+  await drain(body('Dis bonjour'));
+  assert.equal(claudeCode.lastBilling().billing, 'subscription');
+  process.env.FAKE_KEY_SOURCE = 'ANTHROPIC_API_KEY';
+  try {
+    await assert.rejects(() => drain(body('Dis bonjour')), (error) => error.code === 'api_billing' && error.status === 402);
+    assert.equal(claudeCode.lastBilling().billing, 'api');
+  } finally { delete process.env.FAKE_KEY_SOURCE; }
+  process.env.FAKE_AUTH = 'console';
+  assert.equal((await claudeCode.status({ force: true })).billing, 'api');
+  delete process.env.FAKE_AUTH;
+  await claudeCode.status({ force: true });
+});

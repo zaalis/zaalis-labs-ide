@@ -224,6 +224,7 @@ async function readStatus() {
     method,
     subscription,
     plan: data.subscriptionType ? String(data.subscriptionType) : '',
+    billing: !loggedIn ? '' : subscription ? 'subscription' : 'api',
     account: data.email ? String(data.email) : '',
     // A Console login bills API credits: not the subscription this feature is for.
     ready: loggedIn && subscription,
@@ -335,6 +336,10 @@ function cancelLogin() {
   if (login && login.state === 'pending') { login.state = 'cancelled'; killTree(login.child); }
   return { state: 'cancelled' };
 }
+
+// Billing confirmed by the latest request: { billing: 'subscription'|'api', at }.
+let lastUse = null;
+function lastBilling() { return lastUse ? { ...lastUse } : null; }
 
 // --- Prompt -----------------------------------------------------------------
 
@@ -534,6 +539,15 @@ async function* streamCompletion(body, { signal } = {}) {
           else if (delta.type === 'thinking_delta' && delta.thinking) push({ reasoning: delta.thinking });
         } else if (event.type === 'assistant' && event.message && Array.isArray(event.message.content)) {
           assistantText = event.message.content.filter((part) => part && part.type === 'text').map((part) => part.text).join('');
+        } else if (event.type === 'system' && event.subtype === 'init') {
+          // What Claude Code really authenticates with: "none" is the signed-in
+          // subscription; anything else is an API key (billed per use).
+          const source = String(event.apiKeySource || '');
+          if (source) {
+            const billing = source === 'none' || source === 'oauth' ? 'subscription' : 'api';
+            lastUse = { billing, at: Date.now() };
+            if (billing === 'api') { killTree(child); push({ error: fail(402, 'Cette requête allait être facturée à l’API (clé API) et non à votre abonnement Claude : elle a été refusée. Retirez la clé API de Claude Code puis reconnectez-vous avec votre abonnement.', 'api_billing') }); }
+          }
         } else if (event.type === 'result') result = event;
       }
     });
@@ -593,6 +607,6 @@ async function collect(body, options) {
 }
 
 module.exports = {
-  MODELS, INSTALL_HINT, findBinary, cleanEnv, status, cachedStatus, startLogin, loginState, cancelLogin, submitLoginCode, codeFromUrl, startInstall, installState, cancelInstall, compareVersions, killAll,
+  MODELS, INSTALL_HINT, findBinary, cleanEnv, status, cachedStatus, lastBilling, startLogin, loginState, cancelLogin, submitLoginCode, codeFromUrl, startInstall, installState, cancelInstall, compareVersions, killAll,
   buildPrompt, ToolCallParser, describeError, streamCompletion, collect, loginUrl,
 };
