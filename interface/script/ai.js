@@ -1693,6 +1693,25 @@ $('#send-btn').addEventListener('click', () => {
 // ==========================================================
 //  AGENTS MODE - MULTI AI
 // ==========================================================
+// The checked, visible members of the team, in list order. Each one keeps its
+// own card so that duplicates of a provider stay distinct.
+function activeTeamMembers() {
+    const members = [];
+    $$('.agent-check:checked').forEach(cb => {
+        const card = cb.closest('.agent-card');
+        if (!card || card.dataset.removed === '1') return;
+        const agent = card.dataset.agent;
+        const roleSel = card.querySelector('.agent-role-select');
+        const modelSel = card.querySelector('.agent-model-select');
+        members.push({ agent, role: roleSel ? roleSel.value : 'developer', submodel: modelSel ? modelSel.value : state.config.ollamaModel, card });
+    });
+    return members;
+}
+
+function teamMemberName(labels, agent) {
+    return typeof labels.__member === 'function' ? labels.__member(agent) : (labels[agent.agent] || agent.agent);
+}
+
 function buildRustAgentTeam(activeAgents, labels, lang) {
     const lead = activeAgents.find(agent => agent.role === 'lead') || activeAgents[0];
     const workers = activeAgents.filter(agent => agent !== lead);
@@ -1700,7 +1719,7 @@ function buildRustAgentTeam(activeAgents, labels, lang) {
         ...workers.map((agent, index) => ({
             role: {
                 name: `worker_${index}_${agent.agent}`,
-                label: `${labels[agent.agent] || agent.agent} · ${TRANSLATIONS[lang]['role-' + agent.role] || agent.role}`,
+                label: `${teamMemberName(labels, agent)} · ${TRANSLATIONS[lang]['role-' + agent.role] || agent.role}`,
                 instructions: `${ROLE_PROMPTS[agent.role]}\n${AGENT_COLLABORATION_PROMPT}\n${modelIdentity(agent.agent, agent.submodel, lang)}`,
                 mutating: false
             },
@@ -1711,7 +1730,7 @@ function buildRustAgentTeam(activeAgents, labels, lang) {
         {
             role: {
                 name: 'lead',
-                label: `${labels[lead.agent] || lead.agent} · ${TRANSLATIONS[lang]['role-' + lead.role] || lead.role}`,
+                label: `${teamMemberName(labels, lead)} · ${TRANSLATIONS[lang]['role-' + lead.role] || lead.role}`,
                 instructions: `${ROLE_PROMPTS[lead.role]}\n${AGENT_COLLABORATION_PROMPT}\n${modelIdentity(lead.agent, lead.submodel, lang)}\nSynthétise les contributions de tes dépendances et livre le résultat final.`,
                 mutating: true
             },
@@ -1746,7 +1765,7 @@ async function sendRustAgentTeam(task, taskDraft, activeAgents, labels) {
     addMsg($('#agents-log'), 'user', lang === 'en' ? 'You' : 'Vous', task + (names.length ? `\n📎 ${names.join(', ')}` : ''));
     saveConversation('agents');
     const workers = activeAgents.filter(agent => agent !== lead);
-    const timeline = window.ZaalisTimeline.create($('#agents-log'), { label: labels[lead.agent] || lead.agent });
+    const timeline = window.ZaalisTimeline.create($('#agents-log'), { label: teamMemberName(labels, lead) });
     const byId = new Map();
     let interrupted = false;
     const data = await readAgentEventStream(response, (event) => {
@@ -1763,7 +1782,7 @@ async function sendRustAgentTeam(task, taskDraft, activeAgents, labels) {
                 if (['failed', 'cancelled'].includes(currentState)) interrupted = true;
                 const roleName = byId.get(frame.agent_id);
                 const selected = roleName === 'lead' ? lead : workers.find((agent, index) => roleName === `worker_${index}_${agent.agent}`);
-                const card = selected && $(`.agent-card[data-agent="${selected.agent}"]`);
+                const card = selected && selected.card;
                 if (card) {
                     const badge = card.querySelector('.agent-badge');
                     const stateName = frame.state && frame.state.state || 'running';
@@ -1781,6 +1800,29 @@ async function sendRustAgentTeam(task, taskDraft, activeAgents, labels) {
     return { completed: !data.error && !interrupted };
 }
 
+// A read-only worker may be retried: a dropped connection, a rate limit or a
+// provider overload should not silence a member of the team for the whole task.
+async function callWorkerWithRetry(agent, submodel, message, images, signal, options, onRetry) {
+    const transient = text => /(429|5\d\d|timeout|timed out|overload|rate.?limit|temporar|ECONN|ETIMEDOUT|fetch failed|connexion|surcharg)/i.test(String(text || ''));
+    let last = { error: 'unknown' };
+    for (let attempt = 0; attempt < 3; attempt++) {
+        if (signal && signal.aborted) throw new DOMException('Stopped', 'AbortError');
+        try {
+            const data = await callAgentAI(agent, submodel, message, images, signal, [], options);
+            if (!data.error || !transient(data.error)) return data;
+            last = data;
+        } catch (error) {
+            if (error && error.name === 'AbortError') throw error;
+            last = { error: error && error.message || String(error) };
+        }
+        if (attempt < 2) {
+            if (onRetry) onRetry(attempt + 1);
+            await new Promise(resolve => setTimeout(resolve, 1500 * (attempt + 1)));
+        }
+    }
+    return last;
+}
+
 async function sendAgentTask(input) {
     const lang = state.language || 'fr';
     let task = (input && typeof input === 'object') ? String(input.message || '').trim() : String(input || '').trim();
@@ -1791,15 +1833,15 @@ async function sendAgentTask(input) {
 
     const labels = { codex: 'Codex', claude: 'Claude', gemini: 'Gemini', grok: 'Grok', mistral: 'Mistral', kimi: 'Kimi', local: 'Ollama', gguf: 'GGUF' };
     for (const provider of window.compatProviders || []) labels[`compat:${provider.id}`] = provider.label;
-    const activeAgents = [];
-    $$('.agent-check:checked').forEach(cb => {
-        const agent = cb.dataset.agent;
-        const card = $(`.agent-card[data-agent="${agent}"]`);
-        const role = card.querySelector('.agent-role-select').value;
-        const modelSel = card.querySelector('.agent-model-select');
-        const submodel = modelSel ? modelSel.value : state.config.ollamaModel;
-        activeAgents.push({ agent, role, submodel });
-    });
+    // A member is its card: several members may share one provider (two
+    // Claude with different models), so never look a card up by provider.
+    const activeAgents = activeTeamMembers();
+    labels.__member = member => {
+        const base = labels[member.agent] || member.agent;
+        if (activeAgents.filter(other => other.agent === member.agent).length < 2) return base;
+        const model = typeof submodelLabelFor === 'function' ? submodelLabelFor(member.agent, member.submodel) : '';
+        return `${base} (${model || member.submodel})`;
+    };
 
     const missingModels = activeAgents.filter(a => !a.submodel);
     if (missingModels.length) {
@@ -1885,9 +1927,9 @@ async function sendAgentTask(input) {
     let completedCount = 0;
 
     // Run worker agents sequentially — each only contributes to the shared context.
-    for (const { agent, role, submodel } of workers) {
+    for (const member of workers) {
+        const { agent, role, submodel, card } = member;
         if (agentAbort.signal.aborted) throw new DOMException('Stopped', 'AbortError');
-        const card = $(`.agent-card[data-agent="${agent}"]`);
         card.classList.add('working');
         const badge = card.querySelector('.agent-badge');
         badge.textContent = TRANSLATIONS[lang]['status-working'];
@@ -1896,7 +1938,7 @@ async function sendAgentTask(input) {
         const roleLabel = TRANSLATIONS[lang]['role-' + role] || role;
         const line = document.createElement('div');
         line.className = 'team-agent-line';
-        line.innerHTML = `<span class="team-agent-name">${labels[agent]} · ${roleLabel}</span><span class="team-agent-status">${lang === 'en' ? 'analysing…' : 'analyse en cours…'}</span>`;
+        line.innerHTML = `<span class="team-agent-name">${teamMemberName(labels, member)} · ${roleLabel}</span><span class="team-agent-status">${lang === 'en' ? 'analysing…' : 'analyse en cours…'}</span>`;
         teamList.appendChild(line);
         followScroll(agentsLog);
         const statusText = line.querySelector('.team-agent-status');
@@ -1913,22 +1955,27 @@ async function sendAgentTask(input) {
             : task;
 
         try {
-            const data = await callAgentAI(agent, submodel, fullMessage, taskImages, agentAbort.signal, [], {
+            // Workers are read-only, so a transient failure can safely be retried.
+            const data = await callWorkerWithRetry(agent, submodel, fullMessage, taskImages, agentAbort.signal, {
                 rolePrompt: workerRolePrompt,
                 permissionMode: 'read-only',
                 computerControl: false
-            });
+            }, retry => { statusText.textContent = lang === 'en' ? `retrying (${retry})…` : `nouvel essai (${retry})…`; });
             if (data.error) {
                 statusText.textContent = lang === 'en' ? 'error' : 'erreur';
                 statusText.classList.add('err');
+                // The lead must know a colleague is missing, not assume they had nothing to say.
+                context += `\n[${teamMemberName(labels, member)} (${roleLabel})]: ${lang === 'en' ? 'UNAVAILABLE — this member failed' : 'INDISPONIBLE — ce membre a échoué'} (${String(data.error).slice(0, 200)}).\n`;
             } else {
                 statusText.textContent = TRANSLATIONS[lang]['lead-thinking-done'];
                 statusText.classList.add('ok');
-                context += `\n[${labels[agent]} (${roleLabel})]: ${data.response}\n`;
+                context += `\n[${teamMemberName(labels, member)} (${roleLabel})]: ${data.response}\n`;
             }
         } catch (err) {
+            if (err && err.name === 'AbortError') throw err;
             statusText.textContent = lang === 'en' ? 'connection error' : 'erreur de connexion';
             statusText.classList.add('err');
+            context += `\n[${teamMemberName(labels, member)} (${roleLabel})]: ${lang === 'en' ? 'UNAVAILABLE — connection error' : 'INDISPONIBLE — erreur de connexion'}.\n`;
         }
 
         card.classList.remove('working');
@@ -1946,7 +1993,7 @@ async function sendAgentTask(input) {
     teamBox.remove();
 
     if (agentAbort.signal.aborted) throw new DOMException('Stopped', 'AbortError');
-    const leadCard = $(`.agent-card[data-agent="${leadAgent.agent}"]`);
+    const leadCard = leadAgent.card;
     leadCard.classList.add('working');
     const leadBadge = leadCard.querySelector('.agent-badge');
     leadBadge.textContent = TRANSLATIONS[lang]['status-working'];
@@ -2179,10 +2226,7 @@ function saveConversation(kind = 'chat') {
             execution.model = document.getElementById('ai-model').value;
             execution.submodel = document.getElementById('ai-submodel').value;
         } else {
-            const selected = [...document.querySelectorAll('.agent-check:checked')].map(cb => {
-                const card = document.querySelector(`.agent-card[data-agent="${cb.dataset.agent}"]`);
-                return { agent: cb.dataset.agent, role: card.querySelector('.agent-role-select').value, submodel: card.querySelector('.agent-model-select').value };
-            });
+            const selected = activeTeamMembers().map(({ agent, role, submodel }) => ({ agent, role, submodel }));
             if (selected.length >= 2 && selected.every(a => a.submodel)) {
                 const labels = Object.fromEntries([...document.getElementById('ai-model').options].map(o => [o.value, o.textContent]));
                 execution.team = buildRustAgentTeam(selected, labels, state.language);
@@ -2731,14 +2775,9 @@ function chatImagesAllowed() {
     return isVisionCompatible(modelSelect.value, submodelSelect.value);
 }
 function agentsImagesAllowed() {
-    const checked = [...$$('.agent-check:checked')];
-    if (!checked.length) return false;
-    return checked.every(cb => {
-        const agent = cb.dataset.agent;
-        const card = $(`.agent-card[data-agent="${agent}"]`);
-        const ms = card.querySelector('.agent-model-select');
-        return isVisionCompatible(agent, ms ? ms.value : state.config.ollamaModel);
-    });
+    const members = activeTeamMembers();
+    if (!members.length) return false;
+    return members.every(({ agent, submodel }) => isVisionCompatible(agent, submodel));
 }
 function updateAttachAvailability() {
     const setMenu = (menuId, allowed) => {
@@ -2778,19 +2817,8 @@ function reasoningLevels() {
 
 // Determine which agent acts as the lead (chef de projet) right now.
 function currentLeadAgent() {
-    const checked = [...$$('.agent-check:checked')];
-    if (checked.length === 0) return null;
-    const agents = checked.map(cb => {
-        const agent = cb.dataset.agent;
-        const card = $(`.agent-card[data-agent="${agent}"]`);
-        const roleSel = card.querySelector('.agent-role-select');
-        const modelSel = card.querySelector('.agent-model-select');
-        return {
-            model: agent,
-            submodel: modelSel ? modelSel.value : state.config.ollamaModel,
-            role: roleSel ? roleSel.value : 'developer'
-        };
-    });
+    const agents = activeTeamMembers().map(({ agent, submodel, role }) => ({ model: agent, submodel, role }));
+    if (agents.length === 0) return null;
     const lead = agents.find(a => a.role === 'lead') || agents[0];
     return { model: lead.model, submodel: lead.submodel };
 }

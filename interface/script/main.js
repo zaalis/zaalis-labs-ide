@@ -1698,20 +1698,21 @@ function setAgentModelOptions(sel, list, labeler, emptyLabel) {
 }
 function refreshOllamaAgentSelect() {
     const list = (state.config.ollamaModels && state.config.ollamaModels.length) ? state.config.ollamaModels : SUBMODELS.local;
-    setAgentModelOptions(
-        $('.agent-model-select[data-agent="local"]'),
+    // Every member that uses Ollama follows the installed models, not only the first.
+    $$('.agent-model-select[data-agent="local"]').forEach(sel => setAgentModelOptions(
+        sel,
         list,
         s => /^hf\.co\//i.test(s) ? prettyModelLabel(s) : s,
         state.language === 'en' ? 'No Ollama model' : 'Aucun modele Ollama'
-    );
+    ));
 }
 function refreshGgufAgentSelect() {
-    setAgentModelOptions(
-        $('.agent-model-select[data-agent="gguf"]'),
+    $$('.agent-model-select[data-agent="gguf"]').forEach(sel => setAgentModelOptions(
+        sel,
         state.config.ggufModels || [],
         s => String(s || '').replace(/\.gguf$/i, ''),
         (TRANSLATIONS[state.language || 'fr'] && TRANSLATIONS[state.language || 'fr']['gguf-agent-empty']) || uiText('Aucun modele GGUF installe')
-    );
+    ));
 }
 const olAdd = $('#ollama-model-add'), olInput = $('#ollama-model-input');
 if (olAdd) olAdd.addEventListener('click', () => { addOllamaModel(olInput.value); olInput.value = ''; olInput.focus(); });
@@ -2204,7 +2205,11 @@ document.addEventListener('DOMContentLoaded', async () => {
     // Make sure the preferred default agent is enabled in Agents mode.
     if (state.config.defaultAgentModel) {
         const defAgent = document.querySelector(`.agent-check[data-agent="${state.config.defaultAgentModel}"]`);
-        if (defAgent) defAgent.checked = true;
+        if (defAgent) {
+            defAgent.checked = true;
+            // The preferred agent is always on the team, even if it was benched.
+            defAgent.closest('.agent-card')?.removeAttribute('data-removed');
+        }
     }
     // Curseur d'effort de reflexion : on installe les events maintenant,
     // la compatibilite est evaluee plus bas une fois le modele restaure.

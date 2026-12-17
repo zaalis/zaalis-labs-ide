@@ -1,0 +1,31 @@
+/* Agent team: members list, "+ Add a member" and its picker. */
+.agent-card[data-removed="1"]{display:none!important}
+.wb-team .agents-header{display:flex;align-items:center;gap:10px}
+.team-add{flex:none;display:inline-flex;align-items:center;gap:6px;min-height:30px;padding:5px 10px;border:1px solid var(--border);border-radius:8px;background:var(--bg-2);color:var(--text-0);font:500 12.5px/1.2 var(--font-sans);cursor:pointer;white-space:nowrap;transition:background .12s,border-color .12s}
+.team-add:hover,.team-add[aria-expanded="true"]{background:var(--bg-hover);border-color:color-mix(in srgb,var(--text-2) 50%,var(--border))}
+.team-add.is-full{opacity:.55}
+.wb-team .agents-header .agents-desc{flex:1;min-width:0}
+
+.team-picker{margin:0 12px 10px;padding:8px;border:1px solid var(--border);border-radius:12px;background:var(--bg-1);max-height:min(46vh,340px);overflow:auto}
+.team-picker[hidden]{display:none}
+.team-pick-title,.team-pick-group{margin:4px 6px 4px;font-size:11px;font-weight:600;color:var(--text-2)}
+.team-pick-group{margin-top:10px}
+.team-pick-row{display:flex;align-items:center;justify-content:space-between;gap:10px;width:100%;min-height:32px;padding:6px 8px;border:0;border-radius:8px;background:transparent;color:var(--text-0);font:13px/1.3 var(--font-sans);text-align:left;cursor:pointer}
+.team-pick-row:hover,.team-pick-row:focus-visible{background:var(--bg-hover)}
+.team-pick-name{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.team-pick-hint{flex:none;max-width:48%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:11px;color:var(--text-2)}
+.team-pick-head{display:flex;align-items:center;margin-bottom:6px}
+.team-pick-back{padding:4px 8px;border:0;border-radius:8px;background:transparent;color:var(--text-0);font:600 13px/1.3 var(--font-sans);cursor:pointer}
+.team-pick-back:hover{background:var(--bg-hover)}
+.team-pick-search{width:100%;min-height:32px;margin-bottom:6px;padding:6px 10px;border:1px solid var(--border);border-radius:8px;background:var(--bg-2);color:var(--text-0);font:13px var(--font-sans);outline:none}
+.team-pick-search:focus{border-color:var(--focus-ring)}
+.team-pick-empty{margin:8px;font-size:12.5px;color:var(--text-2)}
+
+/* Member card: name, "role · model", remove button. */
+.ui-agent-row{grid-template-columns:32px minmax(0,1fr) auto auto}
+.ui-agent-row .agent-sub{grid-column:2;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:11.5px;color:var(--text-2)}
+.agent-remove{grid-column:4;grid-row:1;display:grid;place-items:center;width:26px;height:26px;padding:0;border:0;border-radius:7px;background:transparent;color:var(--text-2);cursor:pointer;opacity:0;transition:opacity .12s,background .12s}
+.agent-card:hover .agent-remove,.agent-card:focus-within .agent-remove{opacity:1}
+.agent-remove:hover{background:var(--bg-3);color:var(--text-0)}
+@media(hover:none){.agent-remove{opacity:1}}
+@media(max-width:600px){.ui-agent-row{grid-template-columns:32px minmax(0,1fr) auto}.agent-remove{grid-column:3}}

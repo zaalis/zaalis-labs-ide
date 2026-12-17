@@ -4213,6 +4213,23 @@ function stableComputerConfig(req) {
   return { computerEndpoint: `http://127.0.0.1:${PORT}/api/internal/rust-computer`, computerToken: token };
 }
 
+// A team is checked before any model is called: a malformed one would fail
+// half-way through a long task, after tokens and time were already spent.
+const MAX_TEAM_MEMBERS = 12;
+function validateAgentTeam(team) {
+  const bad = message => Object.assign(new Error(message), { status: 400 });
+  if (!team.length) throw bad('L’équipe est vide.');
+  if (team.length > MAX_TEAM_MEMBERS) throw bad(`Une équipe compte au plus ${MAX_TEAM_MEMBERS} membres.`);
+  const names = new Set();
+  for (const member of team) {
+    const name = String(member?.role?.name || '');
+    if (!name) throw bad('Un membre de l’équipe n’a pas de nom de rôle.');
+    if (names.has(name)) throw bad(`Deux membres portent le même nom (${name}).`);
+    names.add(name);
+    if (!member.model?.provider || !member.model?.model) throw bad(`Le membre « ${member.role.label || name} » n’a pas de fournisseur ou de modèle sélectionné.`);
+  }
+}
+
 async function rustAgentHttp(req, res, next) {
   const status = rustAgentBridge.status();
   if (!status.enabled) return res.status(503).json({ error: 'Core Rust desactive.' });
@@ -4311,6 +4328,7 @@ async function rustAgentHttp(req, res, next) {
       if (computerToken) computerRuns.set(computerToken, { session: computerSession, userId: req.user.id });
     }
     const selectedTeam = Array.isArray(body.team) ? body.team : null;
+    if (selectedTeam) validateAgentTeam(selectedTeam);
     const ggufNames = selectedTeam
       ? [...new Set(selectedTeam.filter((agent) => agent.model?.provider === 'gguf').map((agent) => agent.model.model).filter(Boolean))]
       : model === 'gguf' ? [body.submodel] : [];
