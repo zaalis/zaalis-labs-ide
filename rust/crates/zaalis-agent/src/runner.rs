@@ -169,7 +169,7 @@ fn desktop_mode_prompt(tools: &[zaalis_tools::ToolDefinition]) -> String {
         ("browser", "browser"),
         ("web_search", "web_search/web_fetch"),
         ("workspace", "workspace (projet, GitHub)"),
-        ("mcp", "mcp"),
+        ("mcp", "mcp, mcp_resources"),
         ("skill", "skill"),
         ("spawn_agent", "sous-agents"),
     ]
@@ -1066,11 +1066,11 @@ async fn invoke_tool_dispatch(
     cancel: CancellationToken,
 ) -> Result<ToolExecution> {
     if let Some(allowed_servers) = &node.role.allowed_mcp_servers {
-        let target_server = if call.name == "mcp" {
+        let via_tool_call = call.name == "tool_call"
+            && matches!(call.arguments.get("name").and_then(serde_json::Value::as_str), Some("mcp" | "mcp_resources"));
+        let target_server = if matches!(call.name.as_str(), "mcp" | "mcp_resources") {
             call.arguments.get("server").and_then(serde_json::Value::as_str)
-        } else if call.name == "tool_call"
-            && call.arguments.get("name").and_then(serde_json::Value::as_str) == Some("mcp")
-        {
+        } else if via_tool_call {
             call.arguments
                 .get("arguments")
                 .and_then(|v| v.get("server"))
@@ -1078,9 +1078,7 @@ async fn invoke_tool_dispatch(
         } else {
             None
         };
-        let is_mcp_call = call.name == "mcp"
-            || (call.name == "tool_call"
-                && call.arguments.get("name").and_then(serde_json::Value::as_str) == Some("mcp"));
+        let is_mcp_call = matches!(call.name.as_str(), "mcp" | "mcp_resources") || via_tool_call;
         if is_mcp_call
             && !target_server.is_some_and(|srv| allowed_servers.iter().any(|a| a == srv))
         {

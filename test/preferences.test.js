@@ -45,8 +45,13 @@ test('working mode is validated and restored after logout and server restart', a
     let cookie = register.headers.get('set-cookie');
     const headers = { cookie, 'content-type': 'application/json' };
     assert.deepEqual(await (await fetch(`${base}/api/preferences`, { headers })).json(), { permissionMode: 'supervised', updateChannel: null });
+    // « Ignorer les permissions » applies live but is never remembered.
+    const bypass = await fetch(`${base}/api/preferences`, { method: 'PUT', headers,
+      body: JSON.stringify({ permissionMode: 'bypass' }) });
+    assert.equal(bypass.status, 200);
+    assert.equal((await bypass.json()).permissionMode, 'supervised');
     assert.equal((await fetch(`${base}/api/preferences`, { method: 'PUT', headers,
-      body: JSON.stringify({ permissionMode: 'bypass' }) })).status, 400);
+      body: JSON.stringify({ permissionMode: 'yolo' }) })).status, 400);
     const saved = await fetch(`${base}/api/preferences`, { method: 'PUT', headers,
       body: JSON.stringify({ permissionMode: 'auto' }) });
     assert.equal(saved.status, 200);

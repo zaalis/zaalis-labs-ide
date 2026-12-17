@@ -1295,6 +1295,8 @@ function newPersonalMcp(seed = {}) {
         enabled: seed.enabled !== false,
         token: '',
         tokenConfigured: !!seed.tokenConfigured,
+        oauthConnected: !!seed.oauthConnected,
+        oauthClientId: typeof seed.oauthClientId === 'string' ? seed.oauthClientId : '',
         allow: Array.isArray(seed.allow) ? seed.allow : [],
         deny: Array.isArray(seed.deny) ? seed.deny : [],
         test: null
@@ -1305,7 +1307,7 @@ function mcpPayload(server) {
     const common = { id: server.id, name: server.name, enabled: server.enabled, allow: server.allow, deny: server.deny };
     return server.transport === 'stdio'
         ? { ...common, transport: 'stdio', command: server.command, args: server.args, env: server.env }
-        : { ...common, transport: 'http', endpoint: server.endpoint, token: server.token };
+        : { ...common, transport: 'http', endpoint: server.endpoint, token: server.token, ...(server.oauthClientId ? { oauthClientId: server.oauthClientId } : {}) };
 }
 function mcpShowTest(card, test) {
     const status = card.querySelector('.mcp-test-status');
@@ -1322,7 +1324,7 @@ async function testPersonalMcp(server, card) {
     try {
         const res = await fetch('/api/mcp/test', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ server: mcpPayload(server) }) });
         const data = await res.json().catch(() => ({}));
-        if (!res.ok || !data.ok) throw new Error(data.error || uiText('Le serveur MCP ne répond pas.'));
+        if (!res.ok || !data.ok) throw Object.assign(new Error(data.error || uiText('Le serveur MCP ne répond pas.')), { authRequired: !!data.authRequired });
         const count = `${data.count} outil${data.count > 1 ? 's' : ''} disponible${data.count > 1 ? 's' : ''}`;
         const target = data.target;
         server.test = !target || target.reachable
@@ -1330,7 +1332,7 @@ async function testPersonalMcp(server, card) {
             : { state: 'warn', text: `Serveur prêt (${count}), mais ${target.label} ne répond pas sur le port ${target.port} : ouvrez ${target.label} et démarrez le serveur de son add-on MCP.` };
         server.test.detail = [data.serverName && `${data.serverName} ${data.serverVersion || ''}`.trim(), data.executable].filter(Boolean).join('\n');
     } catch (error) {
-        server.test = { state: 'error', text: error.message || uiText('Le serveur MCP ne répond pas.') };
+        server.test = { state: error.authRequired ? 'warn' : 'error', text: error.message || uiText('Le serveur MCP ne répond pas.') };
     }
     // The list may have been redrawn while the request was running.
     const current = document.querySelector(`.mcp-server-card[data-mcp-index="${personalMcpServers.indexOf(server)}"]`);
@@ -1355,7 +1357,10 @@ function renderPersonalMcpServers() {
                 <div class="form-group"><label>Arguments <span class="form-hint">(optionnel)</span></label><input class="mcp-args" value="${mcpEscape(mcpJoinArgs(server.args))}" placeholder="-y @exemple/serveur-mcp" spellcheck="false"></div>
             </div>`)
             : uiTemplate(`<div class="form-group"><label>URL MCP</label><input class="mcp-endpoint" type="url" value="${mcpEscape(server.endpoint)}" placeholder="https://mcp.exemple.com/mcp ou http://127.0.0.1:8000/mcp" spellcheck="false"></div>
-            <div class="form-group"><label>Jeton Bearer <span class="form-hint">(optionnel${server.tokenConfigured ? ', déjà enregistré' : ''})</span></label><input class="mcp-token" type="password" value="" placeholder="${server.tokenConfigured ? 'Laisser vide pour conserver le jeton' : 'Aucun jeton requis si le serveur n’en demande pas'}" autocomplete="new-password"></div>`);
+            <div class="form-group"><label>Jeton Bearer <span class="form-hint">(optionnel${server.tokenConfigured ? ', déjà enregistré' : ''})</span></label><input class="mcp-token" type="password" value="" placeholder="${server.tokenConfigured ? 'Laisser vide pour conserver le jeton' : 'Aucun jeton requis si le serveur n’en demande pas'}" autocomplete="new-password"></div>
+            <div class="mcp-oauth-row"><span class="mcp-oauth-state" data-connected="${server.oauthConnected}">${server.oauthConnected ? 'Connecté via OAuth' : 'Compte non connecté (OAuth)'}</span>
+                <button class="btn btn-ghost mcp-action-btn mcp-oauth" type="button">${server.oauthConnected ? 'Reconnecter' : 'Se connecter'}</button>
+                ${server.oauthConnected ? '<button class="btn btn-ghost mcp-action-btn mcp-oauth-off" type="button">Déconnecter</button>' : ''}</div>`);
         const environment = stdio
             ? uiTemplate(`<div class="form-group mcp-env-group"><label>Variables d’environnement <span class="form-hint">(une par ligne, NOM=valeur${server.envConfigured.length ? ' ; une valeur vide conserve celle déjà enregistrée' : ''})</span></label><textarea class="mcp-env" rows="3" spellcheck="false" placeholder="BLENDER_MCP_PORT=9876">${mcpEscape(mcpEnvText(server.env))}</textarea></div>`)
             : '';
@@ -1373,7 +1378,7 @@ function renderPersonalMcpServers() {
                 </div></div>
             </div>
             ${connection}
-            <details class="form-group"><summary>Règles avancées</summary><div class="mcp-server-grid"><div class="form-group"><label>Autoriser (noms d’outils, séparés par virgules)</label><input class="mcp-allow" value="${mcpEscape(server.allow.join(', '))}"></div><div class="form-group"><label>Refuser</label><input class="mcp-deny" value="${mcpEscape(server.deny.join(', '))}"></div></div>${environment}</details>
+            <details class="form-group"><summary>Règles avancées</summary><div class="mcp-server-grid"><div class="form-group"><label>Autoriser (noms d’outils, séparés par virgules)</label><input class="mcp-allow" value="${mcpEscape(server.allow.join(', '))}"></div><div class="form-group"><label>Refuser</label><input class="mcp-deny" value="${mcpEscape(server.deny.join(', '))}"></div></div>${environment}${stdio ? '' : `<div class="form-group"><label>Client ID OAuth <span class="form-hint">(seulement si le serveur n’accepte pas l’enregistrement automatique)</span></label><input class="mcp-oauth-client" value="${mcpEscape(server.oauthClientId)}" spellcheck="false"></div>`}</details>
             <div class="mcp-server-actions">
                 <button class="btn btn-ghost mcp-action-btn mcp-test" type="button">Tester la connexion</button>
                 <button class="btn btn-ghost mcp-action-btn mcp-remove" type="button">Retirer ce serveur</button>
@@ -1398,6 +1403,7 @@ function renderPersonalMcpServers() {
             } else {
                 server.endpoint = field('.mcp-endpoint').value.trim();
                 server.token = field('.mcp-token').value.trim();
+                server.oauthClientId = (field('.mcp-oauth-client')?.value || '').trim();
             }
             server.id = server.id || mcpUniqueId(server.name);
         };
@@ -1411,6 +1417,8 @@ function renderPersonalMcpServers() {
         }));
         field('.mcp-test').addEventListener('click', () => { sync(); testPersonalMcp(server, card); });
         field('.mcp-remove').addEventListener('click', () => { personalMcpServers.splice(index, 1); renderPersonalMcpServers(); });
+        field('.mcp-oauth')?.addEventListener('click', () => { sync(); window.ZaalisMcp?.connect(server); });
+        field('.mcp-oauth-off')?.addEventListener('click', () => window.ZaalisMcp?.disconnect(server));
         mcpShowTest(card, server.test);
     });
 }

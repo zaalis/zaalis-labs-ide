@@ -23,6 +23,10 @@ const passwordReset = require('../services/password-reset');
 const chatgptSubscription = require('../accounts/chatgpt-subscription');
 const { beginSignIn } = require('../accounts/chatgpt-sign-in');
 const { SkillsStore } = require('../agent/skills-store');
+const { CommandsStore, splitArgs: splitCommandArgs } = require('../agent/commands-store');
+const { FileCheckpoints } = require('../agent/file-checkpoints');
+const { McpOAuth } = require('../agent/mcp-oauth');
+const mcpDirectory = require('../agent/mcp-directory');
 const accountSubscriptions = require('../accounts/account-subscriptions');
 const workspaceContext = require('../agent/workspace-context');
 const platformRuntime = require('../runtime/platform-runtime');
@@ -87,6 +91,25 @@ chatgptSubscription.setVersion(APP_VERSION);
 function resolveDataDir() { return platformRuntime.dataDir(APP_DIR, !!process.pkg); }
 const DATA_DIR = resolveDataDir();
 const skillsStore = new SkillsStore(DATA_DIR);
+const commandsStore = new CommandsStore(DATA_DIR);
+const fileCheckpoints = new FileCheckpoints(DATA_DIR);
+// OAuth tokens of remote MCP servers live, encrypted, in the server's entry.
+const mcpOAuth = new McpOAuth({
+  persist(userId, serverId, record) {
+    const users = loadUsers(), user = users.find((u) => u.id === userId);
+    const entry = user && (user.mcpServers || []).find((server) => server && server.id === serverId);
+    if (!entry) throw Object.assign(new Error('Serveur MCP introuvable : enregistrez-le avant de vous connecter.'), { status: 404 });
+    if (record) entry.oauth = encryptSecret(JSON.stringify(record)); else delete entry.oauth;
+    saveUsers(users);
+  },
+  read(userId, serverId) {
+    const user = loadUsers().find((u) => u.id === userId);
+    const entry = user && (user.mcpServers || []).find((server) => server && server.id === serverId);
+    if (!entry || !entry.oauth) return null;
+    try { return JSON.parse(decryptSecret(entry.oauth)); } catch { return null; }
+  },
+});
+const MCP_OAUTH_REDIRECT = `http://127.0.0.1:${PORT}/api/mcp-oauth/callback`;
 const { VmManager } = require('../laboratory/vm-manager');
 const vmManager = new VmManager({ appDir: APP_DIR, dataDir: DATA_DIR });
 const { PentestStore } = require('../pentest/findings');
@@ -749,7 +772,7 @@ app.post('/api/internal/rust-workspace', async (req, res) => {
   const context = entry?.agents.get(String(req.body?.agent_id || ''));
   if (!context) return res.status(401).json({ error: 'Contexte workspace invalide.' });
   try {
-    const serviceResult = await workspaceServiceAction(context, req.body, { memory: generalMemory, conversations: conversationStore, tasks: taskService, skills: skillsStore, pentest: { tools: pentestTools, store: pentestStore } });
+    const serviceResult = await workspaceServiceAction(context, req.body, { memory: generalMemory, conversations: conversationStore, tasks: taskService, skills: skillsStore, pentest: { tools: pentestTools, store: pentestStore }, githubToken: githubIntegration.token(context.user.id) || undefined });
     if (serviceResult) return res.json(serviceResult);
     if (req.body.action === 'github') return res.json(await githubIntegration.action(context.user.id, context.root, req.body.input || {}));
     if (req.body.action === 'create_artifact') {
@@ -992,6 +1015,21 @@ app.post('/api/automation/stop-bridge', async (req, res) => {
   }
   try { return res.json(await automationManager.stop()); }
   catch (error) { return res.status(500).json({ error: error.message || String(error) }); }
+});
+
+// The browser comes back here after an MCP sign-in. It carries no session
+// cookie (the user's own browser opened the page): the one-time `state`,
+// unguessable and bound to the user who started the flow, is the proof.
+app.get('/api/mcp-oauth/callback', async (req, res) => {
+  if (req.isTunnel) return res.status(403).send('Forbidden');
+  const page = (title, text, ok) => `<!doctype html><meta charset="utf-8"><title>${title}</title><body style="font-family:system-ui,sans-serif;background:#111;color:#eee;display:grid;place-items:center;height:100vh;margin:0"><div style="text-align:center;max-width:460px"><div style="font-size:42px">${ok ? '✓' : '!'}</div><h2>${title}</h2><p style="color:#aaa">${text}</p></div></body>`;
+  const clean = (value) => String(value || '').replace(/[<>&"]/g, '').slice(0, 300);
+  try {
+    await mcpOAuth.finish(String(req.query.state || ''), String(req.query.code || ''), req.query.error ? clean(req.query.error_description || req.query.error) : '');
+    res.send(page('Serveur MCP connecté', 'Vous pouvez fermer cet onglet et revenir dans Zaalis.', true));
+  } catch (error) {
+    res.status(400).send(page('Connexion impossible', clean(error.message), false));
+  }
 });
 
 // ---------------------------------------------------------------------------
@@ -1568,12 +1606,108 @@ app.put('/api/skills-settings', (req, res) => {
   if (req.isMobile || req.isBrowser || req.isTunnel) return res.status(403).json({ error: 'Action réservée au desktop.' });
   try { res.json(skillsStore.settings(req.user.id, req.body || {})); } catch (e) { res.status(400).json({ error: e.message }); }
 });
+function skillProject(req) {
+  const root = req.query.root || req.body?.root;
+  return root ? workspaceContext.agentRoot({ root: String(root) }, req.user) : undefined;
+}
 app.delete('/api/skills/:name', (req, res) => {
   if (req.isMobile || req.isBrowser || req.isTunnel) return res.status(403).json({ error: 'Action réservée au desktop.' });
-  try { skillsStore.remove(req.user.id, req.params.name); res.json({ success: true }); } catch (e) { res.status(e.status || 400).json({ error: e.message }); }
+  try { skillsStore.remove(req.user.id, req.params.name, skillProject(req)); res.json({ success: true }); } catch (e) { res.status(e.status || 400).json({ error: e.message }); }
+});
+// POST /api/skills/install { source, scope: user|project, root } — a GitHub
+// repository or folder, a SKILL.md link or a folder on this PC.
+app.post('/api/skills/install', async (req, res) => {
+  if (req.isMobile || req.isBrowser || req.isTunnel) return res.status(403).json({ error: 'Installation réservée au desktop.' });
+  try {
+    const installed = await skillsStore.install(req.user.id, req.body?.source, { project: skillProject(req), scope: req.body?.scope === 'project' ? 'project' : 'user', token: githubIntegration.token(req.user.id) || undefined });
+    res.status(201).json({ installed });
+  } catch (e) { res.status(e.status || 400).json({ error: e.message }); }
+});
+// Skills worth installing, and what a given repository offers.
+app.get('/api/skills/catalog', async (req, res) => {
+  try { res.json(await skillsStore.catalog(req.query.repo ? String(req.query.repo) : '', { token: githubIntegration.token(req.user.id) || undefined })); }
+  catch (e) { res.status(e.status || 502).json({ error: e.message }); }
 });
 
-function skillProject(req) { return req.query.root ? workspaceContext.agentRoot({ root: String(req.query.root) }, req.user) : undefined; }
+// Custom slash commands (Markdown files), for the IDE, the editor and the CLI.
+function commandsProject(req) {
+  const root = req.query.root || req.body?.root;
+  if (!root) return undefined;
+  try { return workspaceContext.agentRoot({ root: String(root) }, req.user); } catch { return undefined; }
+}
+app.get('/api/commands', (req, res) => {
+  try {
+    const commands = commandsStore.list(skillsStore.directory(req.user.id), commandsProject(req))
+      .map(({ body, ...command }) => ({ ...command, file: command.file }));
+    res.json({ commands, personalDir: commandsStore.personalDir(skillsStore.directory(req.user.id)) });
+  } catch (e) { res.status(500).json({ error: e.message }); }
+});
+app.post('/api/commands', (req, res) => {
+  if (req.isMobile || req.isBrowser || req.isTunnel) return res.status(403).json({ error: 'Action réservée au desktop.' });
+  try { res.status(201).json(commandsStore.create(skillsStore.directory(req.user.id), commandsProject(req), req.body?.name, { scope: req.body?.scope === 'user' ? 'user' : 'project', description: req.body?.description, body: req.body?.body })); }
+  catch (e) { res.status(e.code === 'EEXIST' ? 409 : e.status || 400).json({ error: e.code === 'EEXIST' ? 'Cette commande existe déjà.' : e.message }); }
+});
+
+// /add-dir: folders the user adds to the agent's context for this chat.
+function extraDirsPrompt(body) {
+  const dirs = (Array.isArray(body.addDirs) ? body.addDirs : []).map(String)
+    .filter((dir) => path.isAbsolute(dir) && (() => { try { return fs.statSync(dir).isDirectory(); } catch { return false; } })()).slice(0, 10);
+  return dirs.length ? `DOSSIERS SUPPLÉMENTAIRES (ajoutés par l’utilisateur avec /add-dir, à lire et modifier comme le projet, chemins absolus) :\n${dirs.map((dir) => `- ${dir}`).join('\n')}` : '';
+}
+// Hooks (/hooks): commands the agent runtime runs on its events. The user
+// file applies to every project, the project file to that project only.
+const HOOK_EVENTS = ['SessionStart', 'UserPromptSubmit', 'PreToolUse', 'PostToolUse', 'Stop', 'AgentSpawn', 'AgentComplete', 'TaskCompleted', 'MemberIdle', 'SessionEnd'];
+function hookFiles(req) {
+  const project = commandsProject(req);
+  return { user: path.join(skillsStore.directory(req.user.id), 'hooks.json'), ...(project ? { project: path.join(project, '.zaalis', 'hooks.json') } : {}) };
+}
+app.get('/api/hooks', (req, res) => {
+  try {
+    const files = hookFiles(req);
+    const read = (file) => { try { return fs.readFileSync(file, 'utf8'); } catch { return null; } };
+    res.json({ events: HOOK_EVENTS, files: Object.fromEntries(Object.entries(files).map(([scope, file]) => [scope, { path: file, content: read(file) }])) });
+  } catch (e) { res.status(500).json({ error: e.message }); }
+});
+app.put('/api/hooks', (req, res) => {
+  if (req.isMobile || req.isBrowser || req.isTunnel) return res.status(403).json({ error: 'Action réservée au desktop.' });
+  try {
+    const file = hookFiles(req)[req.body?.scope === 'project' ? 'project' : 'user'];
+    if (!file) throw Object.assign(new Error('Ouvrez un projet pour ses hooks.'), { status: 400 });
+    const config = req.body?.config;
+    if (!config || typeof config !== 'object' || Array.isArray(config)) throw new Error('Configuration de hooks invalide.');
+    for (const [event, actions] of Object.entries(config)) {
+      if (!HOOK_EVENTS.includes(event)) throw new Error(`Événement inconnu : ${event}`);
+      if (!Array.isArray(actions) || actions.length > 32) throw new Error(`Liste invalide pour ${event}.`);
+      for (const action of actions) {
+        if (!action || typeof action.command !== 'string' || !action.command.trim() || action.command.length > 8192) throw new Error(`Commande invalide pour ${event}.`);
+        for (const key of Object.keys(action)) if (!['command', 'timeout_ms', 'blocking'].includes(key)) throw new Error(`Champ inconnu « ${key} » dans ${event}.`);
+      }
+    }
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, JSON.stringify(config, null, 2) + '\n');
+    res.json({ path: file });
+  } catch (e) { res.status(e.status || 400).json({ error: e.message }); }
+});
+
+// File checkpoints (/rewind): taken before every agent turn on a project.
+function checkpointRoot(req) {
+  const root = commandsProject(req);
+  if (!root) throw Object.assign(new Error('Aucun projet ouvert.'), { status: 400 });
+  return root;
+}
+app.get('/api/checkpoints', async (req, res) => {
+  try { res.json({ checkpoints: await fileCheckpoints.list(req.user.id, checkpointRoot(req), Math.min(100, Number(req.query.limit) || 30)) }); }
+  catch (e) { res.status(e.status || 500).json({ error: e.message }); }
+});
+app.post('/api/checkpoints/preview', async (req, res) => {
+  try { res.json({ changes: await fileCheckpoints.preview(req.user.id, checkpointRoot(req), String(req.body?.id || '')) }); }
+  catch (e) { res.status(e.status || 500).json({ error: e.message }); }
+});
+app.post('/api/checkpoints/restore', async (req, res) => {
+  if (req.isMobile || req.isBrowser || req.isTunnel) return res.status(403).json({ error: 'Action réservée au desktop.' });
+  try { res.json(await fileCheckpoints.restore(req.user.id, checkpointRoot(req), String(req.body?.id || ''))); }
+  catch (e) { res.status(e.status || 500).json({ error: e.message }); }
+});
 app.get('/api/skills', (req, res) => {
   try { res.json(skillsStore.list(req.user.id, skillProject(req))); } catch (e) { res.status(e.status || 500).json({ error: e.message }); }
 });
@@ -1907,8 +2041,8 @@ app.get('/api/compat/models', async (req, res) => {
 const storedMcpServers = (user) => ((user && user.mcpServers) || []).filter((server) => server && typeof server === 'object' && !mcpRegistry.isBlenderPreset(server));
 function publicMcpServers(user) {
   return storedMcpServers(user).map((stored) => {
-    const { token, env, ...server } = stored;
-    if (mcpRegistry.transportOf(stored) !== 'stdio') return { ...server, transport: 'http', tokenConfigured: !!token };
+    const { token, env, oauth, ...server } = stored;
+    if (mcpRegistry.transportOf(stored) !== 'stdio') return { ...server, transport: 'http', tokenConfigured: !!token, oauthConnected: !!oauth };
     const names = Object.keys(env || {});
     return { ...server, transport: 'stdio', env: Object.fromEntries(names.map((name) => [name, ''])), envConfigured: names };
   });
@@ -1921,6 +2055,15 @@ function runnableMcpServer(stored) {
   return { ...stored, env };
 }
 function rustMcpServersFor(user) { return storedMcpServers(user).filter((server) => server.enabled).map(runnableMcpServer); }
+// The same, with a fresh OAuth access token for the servers signed in through
+// the browser (a pasted Bearer token wins: the user chose it explicitly).
+async function withOAuthToken(user, server) {
+  const { oauth, ...clean } = server;
+  if (!oauth || clean.token || mcpRegistry.transportOf(server) === 'stdio') return clean;
+  const token = await mcpOAuth.accessToken(user.id, server).catch(() => '');
+  return token ? { ...clean, token } : clean;
+}
+async function runnableMcpServersFor(user) { return Promise.all(rustMcpServersFor(user).map((server) => withOAuthToken(user, server))); }
 // What is written to users.json for one submitted server. A secret left blank
 // keeps the value already stored under the same server id.
 function storeMcpServer(input, previous) {
@@ -1934,7 +2077,9 @@ function storeMcpServer(input, previous) {
     return { ...server, env };
   }
   const token = String((input && input.token) || '') || (before && before.token && decryptSecret(before.token)) || '';
-  return { ...server, token: token ? encryptSecret(token) : '' };
+  // An OAuth sign-in stays valid while the address does not change.
+  const oauth = before && before.oauth && before.endpoint === server.endpoint ? { oauth: before.oauth } : {};
+  return { ...server, token: token ? encryptSecret(token) : '', ...oauth };
 }
 
 // What each personal server announces (its tools and instructions), remembered
@@ -1984,7 +2129,7 @@ const opaleLinked = (user) => !(user && user.opale && user.opale.connected === f
 // its instance file: neither its port nor its token is stored here, so the
 // link survives Opale restarting on another port.
 async function agentMcpServersFor(user) {
-  let servers = await Promise.all(rustMcpServersFor(user).map(withMcpSkill));
+  let servers = await Promise.all((await runnableMcpServersFor(user)).map(withMcpSkill));
   const builtIn = await Promise.all([
     opaleLinked(user) ? opale.mcpServer().catch(() => null) : null,
     ...Object.keys(dccServers).map((id) => {
@@ -2129,7 +2274,7 @@ app.post('/api/mcp/test', async (req, res) => {
   const started = Date.now();
   try {
     const previous = new Map(storedMcpServers(req.user).map((server) => [server.id, server]));
-    const server = runnableMcpServer(storeMcpServer(req.body && req.body.server, previous));
+    const server = await withOAuthToken(req.user, runnableMcpServer(storeMcpServer(req.body && req.body.server, previous)));
     const [info, target] = await Promise.all([mcpRegistry.describe(server, { timeoutMs: 20_000 }), mcpRegistry.probe(server)]);
     rememberMcpDescription(server, info);
     const tools = info.tools.filter((tool) => tool && typeof tool.name === 'string').map((tool) => ({ name: tool.name.slice(0, 128), allowed: mcpRegistry.allowed(server, tool.name) }));
@@ -2139,8 +2284,90 @@ app.post('/api/mcp/test', async (req, res) => {
       executable: info.executable, target, ms: Date.now() - started,
     });
   } catch (error) {
-    res.json({ ok: false, error: String((error && error.message) || error).slice(0, 400), ms: Date.now() - started });
+    res.json({ ok: false, authRequired: !!(error && error.authRequired), error: String((error && error.message) || error).slice(0, 400), ms: Date.now() - started });
   }
+});
+// MCP sign-in (OAuth). The server entry must be saved first: the tokens are
+// stored with it.
+const mcpDesktopOnly = (req, res) => {
+  if (req.isMobile || req.isBrowser || req.isTunnel) { res.status(403).json({ error: 'Action réservée au desktop.' }); return true; }
+  return false;
+};
+app.post('/api/mcp/oauth/start', async (req, res) => {
+  if (mcpDesktopOnly(req, res)) return;
+  try {
+    const stored = storedMcpServers(req.user).find((server) => server.id === String(req.body?.id || ''));
+    if (!stored) throw Object.assign(new Error('Enregistrez ce serveur MCP avant de vous connecter.'), { status: 404 });
+    if (mcpRegistry.transportOf(stored) === 'stdio') throw Object.assign(new Error('Un programme local n’utilise pas OAuth.'), { status: 400 });
+    const flow = await mcpOAuth.start(req.user.id, stored, { redirectUri: MCP_OAUTH_REDIRECT });
+    const opened = req.body?.open === false ? false : openInExternalBrowser(flow.url);
+    res.json({ state: flow.state, url: flow.url, opened });
+  } catch (error) { res.status(error.status || 400).json({ error: error.message }); }
+});
+app.get('/api/mcp/oauth/status', (req, res) => res.json(mcpOAuth.status(req.user.id, String(req.query.state || ''))));
+app.delete('/api/mcp/oauth/:id', async (req, res) => {
+  if (mcpDesktopOnly(req, res)) return;
+  try { await mcpOAuth.persist(req.user.id, String(req.params.id), null); res.json({ servers: publicMcpServers(loadUsers().find((u) => u.id === req.user.id)) }); }
+  catch (error) { res.status(error.status || 400).json({ error: error.message }); }
+});
+// Directory: well-known servers and the official registry, ready to add.
+app.get('/api/mcp/directory', async (req, res) => {
+  try { res.json(await mcpDirectory.search(String(req.query.q || ''), { limit: Math.min(50, Number(req.query.limit) || 30) })); }
+  catch (error) { res.status(502).json({ error: error.message }); }
+});
+// Resources and prompts of the enabled servers (or of one of them).
+async function mcpServerFor(req, id) {
+  const server = (await runnableMcpServersFor(req.user)).find((entry) => entry.id === String(id || ''));
+  if (!server) throw Object.assign(new Error('Serveur MCP introuvable ou désactivé.'), { status: 404 });
+  return server;
+}
+app.get('/api/mcp/context', async (req, res) => {
+  try {
+    const servers = (await runnableMcpServersFor(req.user)).filter((server) => !req.query.id || server.id === String(req.query.id));
+    const results = await Promise.all(servers.map(async (server) => {
+      try {
+        const info = await mcpRegistry.context(server, { timeoutMs: 12_000 });
+        return { id: server.id, name: server.name, ok: true, resources: info.resources.map((r) => ({ uri: String(r.uri || ''), name: String(r.name || r.title || r.uri || '').slice(0, 160), description: String(r.description || '').slice(0, 300), mimeType: r.mimeType || '' })),
+          templates: info.templates.map((t) => ({ uriTemplate: String(t.uriTemplate || ''), name: String(t.name || '').slice(0, 160), description: String(t.description || '').slice(0, 300) })),
+          prompts: info.prompts.map((p) => ({ name: String(p.name || ''), description: String(p.description || '').slice(0, 300), arguments: (p.arguments || []).map((a) => ({ name: String(a.name || ''), description: String(a.description || '').slice(0, 200), required: !!a.required })) })) };
+      } catch (error) { return { id: server.id, name: server.name, ok: false, authRequired: !!error.authRequired, error: String(error.message || error).slice(0, 300), resources: [], templates: [], prompts: [] }; }
+    }));
+    res.json({ servers: results });
+  } catch (error) { res.status(error.status || 500).json({ error: error.message }); }
+});
+app.post('/api/mcp/resource', async (req, res) => {
+  try {
+    const result = await mcpRegistry.readResource(await mcpServerFor(req, req.body?.id), String(req.body?.uri || ''), { timeoutMs: 20_000 });
+    const contents = (result.contents || []).slice(0, 20).map((item) => ({ uri: item.uri, mimeType: item.mimeType || '', text: typeof item.text === 'string' ? item.text.slice(0, 200_000) : '', binary: !!item.blob }));
+    res.json({ contents });
+  } catch (error) { res.status(error.status || 400).json({ error: error.message }); }
+});
+// A prompt is resolved to text: the client sends it as a chat message.
+async function resolveMcpPrompt(req, serverId, name, rawArgs) {
+  const server = await mcpServerFor(req, serverId);
+  let args = rawArgs && typeof rawArgs === 'object' && !Array.isArray(rawArgs) ? rawArgs : null;
+  if (!args) {
+    // `/mcp__srv__prompt a b`: positional values fill the declared arguments.
+    const info = await mcpRegistry.context(server, { timeoutMs: 12_000 });
+    const prompt = info.prompts.find((entry) => entry.name === name);
+    if (!prompt) throw Object.assign(new Error(`Prompt MCP introuvable : ${name}`), { status: 404 });
+    const declared = (prompt.arguments || []).map((arg) => String(arg.name || '')).filter(Boolean);
+    const text = String(rawArgs || '').trim();
+    const words = splitCommandArgs(text);
+    args = {};
+    if (declared.length === 1) args[declared[0]] = text;
+    else declared.forEach((key, index) => { if (words[index] !== undefined) args[key] = index === declared.length - 1 ? words.slice(index).join(' ') : words[index]; });
+    const missing = (prompt.arguments || []).filter((arg) => arg.required && !args[arg.name]).map((arg) => arg.name);
+    if (missing.length) throw Object.assign(new Error(`Arguments requis pour /mcp__${serverId}__${name} : ${missing.join(', ')}`), { status: 400 });
+  }
+  const result = await mcpRegistry.getPrompt(server, name, args, { timeoutMs: 20_000 });
+  const text = mcpRegistry.promptText(result);
+  if (!text) throw Object.assign(new Error('Ce prompt MCP ne contient aucun texte.'), { status: 502 });
+  return text;
+}
+app.post('/api/mcp/prompt', async (req, res) => {
+  try { res.json({ text: await resolveMcpPrompt(req, String(req.body?.id || ''), String(req.body?.name || ''), req.body?.arguments ?? req.body?.args) }); }
+  catch (error) { res.status(error.status || 400).json({ error: error.message }); }
 });
 app.get('/api/automation/status', (req, res) => res.json(automationManager.snapshot()));
 app.post('/api/automation/stop', async (req, res) => res.json(await automationManager.stop()));
@@ -2162,7 +2389,7 @@ app.put('/api/mcp', (req, res) => {
     users[i].mcpServers = servers;
     saveUsers(users);
     // Learn what the enabled servers offer now, not during the next message.
-    for (const server of rustMcpServersFor(users[i])) refreshMcpDescription(server);
+    runnableMcpServersFor(users[i]).then((list) => { for (const server of list) refreshMcpDescription(server); }, () => {});
     res.json({ servers: publicMcpServers(users[i]) });
   } catch (e) { res.status(400).json({ error: e.message }); }
 });
@@ -3204,6 +3431,8 @@ app.get('/api/gitdiff', async (req, res) => {
     res.json({ available: true, repo: true, branch, status: cap(status), unstaged: cap(unstaged), staged: cap(staged) });
   } catch (e) { res.status(500).json({ error: e.message }); }
 });
+
+require('./git-routes').register(app, { resolveBase, environment: () => platformRuntime.environment(), githubToken: (id) => githubIntegration.token(id) || '' });
 
 // GET /api/version -> { version }
 app.get('/api/version', (req, res) => res.json({ version: APP_VERSION }));
@@ -4299,8 +4528,21 @@ async function rustAgentHttp(req, res, next) {
     }
     const computerConfig = stableComputerConfig(req);
     const model = String(body.model || '');
-    const message = String(body.message || '');
+    let message = String(body.message || '');
     const skillCommand = /^\/(revers|skill|pentest)(?:\s+([\s\S]*))?$/.exec(message.trim());
+    // `/name args`: a custom command (Markdown file) or an MCP prompt
+    // (`/mcp__server__prompt`) becomes the prompt it stands for, the same way
+    // in the IDE, the editor and the terminal.
+    const slash = !skillCommand && /^\/([A-Za-z0-9][A-Za-z0-9_.:-]{0,127})(?:\s+([\s\S]*))?$/.exec(message.trim());
+    if (slash) {
+      const mcpPrompt = /^mcp__([a-z0-9._-]+)__(.+)$/i.exec(slash[1]);
+      if (mcpPrompt) {
+        message = `PROMPT MCP /${slash[1]}\n\n${await resolveMcpPrompt(req, mcpPrompt[1].toLowerCase(), mcpPrompt[2], slash[2] || '')}`;
+      } else {
+        const command = commandsStore.get(skillsStore.directory(req.user.id), workspaceRun?.projectRoot || body.root || body.projectRoot || conversation?.projectPath || root, slash[1]);
+        if (command) message = commandsStore.expand(command, slash[2] || '');
+      }
+    }
     if (skillCommand) {
       const words = (skillCommand[2] || '').trim();
       const name = skillCommand[1] === 'skill' ? words.split(/\s+/)[0] : skillCommand[1];
@@ -4361,6 +4603,13 @@ async function rustAgentHttp(req, res, next) {
       conversationStore.beginTurn(req.user.id, conversation.id, kind, body, recordedTurn.turnId);
     }
     const remembered = generalMemory.recall(req.user.id, root, message);
+    // A restore point before the agent touches anything (/rewind). It never
+    // delays a turn by more than a few seconds.
+    const checkpoint = await Promise.race([
+      fileCheckpoints.create(req.user.id, root, String(body.message || '').slice(0, 100)),
+      new Promise((resolve) => { const timer = setTimeout(() => resolve(null), 8000); timer.unref?.(); }),
+    ]).catch(() => null);
+    if (checkpoint) emit({ type: 'checkpoint', id: checkpoint.id, root });
     // Every finished turn closes with a short report the user can scan.
     const finalReport = body.language === 'en'
       ? 'FINAL REPORT (mandatory): always end your final answer with a short section titled "**Mini report**": 2 to 5 bullets saying what you did (files created or changed, commands run, results, checks performed) and what is left or not verified. When you only answered a question without acting, one line is enough. Never invent an action you did not take.'
@@ -4373,7 +4622,7 @@ async function rustAgentHttp(req, res, next) {
       submodel: lead.model,
       modelCapabilities: modelFacts && bindingCapabilities(modelFacts),
       message: remembered ? `${remembered}\n\nDEMANDE ACTUELLE :\n${message}` : message,
-      systemPrompt: [body.systemPrompt || body.rolePrompt, `ÉTAT DE L'IDE : dossier des outils = ${root}. ${workspaceRun?.projectRoot ? 'Projet actif = ' + workspaceRun.projectRoot : 'Aucun projet sélectionné. Ce dossier est un espace de chat sans projet, pas le dossier d’installation de Zaalis.'} ${workspaceRun ? 'Utilise workspace list pour connaître les projets récents et le terminal avant de conclure qu’un projet est introuvable. Pour ouvrir un projet dans l’IDE et le terminal, utilise workspace open.' : ''}`,
+      systemPrompt: [body.systemPrompt, body.rolePrompt, extraDirsPrompt(body), `ÉTAT DE L'IDE : dossier des outils = ${root}. ${workspaceRun?.projectRoot ? 'Projet actif = ' + workspaceRun.projectRoot : 'Aucun projet sélectionné. Ce dossier est un espace de chat sans projet, pas le dossier d’installation de Zaalis.'} ${workspaceRun ? 'Utilise workspace list pour connaître les projets récents et le terminal avant de conclure qu’un projet est introuvable. Pour ouvrir un projet dans l’IDE et le terminal, utilise workspace open.' : ''}`,
         workspaceRun ? 'MÉMOIRE ET SKILLS AUTOMATIQUES : quand l’utilisateur exprime une préférence durable ou une convention, ou que tu établis un fait stable utile plus tard (commande de build, piège, configuration), enregistre-le sans demander avec workspace memory save (titre court, tags), après une recherche memory search pour éviter les doublons ; jamais de secret ni de donnée personnelle sensible. Après une tâche réussie de plusieurs étapes que l’utilisateur pourrait redemander, propose une procédure réutilisable avec workspace skills propose (name, description, instructions : étapes vérifiées, pièges, vérifications) ; consulte skills list pour ne pas créer de doublon.' : '', finalReport].filter(Boolean).join('\n\n'),
       permissionMode: githubReadOnly ? 'read-only' : body.permissionMode || 'supervised',
       language: body.language || 'fr',
@@ -4412,6 +4661,7 @@ async function rustAgentHttp(req, res, next) {
       conversationStore.finishTurn(req.user.id, conversation.id, kind, body, result, result.error || null);
       recordedTurn.finished = true;
     }
+    if (checkpoint) result.checkpoint = { id: checkpoint.id, root };
     if (workspaceRun?.selected) { result.workspaceSelection = workspaceRun.selected; emit({ type: 'workspace_selected', ...workspaceRun.selected }); }
     if (workspaceRun && !skillCommand) {
       try { const drafted = skillsStore.draftFromTurn(req.user.id, message, result); if (drafted) { result.skillDraft = drafted; emit({ type: 'skill_drafted', skill: drafted }); } } catch {}

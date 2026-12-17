@@ -361,7 +361,11 @@ class RustAgentBridge {
 
   async _run(options, onEvent) {
     const skills = new SkillsStore(this.dataDir);
-    const skillRevision = skills.revision(options.userId, options.root);
+    // Hooks are read when a session starts too: a changed hooks.json starts a
+    // fresh one, like a changed skill.
+    const hookStamp = [path.join(skills.directory(options.userId), 'hooks.json'), path.join(String(options.root || ''), '.zaalis', 'hooks.json')]
+      .map((file) => { try { const stat = fs.statSync(file); return `${stat.size}:${stat.mtimeMs}`; } catch { return '-'; } }).join('|');
+    const skillRevision = skills.revision(options.userId, options.root) + hookStamp;
     if (options.sessionId && this.skillRevisions.has(options.sessionId) && this.skillRevisions.get(options.sessionId) !== skillRevision) options = { ...options, sessionId: undefined };
     const client = this._client(options.userId, options.keys, options.mcpServers, options.runtimeConfig);
     const create = {

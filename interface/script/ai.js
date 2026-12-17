@@ -715,6 +715,7 @@ async function callAgentAI(model, submodel, message, images = [], signal = undef
             // several of them can never fight over the same files.
             permissionMode: options.permissionMode || state.permissionMode,
             rolePrompt: options.rolePrompt || undefined,
+            addDirs: Array.isArray(state.extraDirs) && state.extraDirs.length ? state.extraDirs : undefined,
             language: state.language || 'fr',
             config: safeConfig,
             reasoningLevel: state.reasoningLevel,
@@ -1682,7 +1683,7 @@ function handleChatSubmit() {
 // Show/hide the menu as the user types a "/command" (no space yet).
 slashInput.addEventListener('input', () => {
     const v = slashInput.value;
-    if (/^\/[a-z]*$/i.test(v)) openSlash(v.slice(1).toLowerCase());
+    if (/^\/[\w.:-]*$/.test(v)) openSlash(v.slice(1).toLowerCase());
     else closeSlash();
 });
 // Capture phase so menu navigation wins over the Enter-to-send handler below.

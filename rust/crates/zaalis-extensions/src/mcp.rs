@@ -283,6 +283,23 @@ impl McpRegistry {
         )
         .await
     }
+    /// Read-only context a server offers besides its tools: resources (files,
+    /// records, documents) and prompts (ready-made instructions).
+    pub async fn context(
+        &self,
+        server: &str,
+        method: &str,
+        params: Value,
+        cancel: CancellationToken,
+    ) -> Result<Value> {
+        if !matches!(
+            method,
+            "resources/list" | "resources/templates/list" | "resources/read" | "prompts/list" | "prompts/get"
+        ) {
+            return Err(ZaalisError::invalid("méthode MCP non autorisée"));
+        }
+        self.request(server, method, params, cancel).await
+    }
     pub async fn liveness(&self, server: &str, cancel: CancellationToken) -> Result<bool> {
         self.request(server, "ping", json!({}), cancel)
             .await
@@ -928,10 +945,117 @@ impl Tool for McpTool {
     }
 }
 
+/// Resources and prompts of the configured MCP servers.
+#[derive(Debug)]
+pub struct McpContextTool {
+    registry: Arc<McpRegistry>,
+}
+impl McpContextTool {
+    pub fn new(registry: Arc<McpRegistry>) -> Self {
+        Self { registry }
+    }
+}
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ContextInput {
+    server: String,
+    action: String,
+    #[serde(default)]
+    uri: Option<String>,
+    #[serde(default)]
+    name: Option<String>,
+    #[serde(default)]
+    arguments: Option<Value>,
+    #[serde(default)]
+    cursor: Option<String>,
+}
+impl ContextInput {
+    fn request(&self) -> Result<(&'static str, Value)> {
+        let cursor = |mut params: Value| {
+            if let Some(cursor) = &self.cursor {
+                params["cursor"] = json!(cursor);
+            }
+            params
+        };
+        Ok(match self.action.as_str() {
+            "list_resources" => ("resources/list", cursor(json!({}))),
+            "list_resource_templates" => ("resources/templates/list", cursor(json!({}))),
+            "read_resource" => {
+                let uri = self.uri.as_deref().filter(|uri| !uri.is_empty() && uri.len() <= 2048)
+                    .ok_or_else(|| ZaalisError::invalid("uri requis pour read_resource"))?;
+                ("resources/read", json!({"uri": uri}))
+            }
+            "list_prompts" => ("prompts/list", cursor(json!({}))),
+            "get_prompt" => {
+                let name = self.name.as_deref().filter(|name| valid_name(name))
+                    .ok_or_else(|| ZaalisError::invalid("name requis pour get_prompt"))?;
+                let arguments = self.arguments.clone().unwrap_or_else(|| json!({}));
+                if !arguments.is_object() {
+                    return Err(ZaalisError::invalid("arguments doit être un objet"));
+                }
+                ("prompts/get", json!({"name": name, "arguments": arguments}))
+            }
+            _ => return Err(ZaalisError::invalid("action inconnue : list_resources, list_resource_templates, read_resource, list_prompts ou get_prompt")),
+        })
+    }
+}
+#[async_trait]
+impl Tool for McpContextTool {
+    fn definition(&self) -> ToolDefinition {
+        ToolDefinition {
+            name: "mcp_resources".into(),
+            description: "Lire le contexte d'un serveur MCP configuré sans rien modifier : list_resources, list_resource_templates, read_resource (uri), list_prompts, get_prompt (name, arguments).".into(),
+            input_schema: json!({"type":"object","properties":{
+                "server":{"type":"string"},
+                "action":{"type":"string","enum":["list_resources","list_resource_templates","read_resource","list_prompts","get_prompt"]},
+                "uri":{"type":"string"},
+                "name":{"type":"string"},
+                "arguments":{"type":"object"},
+                "cursor":{"type":"string"}
+            },"required":["server","action"],"additionalProperties":false}),
+        }
+    }
+    fn access(&self, input: &Value, context: &ToolContext) -> Result<AccessRequest> {
+        let input: ContextInput = serde_json::from_value(input.clone())?;
+        input.request()?;
+        let detail = input.uri.as_deref().or(input.name.as_deref()).unwrap_or("");
+        Ok(
+            AccessRequest::new(context.agent_id.clone(), "mcp_resources", AccessKind::Read)
+                .with_target(format!("mcp:{}:{}:{}", input.server, input.action, detail)),
+        )
+    }
+    async fn execute(
+        &self,
+        input: Value,
+        _context: ToolContext,
+        cancel: CancellationToken,
+    ) -> Result<ToolResult> {
+        let input: ContextInput = serde_json::from_value(input)?;
+        let (method, params) = input.request()?;
+        let result = self.registry.context(&input.server, method, params, cancel).await?;
+        Ok(ToolResult {
+            summary: format!("MCP {} {}", input.server, input.action),
+            value: result,
+        })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use tempfile::TempDir;
+    #[test]
+    fn context_actions_map_to_read_only_methods() {
+        let input = |value: Value| serde_json::from_value::<ContextInput>(value).unwrap();
+        assert_eq!(input(json!({"server":"s","action":"list_resources"})).request().unwrap().0, "resources/list");
+        let (method, params) = input(json!({"server":"s","action":"read_resource","uri":"file:///a"})).request().unwrap();
+        assert_eq!((method, params["uri"].as_str()), ("resources/read", Some("file:///a")));
+        let (method, params) = input(json!({"server":"s","action":"get_prompt","name":"review","arguments":{"x":"1"}})).request().unwrap();
+        assert_eq!((method, params["arguments"]["x"].as_str()), ("prompts/get", Some("1")));
+        assert!(input(json!({"server":"s","action":"read_resource"})).request().is_err());
+        assert!(input(json!({"server":"s","action":"tools/call"})).request().is_err());
+        assert!(input(json!({"server":"s","action":"get_prompt","name":"../x"})).request().is_err());
+    }
     #[test]
     fn plain_remote_http_and_credentials_are_refused() {
         assert!(validate_http(&Url::parse("http://example.com/mcp").unwrap()).is_err());

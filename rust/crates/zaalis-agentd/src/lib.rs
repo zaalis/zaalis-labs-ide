@@ -973,6 +973,7 @@ impl Daemon {
                         | "fetch_asset"
                         | "video_info"
                         | "skill"
+                        | "mcp_resources"
                         | "tool_search"
                         | "tool_describe"
                         | "agent_status"

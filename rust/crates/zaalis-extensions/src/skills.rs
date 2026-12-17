@@ -31,6 +31,14 @@ const BUILTIN_SKILLS: [&str; 2] = ["revers", "pentest"];
 impl SkillRegistry {
     pub fn load(workspace: &zaalis_fs::Workspace, user_root: Option<&Path>) -> Result<Self> {
         let mut registry = Self::default();
+        // Skills installed for other agents (Claude Code, Codex) are offered
+        // too, with the lowest precedence; a broken one there is skipped.
+        if let Some(home) = std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME")) {
+            let home = PathBuf::from(home);
+            for dir in [".agents", ".codex", ".claude"] {
+                let _ = registry.load_root_lenient(&home.join(dir).join("skills"));
+            }
+        }
         if let Some(root) = user_root {
             registry.load_root(&root.join("skills"))?;
         }
@@ -38,6 +46,9 @@ impl SkillRegistry {
         let builtins: Vec<(String, Skill)> = BUILTIN_SKILLS.iter()
             .filter_map(|name| registry.skills.get(*name).cloned().map(|skill| ((*name).to_owned(), skill)))
             .collect();
+        for dir in [".agents", ".claude"] {
+            let _ = registry.load_root_lenient(&workspace.root().join(dir).join("skills"));
+        }
         let project = workspace.root().join(".zaalis").join("skills");
         registry.load_root(&project)?;
         for (name, skill) in builtins { registry.skills.insert(name, skill); }
@@ -52,6 +63,39 @@ impl SkillRegistry {
             }
         }
         Ok(registry)
+    }
+
+    /// A foreign folder: anything it holds that this registry cannot read is
+    /// ignored instead of failing the whole session.
+    fn load_root_lenient(&mut self, root: &Path) -> Result<()> {
+        let mut scratch = Self::default();
+        if !root.exists() {
+            return Ok(());
+        }
+        let Ok(entries) = fs::read_dir(root) else { return Ok(()) };
+        for entry in entries.flatten() {
+            if self.skills.len() + scratch.skills.len() >= MAX_SKILLS {
+                break;
+            }
+            let Ok(kind) = entry.file_type() else { continue };
+            if kind.is_symlink() || !kind.is_dir() {
+                continue;
+            }
+            let file = entry.path().join("SKILL.md");
+            let Ok(meta) = fs::symlink_metadata(&file) else { continue };
+            if meta.file_type().is_symlink() || !meta.is_file() || meta.len() > MAX_SKILL_BYTES {
+                continue;
+            }
+            let Ok(text) = fs::read_to_string(&file) else { continue };
+            let instructions = text.trim_start_matches('\u{feff}').replace("\r\n", "\n").replace('\r', "\n");
+            let (name, description) = metadata(&instructions, entry.file_name().to_string_lossy().as_ref());
+            if !valid_name(&name) {
+                continue;
+            }
+            scratch.skills.insert(name.clone(), Skill { name, description, source: file, instructions });
+        }
+        self.skills.extend(scratch.skills);
+        Ok(())
     }
 
     fn load_root(&mut self, root: &Path) -> Result<()> {
@@ -133,12 +177,24 @@ fn metadata(content: &str, fallback: &str) -> (String, String) {
         .strip_prefix("---\n")
         .and_then(|rest| rest.split_once("\n---").map(|pair| pair.0))
     {
-        for line in front.lines() {
+        let lines: Vec<&str> = front.lines().collect();
+        for (index, line) in lines.iter().enumerate() {
             if let Some(value) = line.strip_prefix("name:") {
                 name = value.trim().trim_matches(&['"', '\''][..]).to_owned();
             }
             if let Some(value) = line.strip_prefix("description:") {
-                description = value.trim().trim_matches(&['"', '\''][..]).to_owned();
+                let value = value.trim();
+                // YAML block (`description: >`): the indented lines that follow.
+                description = if value.is_empty() || matches!(value, ">" | "|" | ">-" | "|-" | ">+" | "|+") {
+                    lines[index + 1..]
+                        .iter()
+                        .take_while(|next| next.starts_with(' ') || next.starts_with('\t'))
+                        .map(|next| next.trim())
+                        .collect::<Vec<_>>()
+                        .join(" ")
+                } else {
+                    value.trim_matches(&['"', '\''][..]).to_owned()
+                };
             }
         }
     }
@@ -212,7 +268,13 @@ impl Tool for SkillTool {
             .ok_or_else(|| ZaalisError::not_found("Skill introuvable"))?;
         Ok(ToolResult {
             summary: format!("Skill {} chargée", skill.name),
-            value: json!({"name":skill.name,"description":skill.description,"instructions":skill.instructions}),
+            value: json!({
+                "name": skill.name,
+                "description": skill.description,
+                "directory": skill.source.parent().map(|dir| dir.to_string_lossy().to_string()),
+                "note": "Les chemins relatifs de ces instructions (scripts/, references/…) partent de « directory ».",
+                "instructions": skill.instructions
+            }),
         })
     }
 }

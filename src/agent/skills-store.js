@@ -75,9 +75,112 @@ function safeDirectory(dir, create = false) {
 }
 function metadata(text, fallback) {
   const front = /^---\n([\s\S]*?)\n---(?:\n|$)/.exec(text)?.[1] || '';
-  const field = key => new RegExp(`^${key}:\\s*(.*?)\\s*$`, 'm').exec(front)?.[1]?.replace(/^['"]|['"]$/g, '');
+  // YAML folded or literal blocks (`description: >` then indented lines) are
+  // common in published skills: their lines are joined into one.
+  const field = key => {
+    const lines = front.split('\n');
+    const at = lines.findIndex(line => new RegExp(`^${key}:`).test(line));
+    if (at < 0) return undefined;
+    let value = lines[at].slice(key.length + 1).trim();
+    if (!value || /^[>|][+-]?$/.test(value)) {
+      const block = [];
+      for (const line of lines.slice(at + 1)) { if (!/^\s+\S/.test(line)) break; block.push(line.trim()); }
+      value = block.join(' ');
+    }
+    return value.replace(/^['"]|['"]$/g, '');
+  };
   return { name: field('name') || fallback, description: (field('description') || /^# (.+)$/m.exec(text)?.[1] || 'Instructions locales').slice(0, 240), origin: field('origin') === 'agent' ? 'agent' : field('origin') === 'draft' ? 'draft' : 'user' };
 }
+// Skills installed for other agents are read too, read-only: what the user
+// already set up for Claude Code or Codex works here without copying it.
+function externalRoots(project) {
+  const home = process.env.USERPROFILE || process.env.HOME || '';
+  const roots = [];
+  if (home) for (const dir of ['.agents', '.codex', '.claude']) roots.push([path.join(home, dir, 'skills'), 'external', `~/${dir}/skills`]);
+  return roots;
+}
+function projectRoots(project) {
+  if (!project) return [];
+  return [
+    [path.join(project, '.agents', 'skills'), 'project', '.agents/skills'],
+    [path.join(project, '.claude', 'skills'), 'project', '.claude/skills'],
+    [path.join(project, '.zaalis', 'skills'), 'project', '.zaalis/skills'],
+  ];
+}
+const SOURCE_FILE = '.zaalis-source.json';
+// A few skills that work well, from Anthropic's public repository.
+const FEATURED_SKILLS = [
+  ['pdf', 'Lire, remplir, fusionner, découper et créer des PDF.'],
+  ['docx', 'Créer et modifier des documents Word avec suivi des modifications.'],
+  ['xlsx', 'Feuilles de calcul : formules, mise en forme, analyse.'],
+  ['pptx', 'Créer et modifier des présentations PowerPoint.'],
+  ['skill-creator', 'Concevoir, tester et améliorer de nouvelles skills.'],
+  ['mcp-builder', 'Construire un serveur MCP de qualité (Python ou TypeScript).'],
+  ['webapp-testing', 'Tester une application web locale avec Playwright.'],
+  ['frontend-design', 'Interfaces web soignées, loin des gabarits génériques.'],
+  ['canvas-design', 'Affiches et visuels en PNG/PDF.'],
+  ['algorithmic-art', 'Art génératif avec p5.js.'],
+  ['theme-factory', 'Thèmes visuels prêts à l’emploi pour documents et pages.'],
+  ['web-artifacts-builder', 'Pages web riches (React, Tailwind, shadcn/ui).'],
+  ['doc-coauthoring', 'Co-écrire un document structuré, étape par étape.'],
+  ['internal-comms', 'Communications internes : notes, annonces, rapports.'],
+  ['brand-guidelines', 'Appliquer une charte graphique.'],
+].map(([name, description]) => ({ name, description, source: `anthropics/skills/skills/${name}` }));
+const SKILL_REPOSITORIES = [
+  { repo: 'anthropics/skills', description: 'Skills officielles d’Anthropic (documents, design, développement).' },
+  { repo: 'openai/skills/skills/.curated', description: 'Skills sélectionnées par OpenAI pour Codex.' },
+];
+const MAX_INSTALL_FILES = 150;
+const MAX_INSTALL_BYTES = 8 * 1024 * 1024;
+const MAX_INSTALL_SKILLS = 40;
+const safeRelative = rel => typeof rel === 'string' && rel.length < 400 && !path.isAbsolute(rel) && !/^[A-Za-z]:/.test(rel)
+  && rel.split(/[\\/]/).every(part => part && part !== '..' && part !== '.' && !/[<>:"|?*\x00-\x1f]/.test(part));
+
+// Where a skill comes from: a GitHub repository (or one of its folders), a
+// direct link to a SKILL.md, or a folder on this PC.
+function parseSkillSource(input) {
+  const text = String(input || '').trim().replace(/^["']|["']$/g, '');
+  if (!text) throw error('Indiquez un dépôt GitHub, une URL ou un dossier.');
+  if (/^(?:[A-Za-z]:[\\/]|\\\\|\/|~[\\/])/.test(text)) {
+    const local = text.startsWith('~') ? path.join(process.env.USERPROFILE || process.env.HOME || '', text.slice(2)) : text;
+    return { kind: 'local', path: path.resolve(local) };
+  }
+  const short = /^([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+)(?:\/(.+))?$/.exec(text);
+  if (short && !text.includes('://')) {
+    return { kind: 'github', owner: short[1], repo: short[2].replace(/\.git$/, ''), ref: 'HEAD', path: (short[3] || '').replace(/\/+$/, '') };
+  }
+  let url;
+  try { url = new URL(text); } catch { throw error('Source de skill invalide.'); }
+  if (url.protocol !== 'https:') throw error('Seules les adresses HTTPS sont acceptées.');
+  if (url.hostname === 'github.com') {
+    const parts = url.pathname.split('/').filter(Boolean);
+    if (parts.length < 2) throw error('Adresse GitHub incomplète : https://github.com/<propriétaire>/<dépôt>.');
+    const [owner, repo, mode, ref, ...rest] = parts;
+    let sub = rest.join('/');
+    if (mode === 'blob' && /(^|\/)SKILL\.md$/i.test(sub)) sub = sub.replace(/\/?SKILL\.md$/i, '');
+    return { kind: 'github', owner, repo: repo.replace(/\.git$/, ''), ref: (mode === 'tree' || mode === 'blob') && ref ? decodeURIComponent(ref) : 'HEAD', path: decodeURIComponent(sub) };
+  }
+  if (url.hostname === 'raw.githubusercontent.com') {
+    const [owner, repo, ref, ...rest] = url.pathname.split('/').filter(Boolean);
+    const file = rest.join('/');
+    if (!owner || !repo || !ref) throw error('Adresse raw.githubusercontent.com incomplète.');
+    return { kind: 'github', owner, repo, ref, path: file.replace(/\/?SKILL\.md$/i, '') };
+  }
+  return { kind: 'url', url: url.toString() };
+}
+
+async function fetchChecked(url, { token, json, maxBytes = 2 * 1024 * 1024 } = {}) {
+  const headers = { 'User-Agent': 'zaalis-ide', Accept: json ? 'application/vnd.github+json' : '*/*' };
+  if (token && /^https:\/\/api\.github\.com\//.test(url)) headers.Authorization = `Bearer ${token}`;
+  const response = await fetch(url, { headers, redirect: 'follow', signal: AbortSignal.timeout(30000) });
+  if (response.status === 404) throw error('Introuvable sur GitHub (dépôt privé, nom ou chemin incorrect ?).', 404);
+  if (response.status === 403 || response.status === 429) throw error('GitHub limite les requêtes anonymes : connectez votre compte GitHub dans les intégrations, ou réessayez plus tard.', 429);
+  if (!response.ok) throw error(`Téléchargement impossible (HTTP ${response.status}).`, 502);
+  const buffer = Buffer.from(await response.arrayBuffer());
+  if (buffer.length > maxBytes) throw error('Fichier trop volumineux pour une skill.', 413);
+  return json ? JSON.parse(buffer.toString('utf8')) : buffer;
+}
+
 class SkillsStore {
   constructor(dataDir) { this.dataDir = dataDir; }
   directory(userId) { return configDir(this.dataDir, userId); }
@@ -161,10 +264,136 @@ class SkillsStore {
     try { return this.propose(userId, { name, description: `Brouillon : ${request.slice(0, 200)}`, instructions }, { origin: 'draft' }); }
     catch { return null; }
   }
-  remove(userId, name) {
-    const skill = this.list(userId).skills.find(item => item.name === name);
-    if (!skill || skill.scope !== 'user') throw error('Skill personnelle introuvable.', 404);
-    const dir = path.join(this.directory(userId), 'skills', skill.folder);
+  // Download (or copy) one or several skills, with their scripts and files.
+  // Returns the installed skills. `scope` 'project' installs into the open
+  // project's .zaalis/skills, so the whole team gets it through Git.
+  async install(userId, input, { project, scope = 'user', token, replace = true } = {}) {
+    const source = parseSkillSource(input);
+    if (scope === 'project' && !project) throw error('Ouvrez un projet pour y installer une skill.');
+    const packages = [];
+    if (source.kind === 'local') {
+      if (!fs.existsSync(source.path) || !fs.statSync(source.path).isDirectory()) throw error('Dossier introuvable.', 404);
+      const found = [];
+      const walk = (dir, depth) => {
+        if (found.length >= MAX_INSTALL_SKILLS) return;
+        if (fs.existsSync(path.join(dir, 'SKILL.md'))) { found.push(dir); return; }
+        if (depth >= 3) return;
+        for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+          if (entry.isDirectory() && !entry.isSymbolicLink() && !['node_modules', '.git'].includes(entry.name)) walk(path.join(dir, entry.name), depth + 1);
+        }
+      };
+      walk(source.path, 0);
+      for (const dir of found) {
+        const files = [];
+        const collect = (sub) => {
+          for (const entry of fs.readdirSync(path.join(dir, sub), { withFileTypes: true })) {
+            const rel = sub ? `${sub}/${entry.name}` : entry.name;
+            if (entry.isSymbolicLink() || ['node_modules', '.git', SOURCE_FILE].includes(entry.name)) continue;
+            if (entry.isDirectory()) collect(rel);
+            else if (entry.isFile()) { if (files.length >= MAX_INSTALL_FILES) throw error('Skill trop volumineuse (plus de 150 fichiers).', 413); files.push({ rel, read: async () => fs.readFileSync(path.join(dir, rel)) }); }
+          }
+        };
+        collect('');
+        packages.push({ folder: path.basename(dir), files, origin: dir });
+      }
+    } else if (source.kind === 'url') {
+      const content = await fetchChecked(source.url);
+      packages.push({ folder: 'skill', files: [{ rel: 'SKILL.md', read: async () => content }], origin: source.url });
+    } else {
+      const repoUrl = `https://github.com/${source.owner}/${source.repo}`;
+      const tree = await fetchChecked(`https://api.github.com/repos/${source.owner}/${source.repo}/git/trees/${encodeURIComponent(source.ref)}?recursive=1`, { token, json: true, maxBytes: 32 * 1024 * 1024 });
+      const blobs = (tree.tree || []).filter(item => item.type === 'blob');
+      const prefix = source.path ? source.path.replace(/\/+$/, '') + '/' : '';
+      // The folder asked for is itself a skill, or it holds several (a
+      // collection such as anthropics/skills): then each top-level one.
+      const inScope = blobs.map(item => item.path).filter(p => /(^|\/)SKILL\.md$/.test(p))
+        .map(p => p.replace(/\/?SKILL\.md$/, ''))
+        .filter(dir => !prefix || dir === source.path || dir.startsWith(prefix));
+      const skillDirs = (inScope.includes(source.path) ? [source.path]
+        : inScope.filter(dir => !inScope.some(other => other !== dir && dir.startsWith(other + '/')))).slice(0, MAX_INSTALL_SKILLS);
+      if (!skillDirs.length) throw error('Aucun SKILL.md trouvé à cette adresse.', 404);
+      const ref = tree.sha && source.ref === 'HEAD' ? tree.sha : source.ref;
+      for (const dir of skillDirs) {
+        const base = dir ? dir + '/' : '';
+        const files = blobs.filter(item => base ? item.path.startsWith(base) : !item.path.includes('/') || item.path === 'SKILL.md')
+          .filter(item => !/(^|\/)(node_modules|\.git)\//.test(item.path));
+        if (files.length > MAX_INSTALL_FILES) throw error(`La skill « ${dir || source.repo} » compte trop de fichiers.`, 413);
+        packages.push({
+          folder: dir ? dir.split('/').pop() : source.repo,
+          origin: `${repoUrl}${dir ? `/tree/${source.ref}/${dir}` : ''}`,
+          files: files.map(item => ({ rel: item.path.slice(base.length), size: item.size || 0,
+            read: () => fetchChecked(`https://raw.githubusercontent.com/${source.owner}/${source.repo}/${encodeURIComponent(ref)}/${item.path.split('/').map(encodeURIComponent).join('/')}`) })),
+        });
+      }
+    }
+    this.ensure(userId);
+    const targetRoot = scope === 'project' ? path.join(project, '.zaalis', 'skills') : path.join(this.directory(userId), 'skills');
+    safeDirectory(targetRoot, true);
+    const installed = [];
+    const disabled = new Set(this.disabled(userId));
+    for (const pkg of packages) {
+      const total = pkg.files.reduce((sum, file) => sum + (file.size || 0), 0);
+      if (total > MAX_INSTALL_BYTES) throw error(`La skill « ${pkg.folder} » dépasse 8 Mo.`, 413);
+      const contents = [];
+      let bytes = 0;
+      for (const file of pkg.files) {
+        if (!safeRelative(file.rel)) continue;
+        const data = await file.read();
+        bytes += data.length;
+        if (bytes > MAX_INSTALL_BYTES) throw error(`La skill « ${pkg.folder} » dépasse 8 Mo.`, 413);
+        contents.push([file.rel, data]);
+      }
+      const skillFile = contents.find(([rel]) => rel === 'SKILL.md');
+      if (!skillFile) continue;
+      const text = skillFile[1].toString('utf8').replace(/^\uFEFF/, '').replace(/\r\n?/g, '\n');
+      const fallback = String(pkg.folder || 'skill').toLowerCase().replace(/[^a-z0-9_.-]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 60) || 'skill';
+      const meta = metadata(text, fallback);
+      const name = validName(meta.name) ? meta.name : fallback;
+      if (!validName(name) || RESERVED.has(name)) throw error(`Nom de skill invalide ou réservé : ${name}.`);
+      const dir = path.join(targetRoot, name);
+      if (fs.existsSync(dir)) {
+        if (fs.lstatSync(dir).isSymbolicLink() || fs.existsSync(path.join(dir, '.zaalis-managed'))) throw error(`Le nom « ${name} » est déjà utilisé.`, 409);
+        if (!fs.existsSync(path.join(dir, SOURCE_FILE)) || !replace) throw error(`Une skill « ${name} » existe déjà et n’a pas été installée depuis une source : supprimez-la ou renommez-la d’abord.`, 409);
+        fs.rmSync(dir, { recursive: true, force: true });
+      }
+      const staging = `${dir}.part-${process.pid}-${Date.now()}`;
+      fs.mkdirSync(staging, { recursive: true });
+      try {
+        for (const [rel, data] of contents) {
+          const target = path.join(staging, ...rel.split('/'));
+          fs.mkdirSync(path.dirname(target), { recursive: true });
+          fs.writeFileSync(target, data);
+        }
+        fs.writeFileSync(path.join(staging, SOURCE_FILE), JSON.stringify({ source: pkg.origin, input: String(input).trim(), installedAt: new Date().toISOString() }, null, 2));
+        fs.renameSync(staging, dir);
+      } catch (e) { fs.rmSync(staging, { recursive: true, force: true }); throw e; }
+      disabled.delete(name);
+      installed.push({ name, description: meta.description, files: contents.length, scope, source: pkg.origin, directory: dir });
+    }
+    if (!installed.length) throw error('Aucune skill valide (SKILL.md) dans cette source.', 404);
+    this.writeDisabled(userId, disabled);
+    return installed;
+  }
+  // Skills worth installing. With `repo` (owner/repo[/path] or a GitHub URL),
+  // the skills that repository offers, read live.
+  async catalog(repo, { token } = {}) {
+    if (!repo) return { featured: FEATURED_SKILLS, repositories: SKILL_REPOSITORIES };
+    const source = parseSkillSource(repo);
+    if (source.kind !== 'github') throw error('Indiquez un dépôt GitHub (propriétaire/dépôt).');
+    const tree = await fetchChecked(`https://api.github.com/repos/${source.owner}/${source.repo}/git/trees/${encodeURIComponent(source.ref)}?recursive=1`, { token, json: true, maxBytes: 32 * 1024 * 1024 });
+    const prefix = source.path ? source.path.replace(/\/+$/, '') + '/' : '';
+    const skills = (tree.tree || []).filter(item => item.type === 'blob' && /(^|\/)SKILL\.md$/.test(item.path) && item.path.startsWith(prefix))
+      .map(item => item.path.replace(/\/?SKILL\.md$/, ''))
+      .filter(dir => !/(^|\/)\.(system|git)(\/|$)/.test(dir))
+      .slice(0, 200)
+      .map(dir => ({ name: dir ? dir.split('/').pop() : source.repo, path: dir, source: `${source.owner}/${source.repo}${dir ? '/' + dir : ''}` }));
+    return { repository: `${source.owner}/${source.repo}`, skills, truncated: !!tree.truncated };
+  }
+  remove(userId, name, project) {
+    const skill = this.list(userId, project).skills.find(item => item.name === name);
+    const removable = skill && (skill.scope === 'user' || (skill.scope === 'project' && skill.origin === 'installed' && skill.location === '.zaalis/skills'));
+    if (!removable) throw error('Skill personnelle introuvable.', 404);
+    const dir = skill.directory;
     if (fs.lstatSync(dir).isSymbolicLink() || fs.existsSync(path.join(dir, '.zaalis-managed'))) throw error('Suppression refusée.');
     fs.rmSync(dir, { recursive: true, force: true });
     const disabled = new Set(this.disabled(userId)); disabled.delete(name); this.writeDisabled(userId, disabled);
@@ -179,9 +408,9 @@ class SkillsStore {
   list(userId, project) {
     this.ensure(userId);
     const disabled = new Set(this.disabled(userId)), skills = new Map();
-    const roots = [[path.join(this.directory(userId), 'skills'), 'user'], ...(project ? [[path.join(project, '.zaalis', 'skills'), 'project']] : [])];
+    const roots = [...externalRoots(), [path.join(this.directory(userId), 'skills'), 'user', 'personnel'], ...projectRoots(project)];
     const warnings = [];
-    for (const [root, scope] of roots) {
+    for (const [root, scope, location] of roots) {
       try {
         if (!safeDirectory(root)) continue;
         for (const entry of fs.readdirSync(root, { withFileTypes: true }).slice(0, 128)) {
@@ -194,10 +423,13 @@ class SkillsStore {
           const meta = metadata(instructions, entry.name);
           if (!validName(meta.name)) { warnings.push(`Nom invalide : ${entry.name}`); continue; }
           // Built-in workflow cannot be shadowed by an untrusted project file.
-          if (RESERVED.has(meta.name) && scope === 'project') { warnings.push(`La skill projet ${meta.name} masque un nom réservé et a été ignorée.`); continue; }
-          skills.set(meta.name, { ...meta, scope: RESERVED.has(meta.name) ? 'builtin' : scope, enabled: !disabled.has(meta.name), instructions, folder: entry.name });
+          if (RESERVED.has(meta.name) && scope !== 'user') { warnings.push(`La skill ${meta.name} (${location}) masque un nom réservé et a été ignorée.`); continue; }
+          let source = null;
+          try { const sourceFile = path.join(root, entry.name, SOURCE_FILE); if (fs.existsSync(sourceFile)) source = JSON.parse(fs.readFileSync(sourceFile, 'utf8')); } catch {}
+          const origin = source ? 'installed' : meta.origin;
+          skills.set(meta.name, { ...meta, origin, source: source && source.source || null, location, directory: path.join(root, entry.name), scope: RESERVED.has(meta.name) ? 'builtin' : scope, enabled: !disabled.has(meta.name), instructions, folder: entry.name });
         }
-      } catch (e) { if (scope === 'user') throw e; warnings.push(e.message); }
+      } catch (e) { if (scope === 'user') throw e; if (scope !== 'external') warnings.push(e.message); }
     }
     return { skills: [...skills.values()].sort((a,b) => a.name.localeCompare(b.name)), warnings };
   }

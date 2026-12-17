@@ -29,10 +29,13 @@
             const toggle = document.createElement('input'); toggle.type = 'checkbox'; toggle.checked = skill.enabled;
             toggle.setAttribute('aria-label', t('Activer ', 'Enable ') + skill.name);
             label.append(toggle, element('span', 'skill-name', skill.name));
-            const scope = skill.scope === 'builtin' ? t('Intégrée', 'Built in') : skill.scope === 'project' ? t('Projet', 'Project')
+            const scope = skill.scope === 'builtin' ? t('Intégrée', 'Built in') : skill.scope === 'external' ? (skill.location || t('Externe', 'External'))
+                : skill.scope === 'project' ? t('Projet', 'Project') + (skill.location && skill.location !== '.zaalis/skills' ? ` · ${skill.location}` : '')
+                : skill.origin === 'installed' ? t('Installée', 'Installed')
                 : skill.origin === 'agent' ? t('Proposée par l’IA', 'Proposed by AI') : skill.origin === 'draft' ? t('Brouillon automatique', 'Automatic draft') : t('Personnelle', 'Personal');
             head.append(label, element('span', 'skill-scope' + (skill.scope === 'user' && skill.origin !== 'user' ? ' skill-scope-ai' : ''), scope));
             row.append(head, element('p', 'form-hint', skill.description));
+            if (skill.source) { const source = element('p', 'form-hint skill-source', t('Source : ', 'Source: ') + skill.source); row.append(source); }
             const details = document.createElement('details'); details.append(element('summary', '', t('Voir les instructions', 'View instructions')), element('pre', 'skill-instructions', skill.instructions));
             row.append(details);
             const use = element('button', 'btn btn-ghost', t('Utiliser', 'Use')); use.type = 'button'; use.disabled = !skill.enabled;
@@ -43,11 +46,11 @@
                 const input = $id('chat-input'); input.value = skill.name === 'revers' ? '/revers ' : `/skill ${skill.name} `; input.dispatchEvent(new Event('input')); input.focus();
             });
             row.append(use);
-            if (skill.scope === 'user' && skill.origin !== 'user') {
+            if ((skill.scope === 'user' && skill.origin !== 'user') || (skill.scope === 'project' && skill.origin === 'installed' && skill.location === '.zaalis/skills')) {
                 const remove = element('button', 'btn btn-ghost', t('Supprimer', 'Delete')); remove.type = 'button';
                 remove.addEventListener('click', async () => {
                     remove.disabled = true;
-                    try { await api('/api/skills/' + encodeURIComponent(skill.name), { method: 'DELETE' }); await refresh(); }
+                    try { await api('/api/skills/' + encodeURIComponent(skill.name) + rootQuery(), { method: 'DELETE' }); await refresh(); }
                     catch (e) { status(e.message, true); remove.disabled = false; }
                 });
                 row.append(remove);
@@ -124,6 +127,64 @@
         catch (e) { await access(); $id('cyber-status').textContent = e.message; }
         finally { select.disabled = false; }
     });
+    // Install from GitHub, a link or a folder; the catalog fills the field.
+    async function install(source, scope) {
+        const button = $id('skills-install-btn');
+        source = String(source || '').trim();
+        if (!source) { status(t('Indiquez un dépôt GitHub, une URL ou un dossier.', 'Enter a GitHub repository, a URL or a folder.'), true); return null; }
+        if (button) button.disabled = true;
+        status(t('Installation en cours…', 'Installing…'));
+        try {
+            const query = state.projectRoot ? { root: state.projectRoot } : {};
+            const data = await api('/api/skills/install', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ source, scope: scope || $id('skills-install-scope')?.value || 'user', ...query }) });
+            await refresh();
+            const names = data.installed.map(item => `${item.name} (${item.files} ${t('fichiers', 'files')})`).join(', ');
+            status(t('Installée : ', 'Installed: ') + names);
+            if ($id('skills-install-source')) $id('skills-install-source').value = '';
+            return data.installed;
+        } catch (e) { status(e.message, true); return null; }
+        finally { if (button) button.disabled = false; }
+    }
+    function catalogCard(entry, installedNames) {
+        const card = element('div', 'skills-catalog-card');
+        const title = element('strong', '', entry.name);
+        const desc = element('span', 'form-hint', entry.description || entry.source);
+        const done = installedNames.has(entry.name);
+        const button = element('button', 'btn btn-ghost', done ? t('Installée', 'Installed') : t('Installer', 'Install'));
+        button.type = 'button'; button.disabled = done;
+        button.addEventListener('click', async () => { button.disabled = true; const ok = await install(entry.source); button.textContent = ok ? t('Installée', 'Installed') : t('Installer', 'Install'); button.disabled = !!ok; });
+        card.append(title, desc, button);
+        return card;
+    }
+    let catalogLoaded = false;
+    async function loadCatalog() {
+        if (catalogLoaded) return;
+        catalogLoaded = true;
+        const box = $id('skills-catalog-featured'); if (!box) return;
+        box.replaceChildren(element('p', 'form-hint', t('Chargement…', 'Loading…')));
+        try {
+            const data = await api('/api/skills/catalog');
+            const names = new Set(skills.map(skill => skill.name));
+            box.replaceChildren(...data.featured.map(entry => catalogCard(entry, names)));
+            const repo = $id('skills-browse-repo');
+            if (repo && data.repositories?.length) repo.placeholder = t('Parcourir un dépôt : ', 'Browse a repository: ') + data.repositories.map(item => item.repo).join(', ');
+        } catch (e) { catalogLoaded = false; box.replaceChildren(element('p', 'form-hint', e.message)); }
+    }
+    async function browse() {
+        const repo = ($id('skills-browse-repo')?.value || '').trim();
+        const box = $id('skills-catalog-repo'); if (!box || !repo) return;
+        box.replaceChildren(element('p', 'form-hint', t('Lecture du dépôt…', 'Reading the repository…')));
+        try {
+            const data = await api('/api/skills/catalog?repo=' + encodeURIComponent(repo));
+            const names = new Set(skills.map(skill => skill.name));
+            box.replaceChildren(...(data.skills.length ? data.skills.map(entry => catalogCard({ ...entry, description: entry.path || data.repository }, names)) : [element('p', 'form-hint', t('Aucune skill dans ce dépôt.', 'No skills in this repository.'))]));
+        } catch (e) { box.replaceChildren(element('p', 'form-hint', e.message)); }
+    }
+    $id('skills-install-btn')?.addEventListener('click', () => install($id('skills-install-source')?.value));
+    $id('skills-install-source')?.addEventListener('keydown', event => { if (event.key === 'Enter') { event.preventDefault(); install(event.target.value); } });
+    $id('skills-catalog')?.addEventListener('toggle', event => { if (event.target.open) loadCatalog(); });
+    $id('skills-browse-btn')?.addEventListener('click', browse);
+    $id('skills-browse-repo')?.addEventListener('keydown', event => { if (event.key === 'Enter') { event.preventDefault(); browse(); } });
     document.addEventListener('zaalis-language-changed', () => { render(); access(); });
-    window.ZaalisSkills = { open, refresh, access, options, get loading() { return loading; } };
+    window.ZaalisSkills = { open, refresh, access, options, install, get list() { return skills; }, get loading() { return loading; } };
 })();

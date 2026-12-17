@@ -11,7 +11,7 @@ const sameRoot = (a, b) => Boolean(a && b && canonical(a) === canonical(b));
 
 // The Rust workspace token already identifies this agent, account and sandbox.
 // A tool body cannot change their root or account by supplying extra fields.
-function workspaceServiceAction(context, body, { memory, conversations, tasks, skills, pentest }) {
+function workspaceServiceAction(context, body, { memory, conversations, tasks, skills, pentest, githubToken }) {
   const user = context.user.id, input = body.input || {}, root = context.projectRoot || context.root;
   // An isolated sub-agent works in a copy; engagement data belongs to the
   // project the user opened.
@@ -58,6 +58,12 @@ function workspaceServiceAction(context, body, { memory, conversations, tasks, s
     if (input.action === 'propose') {
       const result = skills.propose(user, input);
       return { summary: result.status === 'active' ? `Skill ${result.name} enregistrée et active.` : `Skill ${result.name} proposée : l’utilisateur l’activera dans Paramètres → Skills.`, skill: result };
+    }
+    if (input.action === 'catalog') return Promise.resolve(skills.catalog(input.repo ? String(input.repo) : '', { token: githubToken })).then(result => ({ summary: 'Catalogue de skills.', ...result }));
+    if (input.action === 'install') {
+      const scope = input.scope === 'project' ? 'project' : 'user';
+      return skills.install(user, input.source || input.repo || input.url, { project: projectRoot, scope, token: githubToken })
+        .then(installed => ({ summary: `Skill(s) installée(s) : ${installed.map(item => item.name).join(', ')}. Disponible(s) avec l'outil skill dès le prochain tour.`, installed }));
     }
     throw Object.assign(new Error('Action skills inconnue.'), { status: 400 });
   }

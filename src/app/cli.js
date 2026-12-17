@@ -17,6 +17,7 @@ const { createStreamState } = require('../cli/stream-state');
 const { createConversationClient } = require('../cli/conversations');
 const { createConversationController } = require('../cli/conversation-commands');
 const { workspaceCommand } = require('../cli/workspace-commands');
+const { createExtraCommands } = require('../cli/extra-commands');
 const http = require('http');
 const fs = require('fs');
 const os = require('os');
@@ -1094,6 +1095,7 @@ async function sendChat(message, hooks = {}) {
     config: runtimeConfig,
     history: history.slice(-24),
     reasoningLevel: currentEffort().level,
+    addDirs: extraCommands.extraDirs(),
     stream: true,
   };
   const onEvent = event => {
@@ -1341,8 +1343,6 @@ const SLASH = [
   { name: 'agents', category: 'project', desc: 'agents disponibles' },
   { name: 'cwd', category: 'project', desc: 'dossier courant' },
   { name: 'think', category: 'misc', desc: 'deplier la derniere reflexion' },
-  { name: 'branch', category: 'soon', desc: 'gestion des branches', stub: true },
-  { name: 'pr-comments', category: 'soon', desc: 'commentaires de PR', stub: true },
   { name: 'session', category: 'project', desc: 'lister les conversations partagées' },
   { name: 'sessions', category: 'project', desc: 'lister ou rechercher les conversations', args: true },
   { name: 'fork', category: 'project', desc: 'forker la conversation active', args: true },
@@ -1351,15 +1351,23 @@ const SLASH = [
   { name: 'delete', category: 'project', desc: 'supprimer la conversation avec son identifiant', args: true },
   { name: 'tools', category: 'tools', desc: 'chercher un outil ou describe <nom>', args: true },
   { name: 'tasks', category: 'project', desc: 'list, create, run, cancel, pause, enable, delete', args: true },
-  { name: 'skills', category: 'soon', desc: 'competences disponibles', stub: true },
-  { name: 'mcp', category: 'soon', desc: 'serveurs MCP', stub: true },
-  { name: 'theme', category: 'soon', desc: 'theme du CLI', stub: true },
-  { name: 'keybindings', category: 'soon', desc: 'raccourcis clavier', stub: true },
-  { name: 'vim', category: 'soon', desc: 'mode Vim', stub: true },
-  { name: 'voice', category: 'soon', desc: 'commandes vocales', stub: true },
   { name: 'exit', category: 'general', desc: 'quitter' },
   { name: 'quit', category: 'general', desc: 'quitter' },
 ];
+
+// /mcp, /skills, /rewind, /commit… share the server routes used by the IDE.
+const extraCommands = createExtraCommands({
+  request: (method, pathname, body) => authed(method, pathname, body),
+  projectRoot: () => projectRoot(),
+  get session() { return session; },
+  saveSession: (value) => saveSession(value),
+  confirmAction: (desc, detail) => confirmAction(desc, detail),
+  out: (text) => console.log(text),
+  color: { bold, dim, green, brand, yellow },
+});
+SLASH.splice(SLASH.findIndex((c) => c.name === 'exit'), 0, ...extraCommands.specs);
+// Custom commands (.md files) and MCP prompts, loaded from the server.
+const allSlash = () => [...SLASH, ...extraCommands.dynamicList().filter((d) => !SLASH.some((c) => c.name === d.name))];
 
 // Last reasoning text from the model, kept folded — `/think` expands it.
 let lastThinking = '';
@@ -1437,20 +1445,21 @@ function printHelp() {
     context: 'Contexte',
     mode: 'Mode',
     project: 'Projet',
+    git: 'Git',
     misc: 'Divers',
-    soon: 'Bientot',
+    custom: 'Commandes personnalisees',
+    mcp: 'Prompts MCP',
   };
-  const order = ['general', 'tools', 'review', 'context', 'mode', 'project', 'misc', 'soon'];
+  const order = ['general', 'tools', 'git', 'review', 'context', 'mode', 'project', 'misc', 'custom', 'mcp'];
   console.log('');
   console.log(bold(' Commandes slash'));
   for (const cat of order) {
-    const items = SLASH.filter((c) => c.category === cat);
+    const items = allSlash().filter((c) => c.category === cat);
     if (!items.length) continue;
     console.log('\n' + dim(labels[cat] || cat));
     for (const c of items) {
       const usage = c.usage ? ' ' + c.usage : '';
-      const soon = c.stub ? dim('  (bientot)') : '';
-      console.log(`  ${('/' + c.name + usage).padEnd(34)} ${c.desc}${soon}`);
+      console.log(`  ${('/' + c.name + usage).padEnd(34)} ${c.desc}`);
     }
   }
   console.log('');
@@ -1566,8 +1575,13 @@ async function runSlashCommand(ev, me) {
   const name = (ev.name || '').toLowerCase();
   const arg = (ev.arg || '').trim();
   const spec = SLASH.find((c) => c.name === name);
-  if (!spec) { console.log(brand('✗ ') + `Commande inconnue : /${name}`); return; }
-  if (spec.stub) { console.log(dim(`/${name} n est pas encore disponible dans le CLI.`)); return; }
+  if (!spec) {
+    // A custom command or an MCP prompt: the server expands it, send as chat.
+    const known = await extraCommands.refresh(true).catch(() => []);
+    if (known.some((c) => c.name === name)) return { chat: ev.raw || `/${name} ${arg}`.trim() };
+    console.log(brand('✗ ') + `Commande inconnue : /${name}`); return;
+  }
+  if (await extraCommands.run(name, arg, { history, permission: currentPermission().id })) return;
 
   if (['session','sessions','resume','fork','rename','archive','delete'].includes(name)) { await conversationCommand(name, arg); return; }
   if (['tools','tasks','knowledge'].includes(name)) {
@@ -1847,7 +1861,7 @@ function wrapAnsi(str, width) {
 function menuMatches() {
   if (!inBuf.startsWith('/') || inBuf.slice(1).includes(' ')) return [];
   const q = inBuf.slice(1).toLowerCase();
-  return SLASH.filter((c) => c.name.startsWith(q));
+  return allSlash().filter((c) => c.name.startsWith(q));
 }
 
 // Accept the highlighted slash-command suggestion into the buffer (name + a
@@ -2328,7 +2342,8 @@ async function repl(opts = {}) {
       catch (error) { emit('✗ ' + error.message); }
       inputMode = 'normal';
       if (action === 'exit') { bye(); process.exit(0); }
-      continue;
+      if (!(action && action.chat)) continue;
+      ev = { kind: 'chat', text: action.chat, raw: ev.raw };
     }
     // The submitted text is now part of the transcript; while the answer is
     // generated, the live input box is locked and must stay empty.
@@ -2479,6 +2494,13 @@ function readStdin() {
 }
 
 async function oneShot(message) {
+  // `zaalis -p "/mcp list"`: a slash command runs here, without the REPL.
+  const parsed = /^\/[\w.:-]+/.test(message.trim()) ? parseInput(message) : null;
+  if (parsed && parsed.kind === 'command') {
+    const action = await runSlashCommand(parsed, null);
+    if (!(action && action.chat)) return;
+    message = action.chat;
+  }
   let wroteText = false;
   const res = await sendChat(message, { onDelta: delta => {
     if (delta.kind === 'text') { process.stdout.write(delta.delta); wroteText = true; }
@@ -2639,11 +2661,12 @@ async function main() {
 
   // Work out whether this is a one-shot or the interactive REPL.
   const lifecycleCommands = ['sessions','resume','fork','rename','archive','delete'];
-  const subcommand = ['models','pull','connect','memory','knowledge','tools','tasks',...lifecycleCommands].includes(cmd);
+  const extraNames = extraCommands.specs.map((c) => c.name);
+  const subcommand = ['models','pull','connect','memory','knowledge','tools','tasks',...lifecycleCommands,...extraNames].includes(cmd);
   let message = '';
   if (cmd === '-p' || cmd === '--print') message = argv.slice(1).join(' ');
   else if (cmd && !cmd.startsWith('-') && !subcommand) message = argv.join(' ');
-  if (!message && !process.stdin.isTTY) message = await readStdin();
+  if (!message && !subcommand && !process.stdin.isTTY) message = await readStdin();
 
   const interactive = !message && !subcommand && process.stdin.isTTY;
 
@@ -2663,6 +2686,11 @@ async function main() {
     return;
   }
   if (['tools','tasks','knowledge'].includes(cmd)) { printBlock(cmd, JSON.stringify(await workspaceCommand(cmd, argv.slice(1).join(' '), { request: authed, root: projectRoot(), model: session.model, submodel: session.submodel }), null, 2)); return; }
+  if (extraNames.includes(cmd)) {
+    try { await extraCommands.run(cmd, argv.slice(1).join(' '), { history, permission: currentPermission().id }); }
+    catch (error) { console.error(brand('✗ ') + error.message); process.exit(1); }
+    return;
+  }
   if (cmd === 'models') { await listModels(); return; }
   if (cmd === 'pull') {
     const name = argv.slice(1).join(' ');

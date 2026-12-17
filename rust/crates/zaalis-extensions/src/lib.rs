@@ -46,6 +46,7 @@ impl ExtensionRuntime {
             runtime.register(tool)?;
         }
         runtime.register(mcp::McpTool::new(Arc::clone(&self.mcp)))?;
+        runtime.register(mcp::McpContextTool::new(Arc::clone(&self.mcp)))?;
         runtime.register(skills::SkillTool::new(Arc::clone(&self.skills)))?;
         if let Some(tool) = browser::BrowserTool::from_env()? {
             runtime.register(tool)?;

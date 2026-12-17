@@ -17,3 +17,13 @@
 @media(max-width:480px){.skills-toolbar>*{width:100%}.skill-row{padding:12px}}
 .skills-options{display:flex;flex-direction:column;gap:6px;margin:10px 0}
 .skill-scope-ai{color:var(--accent)}
+.skills-install{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin:14px 0 6px}
+.skills-install input[type=text]{flex:1;min-width:220px}
+.skills-install select{min-width:180px}
+.skills-catalog{margin:8px 0 14px;border:1px solid var(--border);border-radius:10px;padding:8px 12px}
+.skills-catalog>summary{cursor:pointer;font-weight:600;padding:4px 0}
+.skills-catalog-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(210px,1fr));gap:8px;margin:10px 0}
+.skills-catalog-card{display:flex;flex-direction:column;gap:6px;padding:10px;border-radius:8px;background:var(--bg-1);border:1px solid var(--border)}
+.skills-catalog-card .form-hint{margin:0;font-size:12px;flex:1}
+.skills-catalog-card .btn{align-self:flex-start}
+.skill-source{font-size:11px;opacity:.75;word-break:break-all;margin:2px 0 6px}

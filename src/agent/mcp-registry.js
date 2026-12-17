@@ -80,7 +80,9 @@ function normaliseServer(value) {
     return stdio ? { ...common, transport: 'stdio', ...stdio } : null;
   }
   const endpoint = parseEndpoint(src.endpoint || src.url);
-  return endpoint ? { ...common, transport: 'http', endpoint: endpoint.toString() } : null;
+  // A client id registered by hand, for servers without dynamic registration.
+  const oauthClientId = plainText(src.oauthClientId, 200) ? src.oauthClientId.trim() : '';
+  return endpoint ? { ...common, transport: 'http', endpoint: endpoint.toString(), ...(oauthClientId ? { oauthClientId } : {}) } : null;
 }
 
 // ---------------------------------------------------------------------------
@@ -174,7 +176,14 @@ async function request(server, payload, sessionId, timeoutMs = DEFAULT_TIMEOUT_M
     if (error && (error.name === 'TimeoutError' || error.name === 'AbortError')) throw new Error('Le serveur MCP ne répond pas (délai dépassé) : cette adresse ne parle pas le protocole MCP en HTTP.');
     throw new Error('Serveur MCP injoignable à cette adresse.');
   });
-  const text = await response.text(); const data = parseResponse(response, text);
+  // 401 means the server wants an OAuth login: the caller reads where from
+  // the WWW-Authenticate header and starts the flow.
+  if (response.status === 401 || (response.status === 403 && /invalid_token|insufficient_scope/i.test(response.headers.get('www-authenticate') || ''))) {
+    await response.text().catch(() => '');
+    throw Object.assign(new Error('Ce serveur MCP demande une connexion (OAuth) : cliquez sur « Se connecter ».'), { status: 401, authRequired: true, wwwAuthenticate: response.headers.get('www-authenticate') || '' });
+  }
+  const text = await response.text(); let data;
+  try { data = parseResponse(response, text); } catch { data = null; if (response.ok) throw new Error('Réponse MCP illisible.'); }
   if (!response.ok || data?.error) throw new Error(data?.error?.message || `MCP HTTP ${response.status}`);
   return { data, sessionId: response.headers.get('mcp-session-id') || sessionId || '' };
 }
@@ -378,6 +387,40 @@ function describe(server, options) {
   });
 }
 async function tools(server, options) { return (await describe(server, options)).tools; }
+// Resources and prompts a server offers, besides its tools. A server that does
+// not implement one of them simply lists nothing for it.
+function context(server, options) {
+  return withConnection(server, options, async (client) => {
+    const caps = client.info.capabilities || {};
+    const list = async (method, key) => {
+      try { const result = await client.request(method, {}); return Array.isArray(result[key]) ? result[key].slice(0, 200) : []; } catch { return []; }
+    };
+    return {
+      resources: caps.resources ? await list('resources/list', 'resources') : [],
+      templates: caps.resources ? await list('resources/templates/list', 'resourceTemplates') : [],
+      prompts: caps.prompts ? await list('prompts/list', 'prompts') : [],
+      serverInfo: client.info.serverInfo || {},
+    };
+  });
+}
+function readResource(server, uri, options) {
+  if (typeof uri !== 'string' || !uri || uri.length > 2048) return Promise.reject(new Error('URI de ressource invalide.'));
+  return withConnection(server, options, (client) => client.request('resources/read', { uri }));
+}
+function getPrompt(server, name, args, options) {
+  if (!NAME_PATTERN.test(String(name || ''))) return Promise.reject(new Error('Nom de prompt MCP invalide.'));
+  const clean = {};
+  for (const [key, value] of Object.entries(args && typeof args === 'object' ? args : {})) if (NAME_PATTERN.test(key)) clean[key] = String(value ?? '');
+  return withConnection(server, options, (client) => client.request('prompts/get', { name: String(name), arguments: clean }));
+}
+// The text of a prompts/get result, ready to send as a chat message.
+function promptText(result) {
+  return (Array.isArray(result?.messages) ? result.messages : []).map((message) => {
+    const content = message?.content;
+    const parts = Array.isArray(content) ? content : [content];
+    return parts.map((part) => part?.type === 'text' ? part.text : part?.type === 'resource' ? (part.resource?.text || '') : '').filter(Boolean).join('\n');
+  }).filter(Boolean).join('\n\n');
+}
 function call(server, tool, args, options) {
   if (!allowed(server, tool)) return Promise.reject(new Error('Outil MCP refusé par la politique du serveur.'));
   return withConnection(server, options, async (client) => {
@@ -462,6 +505,6 @@ function buildSkill(server, info) {
 
 module.exports = {
   safeId, parseEndpoint, normaliseServer, transportOf, isBlenderPreset, resolveCommand, stdioEnv, spawnPlan,
-  connect, describe, tools, call, allowed, probe, buildSkill,
+  connect, describe, tools, call, allowed, probe, buildSkill, context, readResource, getPrompt, promptText,
   hashToolSchema, SchemaPinStore, verifyOrPin,
 };

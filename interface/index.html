@@ -6,7 +6,7 @@
     <title>zaalis IDE</title>
     <meta name="description" content="zaalis IDE - Multi-AI Development Environment">
     <link rel="stylesheet" href="base.css?v=20261218">
-    <link rel="stylesheet" href="app.css?v=20261216">
+    <link rel="stylesheet" href="app.css?v=20261219">
     <link rel="stylesheet" href="workspace.css?v=20261216">
     <link rel="stylesheet" href="collaboration.css?v=20261015.7">
     <link rel="stylesheet" href="timeline.css?v=20261119.1">
@@ -872,7 +872,21 @@
 
                 <section class="settings-card settings-pane" data-settings-pane="skills">
                     <h3>Skills</h3>
-                    <p class="form-hint">Des instructions réutilisables pour vos agents. Les skills du projet sont chargées depuis .zaalis/skills. Les imports restent dans votre bibliothèque personnelle.</p>
+                    <p class="form-hint">Des instructions réutilisables pour vos agents, avec leurs scripts et fichiers. Sont lus : votre bibliothèque personnelle, les dossiers .zaalis/skills, .claude/skills et .agents/skills du projet, et les skills déjà installées pour Claude Code ou Codex (~/.claude/skills, ~/.codex/skills, ~/.agents/skills).</p>
+                    <div class="skills-install">
+                        <input type="text" id="skills-install-source" class="compat-filter" placeholder="owner/dépôt, https://github.com/…/tree/main/skills/pdf ou lien SKILL.md" aria-label="Source de la skill à installer" spellcheck="false">
+                        <select id="skills-install-scope" aria-label="Où installer la skill"><option value="user">Bibliothèque personnelle</option><option value="project">Projet actif (.zaalis/skills)</option></select>
+                        <button class="btn btn-primary" id="skills-install-btn" type="button">Installer</button>
+                    </div>
+                    <details class="skills-catalog" id="skills-catalog">
+                        <summary>Catalogue de skills</summary>
+                        <div id="skills-catalog-featured" class="skills-catalog-grid"></div>
+                        <div class="skills-install skills-browse">
+                            <input type="text" id="skills-browse-repo" class="compat-filter" placeholder="Parcourir un dépôt : anthropics/skills, openai/skills/skills/.curated…" aria-label="Dépôt GitHub à parcourir" spellcheck="false">
+                            <button class="btn btn-ghost" id="skills-browse-btn" type="button">Parcourir</button>
+                        </div>
+                        <div id="skills-catalog-repo" class="skills-catalog-grid"></div>
+                    </details>
                     <div class="skills-toolbar">
                         <input type="search" id="skills-filter" class="compat-filter" placeholder="Rechercher une skill…" aria-label="Rechercher une skill">
                         <label class="btn btn-primary skills-import-label">Importer SKILL.md<input type="file" id="skills-import" accept=".md,text/markdown" aria-label="Importer un fichier SKILL.md"></label>
@@ -947,11 +961,12 @@
                     <div class="mcp-personal-toolbar">
                         <h3>MCP personnels</h3>
                         <div class="mcp-personal-actions">
+                            <button class="btn btn-ghost mcp-action-btn" id="mcp-directory-btn" type="button">Annuaire MCP</button>
                             <button class="btn btn-ghost mcp-action-btn" id="mcp-import-config" type="button">Importer une config</button>
                             <button class="btn btn-primary mcp-action-btn" id="mcp-add-personal" type="button">Ajouter</button>
                         </div>
                     </div>
-                    <p class="form-hint">Connectez vos serveurs MCP comme dans Codex ou Claude : un programme local (stdio — <code>npx …</code>, <code>uvx …</code>) ou une URL Streamable HTTP (HTTPS requis sauf pour un serveur local, jeton optionnel). Importez un fichier JSON compatible ou ajoutez-les à la main, puis testez la connexion.</p>
+                    <p class="form-hint">Connectez vos serveurs MCP comme dans Codex ou Claude : un programme local (stdio — <code>npx …</code>, <code>uvx …</code>) ou une URL Streamable HTTP (HTTPS requis sauf pour un serveur local, jeton optionnel). Ouvrez l’annuaire pour ajouter en un clic un serveur connu ou un serveur du registre officiel MCP ; les services comme Notion, Linear ou Sentry se connectent avec « Se connecter » (OAuth, dans votre navigateur). Vous pouvez aussi importer un fichier JSON compatible ou les ajouter à la main.</p>
                     <input id="mcp-config-file" type="file" accept="application/json,.json" hidden>
                     <div id="mcp-personal-list" class="mcp-server-list" aria-live="polite"></div>
                 </section>
@@ -1558,15 +1573,17 @@
 <script src="script/locale.js?v=1.0.17" defer></script>
 <script src="script/ui.js?v=1.0.17" defer></script>
 <script src="script/commands.js?v=20261218" defer></script>
+<script src="script/commands-extra.js?v=20261219" defer></script>
 <script src="script/timeline.js?v=20261119.1" defer></script>
 <script src="script/collaboration-ui.js?v=20261015.7" defer></script>
 <script src="script/pending-queue.js?v=1.0.17" defer></script>
 <script src="script/clarification.js?v=20261015.7" defer></script>
 <script src="script/markdown-tables.js?v=20261015.7" defer></script>
-<script src="script/ai.js?v=1.0.17-20261218" defer></script>
+<script src="script/ai.js?v=1.0.17-20261219" defer></script>
 <script src="script/remote.js?v=20261015.7" defer></script>
 <script src="script/ui-foundation.js?v=20261015.7" defer></script>
-<script src="script/main.js?v=20261217" defer></script>
+<script src="script/main.js?v=20261219" defer></script>
+<script src="script/mcp-directory.js?v=20261219" defer></script>
 <script src="catalog.js?v=20261216" defer></script>
 <script src="script/agent-catalog.js?v=20261217" defer></script>
 <link rel="stylesheet" href="vendor/xterm/xterm.css">
@@ -1604,8 +1621,8 @@
 <script src="script/project-actions.js?v=20261015.7" defer></script>
 <script src="script/shell-layout.js?v=20261216" defer></script>
 <script src="script/ui-accessibility.js?v=20261015.7" defer></script>
-<link rel="stylesheet" href="skills.css?v=20261113.1">
-<script src="script/skills.js?v=20261112.1" defer></script>
+<link rel="stylesheet" href="skills.css?v=20261219">
+<script src="script/skills.js?v=20261219" defer></script>
 <link rel="stylesheet" href="chat-simple.css?v=20261112.1">
 <script src="script/chat-simple.js?v=20261110.1" defer></script>
 <link rel="stylesheet" href="glyphes-launcher.css?v=20261122.1">
