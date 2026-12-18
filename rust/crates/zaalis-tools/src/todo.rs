@@ -27,6 +27,8 @@ enum TodoStatus {
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Input {
+    #[serde(default, rename = "title")]
+    _title: Option<String>,
     #[serde(default)]
     items: Option<Vec<TodoItem>>,
 }
@@ -45,8 +47,8 @@ impl Tool for TodoTool {
     fn definition(&self) -> ToolDefinition {
         ToolDefinition {
             name: "todo".into(),
-            description: "Lire ou remplacer la liste de travail structuree. Un seul item peut etre in_progress.".into(),
-            input_schema: json!({"type":"object","properties":{"items":{"type":"array","maxItems":100,"items":{"type":"object","properties":{"id":{"type":"string"},"text":{"type":"string"},"status":{"type":"string","enum":["pending","in_progress","completed"]}},"required":["id","text","status"],"additionalProperties":false}}},"additionalProperties":false}),
+            description: "Travaux complexes uniquement (au moins trois étapes). Remplacer toute la liste avec items et un titre court facultatif. Un seul item in_progress. Sans items, lire la liste.".into(),
+            input_schema: json!({"type":"object","properties":{"title":{"type":"string"},"items":{"type":"array","maxItems":100,"items":{"type":"object","properties":{"id":{"type":"string"},"text":{"type":"string"},"status":{"type":"string","enum":["pending","in_progress","completed"]}},"required":["id","text","status"],"additionalProperties":false}}},"additionalProperties":false}),
         }
     }
 
@@ -130,7 +132,7 @@ mod tests {
                 crate::ToolInvocation {
                     call_id: zaalis_core::ToolCallId::new(),
                     name: "todo".into(),
-                    input: json!({"items":[{"id":"1","text":"test","status":"in_progress"}]}),
+                    input: json!({"title":"Vérifier le projet","items":[{"id":"1","text":"test","status":"in_progress"}]}),
                 },
                 context,
                 CancellationToken::new(),

@@ -273,6 +273,10 @@ $$('.ai-tab').forEach(tab => {
 //  CLEAR TERMINAL
 // ==========================================================
 $('#clear-terminal').addEventListener('click', () => {
+    if (chatAbort || agentTaskRunning) {
+        toast(uiText('Arrêtez la tâche en cours avant d’effacer la conversation.'));
+        return;
+    }
     const lang = state.language || 'fr';
     $('#chat-messages').innerHTML = '';
     $('#agents-log').innerHTML = '';
@@ -937,7 +941,9 @@ async function sendChat(input) {
     saveConversation('chat');
     const activeConversation = state.conversations.find(conv => conv.id === state.currentConvId);
     // One message holds the whole turn, in order: text, actions, file changes.
-    const timeline = window.ZaalisTimeline.create($('#chat-messages'), { label: modelLabel });
+    const timeline = window.ZaalisTimeline.create($('#chat-messages'), {
+        label: modelLabel, checkpoint: () => saveConversation('chat')
+    });
     const body = timeline.body;
     if (isMaxReasoning()) body.classList.add('max-reasoning-text');
 
@@ -1032,7 +1038,7 @@ async function sendChat(input) {
         retry.addEventListener('click', () => { if (!chatAbort) { retry.remove(); sendChat(draft); } });
         body.append(retry);
     }
-    saveConversation();
+    saveConversation('chat', true);
     const measuredConversation = state.conversations.find(conv => conv.id === state.currentConvId);
     if (measuredConversation && state.contextMeasured && measuredConversation.contextTokens !== state.contextTokens) {
         measuredConversation.contextTokens = state.contextTokens;
@@ -1784,7 +1790,9 @@ async function sendRustAgentTeam(task, taskDraft, activeAgents, labels) {
     addMsg($('#agents-log'), 'user', lang === 'en' ? 'You' : 'Vous', task + (names.length ? `\n📎 ${names.join(', ')}` : ''));
     saveConversation('agents');
     const workers = activeAgents.filter(agent => agent !== lead);
-    const timeline = window.ZaalisTimeline.create($('#agents-log'), { label: teamMemberName(labels, lead) });
+    const timeline = window.ZaalisTimeline.create($('#agents-log'), {
+        label: teamMemberName(labels, lead), checkpoint: () => saveConversation('agents')
+    });
     const byId = new Map();
     let interrupted = false;
     const data = await readAgentEventStream(response, (event) => {
@@ -1810,12 +1818,12 @@ async function sendRustAgentTeam(task, taskDraft, activeAgents, labels) {
                 }
             }
         }
-    });
-    if (data.workspaceSelection) await applyWorkspaceSelection(data.workspaceSelection, state.agentConversations.find(conv => conv.id === state.currentAgentConvId));
+    }).catch(error => ({ error: error.name === 'AbortError' ? uiText('Interrompu.') : error.message }));
     if (data.error) timeline.fail(data.error);
     else timeline.finish(data);
     followScroll($('#agents-log'));
-    saveConversation('agents');
+    saveConversation('agents', true);
+    if (data.workspaceSelection) await applyWorkspaceSelection(data.workspaceSelection, state.agentConversations.find(conv => conv.id === state.currentAgentConvId));
     return { completed: !data.error && !interrupted };
 }
 
@@ -2183,7 +2191,7 @@ function safeSavedHTML(html) {
     return template.innerHTML;
 }
 
-function saveConversation(kind = 'chat') {
+function saveConversation(kind = 'chat', immediate = false) {
     const cfg = HIST[kind];
     const data = [];
     $(cfg.container).querySelectorAll('.msg').forEach(m => {
@@ -2191,10 +2199,17 @@ function saveConversation(kind = 'chat') {
         const body = m.querySelector('.msg-body');
         const img = body && body.querySelector('.generated-image');
         if (body?.classList.contains('remote-running')) return; // live status, not history
+        // Checkpoint only complete Markdown segments. Live actions, timers and
+        // unfinished code fences must never be restored as a running turn.
+        if (body?.classList.contains('tl-running')) {
+            const text = body.dataset.markdownSource;
+            if (text) data.push({ label: label?.textContent, type: 'ai', text, markdown: text, interrupted: true });
+            return;
+        }
         const entry = {
             label: label ? label.textContent : null,
             // A timeline's text is its reply, not the labels of its action lines.
-            text: body ? (body.classList.contains('tl-body') && body.dataset.markdownSource ? body.dataset.markdownSource : body.textContent) : '',
+            text: body ? (body.dataset.markdownSource ?? body.textContent) : '',
             type: m.classList.contains('msg-system') ? 'system' : m.classList.contains('msg-user') ? 'user' : 'ai'
         };
         if (m.dataset.remoteId) entry.remoteId = m.dataset.remoteId;
@@ -2202,7 +2217,11 @@ function saveConversation(kind = 'chat') {
         if (classes.length) entry.bodyClasses = classes;
         if (body?.classList.contains('live-agent-body')) entry.activity = true;
         if (body?.dataset.markdownSource) entry.markdown = body.dataset.markdownSource;
-        if (shouldPersistRichHTML(body, entry)) entry.html = body.innerHTML;
+        if (shouldPersistRichHTML(body, entry)) {
+            const snapshot = body.querySelector('.collab-retry') ? body.cloneNode(true) : body;
+            if (snapshot !== body) snapshot.querySelectorAll('.collab-retry').forEach(button => button.remove());
+            entry.html = snapshot.innerHTML;
+        }
         // Persist generated images so they survive a reload of the conversation.
         if (img) entry.image = { url: img.getAttribute('src'), alt: img.getAttribute('alt') || '' };
         data.push(entry);
@@ -2255,7 +2274,7 @@ function saveConversation(kind = 'chat') {
     }
 
     window.ZaalisWorkspace?.flushConversation(kind);
-    persistChats(kind);
+    persistChats(kind, immediate);
     renderHistory();
 }
 
@@ -2265,10 +2284,10 @@ const _chatSnap = { chat: '', agents: '' };
 
 // Save a kind's conversations to the server (debounced, per kind).
 const _persistTimers = {};
-function persistChats(kind = 'chat') {
+function persistChats(kind = 'chat', immediate = false) {
     const cfg = HIST[kind];
     clearTimeout(_persistTimers[kind]);
-    _persistTimers[kind] = setTimeout(() => {
+    const write = () => {
         // Our own write becomes the next expected server state — don't let the
         // live sync treat it as an external change and re-render needlessly.
         _chatSnap[kind] = JSON.stringify(state[cfg.store] || []);
@@ -2277,7 +2296,10 @@ function persistChats(kind = 'chat') {
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ kind, conversations: state[cfg.store] })
         }).catch(() => {});
-    }, 400);
+    };
+    // Send the terminal state before the user can close during the debounce.
+    if (immediate) write();
+    else _persistTimers[kind] = setTimeout(write, 400);
 }
 
 // Load both histories (chat + agents) from the server.
@@ -2372,6 +2394,8 @@ async function loadConversation(kind, id) {
         if (hasRichHtml && body.querySelector('.tl-flow')) {
             body.classList.add('tl-body');
             body.closest('.msg').classList.add('tl-msg');
+            const duration = body.querySelector('.tl-head-text');
+            if (duration) duration.textContent = duration.textContent.replace(/^(A travaillé pendant |Worked for )/, '');
         } else if (m.activity || body.querySelector('.live-agent-activity')) {
             body.classList.add('live-agent-body');
             body.closest('.msg').classList.add('live-agent-msg');
@@ -2384,6 +2408,12 @@ async function loadConversation(kind, id) {
                 body.classList.add('live-agent-body');
                 body.closest('.msg').classList.add('live-agent-msg');
             } else body.innerHTML = formatAIResponse(m.markdown || m.text || '');
+        }
+        if (m.interrupted && m.type === 'ai') {
+            const notice = document.createElement('div');
+            notice.className = 'tl-error';
+            notice.textContent = state.language === 'en' ? 'Interrupted.' : 'Interrompu.';
+            body.append(notice);
         }
         (Array.isArray(m.bodyClasses) ? m.bodyClasses : []).forEach((cls) => {
             if (PERSISTED_MSG_CLASSES.includes(cls)) body.classList.add(cls);

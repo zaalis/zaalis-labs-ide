@@ -93,7 +93,7 @@
         const s = Math.max(0, Math.round(ms / 1000));
         if (s < 60) return `${s} s`;
         const m = Math.floor(s / 60), rest = s % 60;
-        return rest ? `${m} min ${rest} s` : `${m} min`;
+        return rest ? `${m} min ${rest}s` : `${m} min`;
     }
     // Unified diff -> colored lines (bounded, for large rewrites).
     function diffHTML(diff) {
@@ -155,6 +155,50 @@
             + '</div>';
     }
 
+    // A sibling of the scroll viewport, never part of a saved message.
+    function workPlan(container, head) {
+        const panel = document.createElement('section');
+        panel.className = 'tl-plan';
+        panel.innerHTML = '<header><strong></strong><time></time></header><ol aria-live="polite"></ol>';
+        const title = panel.querySelector('strong'), list = panel.querySelector('ol');
+        const timer = panel.querySelector('time');
+        let shown = false;
+        const hide = () => {
+            panel.remove();
+            head.parentElement.hidden = false;
+        };
+        function update(items, summary) {
+            if (!Array.isArray(items) || (!shown && items.length < 3) || items.every(item => item.status === 'completed')) {
+                hide();
+                return;
+            }
+            shown = true;
+            if (typeof summary === 'string' && summary.trim()) title.textContent = summary.trim();
+            if (!title.textContent) title.textContent = L('Étapes du travail', 'Work plan');
+            list.replaceChildren(...items.map(item => {
+                const row = document.createElement('li');
+                row.dataset.status = item.status;
+                const mark = document.createElement('span');
+                mark.className = 'tl-plan-mark';
+                mark.setAttribute('role', 'img');
+                const active = item.status === 'in_progress', done = item.status === 'completed';
+                mark.setAttribute('aria-label', active ? L('En cours', 'In progress') : done ? L('Terminé', 'Done') : L('À venir', 'Pending'));
+                if (active) {
+                    row.setAttribute('aria-current', 'step');
+                    for (let i = 0; i < 9; i++) mark.append(document.createElement('i'));
+                } else if (done) mark.textContent = '✓';
+                row.append(mark, document.createTextNode(item.text));
+                return row;
+            }));
+            if (!panel.isConnected) (container.closest('.scroll-pin-wrap') || container).after(panel);
+            head.parentElement.hidden = true;
+            timer.textContent = head.textContent;
+            const current = list.querySelector('[aria-current]');
+            if (current) list.scrollTop = current.offsetTop - (list.clientHeight - current.offsetHeight) / 2;
+        }
+        return { update, hide, timer, get shown() { return shown; } };
+    }
+
     function create(container, options = {}) {
         const startedAt = Date.now();
         const body = addMsg(container, 'ai', options.label || null, '', true);
@@ -170,7 +214,10 @@
         let lastBlock = null;         // the block new actions can merge into
         let compactions = 0, finished = false, renderQueued = new Set(), steps = 0;
         let fullText = '';
-        const tick = () => { if (!finished) head.textContent = L('En cours depuis ', 'Working for ') + fmtDurationShort(Date.now() - startedAt); };
+        const plan = workPlan(container, head);
+        const tick = () => {
+            if (!finished) plan.timer.textContent = head.textContent = fmtDurationShort(Date.now() - startedAt);
+        };
         tick();
         const clock = setInterval(tick, 1000);
         const scroll = () => followScroll(container);
@@ -218,7 +265,13 @@
                 segment.label.textContent = L('Réflexion durant ', 'Thought for ') + fmtDurationShort(frame.duration_ms ?? (Date.now() - segment.started));
                 if (!segment.text.trim()) segment.el.remove();
             } else {
-                if (segment.text.trim()) segment.el.innerHTML = formatAIResponse(segment.text);
+                if (segment.text.trim()) {
+                    segment.el.innerHTML = formatAIResponse(segment.text);
+                    if (plan.shown && body.dataset.markdownSource !== fullText) {
+                        body.dataset.markdownSource = fullText;
+                        options.checkpoint?.();
+                    }
+                }
                 else segment.el.remove();
             }
             scroll();
@@ -254,6 +307,7 @@
             const info = classify(frame.tool, frame.input || {});
             const call = { id: String(frame.call_id), tool: String(frame.tool || ''), input: frame.input || {}, info, state: 'running', title: describe(frame.tool, frame.input || {}, frame.title) };
             tools.set(call.id, call);
+            if (info.key === 'todo') return;
             steps++;
             if (FILE_TOOLS.has(call.tool.toLowerCase())) { startFileCall(call); return; }
             const group = lastBlock && lastBlock.kind === 'group' ? lastBlock : newGroup();
@@ -269,6 +323,14 @@
             if (!call) return;
             const outcome = frame.outcome || {};
             call.state = outcome.status === 'ok' ? 'done' : 'error';
+            if (call.info.key === 'todo') {
+                // Reads can return an earlier turn's list. Only show confirmed writes.
+                if (call.state === 'done' && Array.isArray(call.input.items)) {
+                    plan.update(outcome.result, call.input.title);
+                    scroll();
+                }
+                return;
+            }
             if (call.rowGroup) { finishFileCall(call, outcome); return; }
             if (!call.item) return;
             // A command that ran but exited non-zero is a result, flagged apart.
@@ -411,7 +473,14 @@
                         if ((kind === 'text' || kind === 'reasoning') && frame.segment?.id && !segments.has(String(frame.segment.id))) segments.set(String(frame.segment.id), startSegment({ kind }));
                         break;
                     }
-                    case 'text_delta': { const s = segmentFor(frame, 'text'); s.text += frame.text || ''; fullText += frame.text || ''; queue(s); break; }
+                    case 'text_delta': {
+                        const s = segmentFor(frame, 'text');
+                        if (!s.text && fullText && !/\n\s*$/.test(fullText)) fullText += '\n\n';
+                        s.text += frame.text || '';
+                        fullText += frame.text || '';
+                        queue(s);
+                        break;
+                    }
                     case 'reasoning_delta': { const s = segmentFor(frame, 'reasoning'); s.text += frame.text || ''; queue(s); break; }
                     case 'segment_completed': completeSegment(frame); break;
                     case 'tool_started': startTool(frame); break;
@@ -432,12 +501,16 @@
                 for (const segment of segments.values()) if (segment.kind === 'text' && segment.el.isConnected && segment.text.trim()) segment.el.innerHTML = formatAIResponse(segment.text);
                 const response = String(data.response || '');
                 if (!fullText.trim() && response.trim()) { const el = document.createElement('div'); el.className = 'tl-text md'; el.innerHTML = formatAIResponse(response); flowEl.append(el); }
-                if (!steps && Array.isArray(data.toolResults) && data.toolResults.length) flowEl.insertAdjacentHTML('beforeend', agentToolResultsHTML(data.toolResults));
+                if (!steps && Array.isArray(data.toolResults)) {
+                    const results = data.toolResults.filter(result => result.tool !== 'todo');
+                    if (results.length) flowEl.insertAdjacentHTML('beforeend', agentToolResultsHTML(results));
+                }
                 for (const call of tools.values()) if (call.state === 'running') finishTool({ call_id: call.id, outcome: { status: 'error', message: L('Interrompu.', 'Interrupted.') } });
                 finished = true; clearInterval(clock);
                 body.classList.remove('tl-running');
+                plan.hide();
                 const elapsed = Date.now() - startedAt;
-                if (steps || segments.size > 1 || [...segments.values()].some(s => s.kind === 'reasoning')) head.textContent = L('A travaillé pendant ', 'Worked for ') + fmtDurationShort(elapsed);
+                if (plan.shown || steps || segments.size > 1 || [...segments.values()].some(s => s.kind === 'reasoning')) head.textContent = fmtDurationShort(elapsed);
                 else body.querySelector('.tl-head').remove();
                 const usage = data.usage;
                 if (usage && (usage.turnInput || usage.turnOutput)) {
@@ -456,7 +529,8 @@
                 for (const call of tools.values()) if (call.state === 'running') finishTool({ call_id: call.id, outcome: { status: 'error', message: L('Interrompu.', 'Interrupted.') } });
                 finished = true; clearInterval(clock);
                 body.classList.remove('tl-running');
-                head.textContent = L('Interrompu après ', 'Stopped after ') + fmtDurationShort(Date.now() - startedAt);
+                plan.hide();
+                head.textContent = fmtDurationShort(Date.now() - startedAt);
                 const el = document.createElement('div'); el.className = 'tl-error'; el.textContent = message || L('Erreur agent.', 'Agent error.');
                 flowEl.append(el);
                 body.dataset.markdownSource = fullText;
