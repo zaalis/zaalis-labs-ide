@@ -497,9 +497,11 @@ async function listModels() {
   console.log(brand('  ☁  Cloud'));
   for (const x of m.cloud) {
     // Keep the interactive catalogue readable in a standard console.
-    if (process.stdout.isTTY && !x.ready && !x.oauth && x.id.startsWith('compat:') && x.id !== 'compat:claude-code') continue;
+    const desktopSubscription = ['compat:claude-code', 'compat:antigravity'].includes(x.id);
+    if (process.stdout.isTTY && !x.ready && !x.oauth && x.id.startsWith('compat:') && !desktopSubscription) continue;
     const mark = x.ready ? green('●') : gray('○');
-    const note = x.ready ? '' : dim(x.oauth ? '  (connexion requise : /connect ' + x.oauth + ')' : '  (pas de clé API)');
+    const note = x.ready ? '' : dim(desktopSubscription ? '  (connexion dans les paramètres Zaalis)' :
+      x.oauth ? '  (connexion requise : /connect ' + x.oauth + ')' : '  (pas de clé API)');
     console.log(`     ${mark} ${x.label}  ${dim('[' + x.id + ']')}${note}`);
     if (!x.ready) continue;
     const variants = (x.models || SUBMODELS[x.id] || [])

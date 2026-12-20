@@ -46,6 +46,7 @@ const compatExpiry = new Map();
 function compatModelsFor(id) {
     const provider = (window.compatProviders || []).find(p => p.id === id);
     const base = compatLiveModels.get(id) || provider?.models || [];
+    if (id === 'antigravity') return provider?.configured ? provider.models : [];
     if (id === 'claude-code' || id === 'chatgpt') return compatLiveModels.get(id) || [];
     const custom = (state.config.compatCustomModels || {})[id] || [];
     return [...new Set([...base, ...custom])];
@@ -89,6 +90,10 @@ function submodelsFor(model) {
     return SUBMODELS[model] || [];
 }
 function submodelLabelFor(model, s) {
+    if (model === 'compat:antigravity') {
+        const provider = (window.compatProviders || []).find(p => p.id === 'antigravity');
+        return provider?.antigravity?.models?.find(row => row.slug === s)?.displayName || s;
+    }
     if (model.startsWith('compat:')) return compatLabels.get(model.slice(7))?.[s] || modelLabel(s);
     if (model === 'gguf') return s.replace(/\.gguf$/i, '');
     if (model === 'local') return /^hf\.co\//i.test(s) ? prettyModelLabel(s) : s;
@@ -115,7 +120,7 @@ function updateSubmodelDropdown() {
     }
     const compat = model.startsWith('compat:');
     // Any model ID can be typed in the dropdown search for these providers.
-    const subscription = ['compat:chatgpt', 'compat:claude-code'].includes(model);
+    const subscription = ['compat:chatgpt', 'compat:claude-code', 'compat:antigravity'].includes(model);
     submodelSelect.dataset.allowCustom = compat && !subscription ? '1' : '';
     if (compat) {
         if (!subs.length) {
@@ -126,7 +131,7 @@ function updateSubmodelDropdown() {
                 : (state.language === 'en' ? 'Type a model ID…' : 'Saisir un ID de modèle…');
             submodelSelect.appendChild(option);
         }
-        fetchCompatModels(model.slice(7));
+        if (model !== 'compat:antigravity') fetchCompatModels(model.slice(7));
     }
     const install = $('#gguf-install-shortcut');
     if (install) install.hidden = model !== 'gguf' || subs.length > 0;

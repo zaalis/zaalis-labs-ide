@@ -33,6 +33,8 @@ const PROVIDERS = Object.freeze([
   // No key and no URL: the loopback adapter in server.js runs `claude -p`.
   { id: 'claude-code', label: 'Claude (abonnement, bêta)', baseUrl: 'https://claude.ai', claudeCode: true, beta: true, context: 200000,
     models: [] },
+  { id: 'antigravity', label: 'Gemini (abonnement, bêta)', baseUrl: 'https://antigravity.google', antigravity: true, beta: true, context: 200000,
+    models: [] },
   { id: 'openrouter', label: 'OpenRouter', baseUrl: 'https://openrouter.ai/api/v1', models: [] },
   { id: 'deepseek', label: 'DeepSeek', baseUrl: 'https://api.deepseek.com/v1', models: ['deepseek-v4-pro', 'deepseek-flash'] },
   { id: 'zai', label: 'Z.AI (GLM)', baseUrl: 'https://api.z.ai/api/paas/v4',
@@ -130,7 +132,7 @@ function subscriptionReasoning(efforts = []) {
 function capabilities(provider, model, ready, efforts) {
   const entry = get(provider);
   const lower = String(model || '').toLowerCase();
-  if (entry.claudeCode) {
+  if (entry.claudeCode || entry.antigravity) {
     return {
       provider: `${PREFIX}${entry.id}`,
       model: String(model || ''),

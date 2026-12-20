@@ -179,7 +179,10 @@ async function request(server, payload, sessionId, timeoutMs = DEFAULT_TIMEOUT_M
   // 401 means the server wants an OAuth login: the caller reads where from
   // the WWW-Authenticate header and starts the flow.
   if (response.status === 401 || (response.status === 403 && /invalid_token|insufficient_scope/i.test(response.headers.get('www-authenticate') || ''))) {
-    await response.text().catch(() => '');
+    const detail = await response.text().then(raw => JSON.parse(raw)).catch(() => null);
+    if (server.id === 'opale' && detail?.error?.code === -32001) {
+      throw Object.assign(new Error(detail.error.message), { status: 401 });
+    }
     throw Object.assign(new Error('Ce serveur MCP demande une connexion (OAuth) : cliquez sur « Se connecter ».'), { status: 401, authRequired: true, wwwAuthenticate: response.headers.get('www-authenticate') || '' });
   }
   const text = await response.text(); let data;

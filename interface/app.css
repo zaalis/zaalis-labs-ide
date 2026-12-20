@@ -1061,7 +1061,7 @@ body.theme-light .diff-line.del{color:#b91c1c;}
 /* Vertex AI (beta channel) */
 .cc-manual{margin:8px 0}.cc-manual summary{cursor:pointer;font-size:12px;opacity:.8}.cc-manual input{margin:6px 6px 0 0;min-width:240px}.cc-browser-choice{margin-left:8px}
 .cc-billing{margin:6px 0;font-size:12.5px;color:var(--success,#4ade80)}
-.cc-quota{margin:8px 0}.cc-quota-line{display:grid;grid-template-columns:150px 1fr;gap:2px 10px;align-items:center;margin:5px 0;font-size:12.5px}.cc-quota-line small{grid-column:2;opacity:.75}
+.cc-quota{margin:8px 0}.ag-quota .cc-quota-line{grid-template-columns:190px 1fr}.cc-quota-line{display:grid;grid-template-columns:150px 1fr;gap:2px 10px;align-items:center;margin:5px 0;font-size:12.5px}.cc-quota-line small{grid-column:2;opacity:.75}
 .cc-bar{height:7px;border-radius:99px;background:rgba(255,255,255,.1);overflow:hidden}.cc-bar i{display:block;height:100%;border-radius:99px;background:#4ade80;transition:width .3s}.cc-bar.mid i{background:#fbbf24}.cc-bar.high i{background:#f87171}
 .cc-fallback{margin:10px 0;padding:10px 12px;border-radius:8px;background:rgba(255,255,255,.04)}.cc-fallback-toggle{display:block;font-size:13px;cursor:pointer}.cc-fallback-select{display:block;margin:8px 0 0;max-width:100%}
 .cc-diag{margin:10px 0}.cc-diag-list{list-style:none;margin:0 0 6px;padding:0;font-size:12.5px}.cc-diag-list li{margin:3px 0}.cc-diag-ok{color:#4ade80}.cc-diag-warn{color:#fbbf24}.cc-diag-fail{color:#f87171}.cc-diag-skip{opacity:.6}
@@ -1086,8 +1086,7 @@ body.theme-light .diff-line.del{color:#b91c1c;}
 .chatgpt-sub-error{font-size:12px;color:var(--red,#ef4444);margin:0 0 10px;line-height:1.45;}
 #chatgpt-sub-status.connected{color:var(--green);}
 .account-subscriptions{display:grid;gap:12px;}
-/* Vertex AI sits in its own container below Grok/MiniMax: same 12px gap between cards. */
-#vertex-subscription:not(:empty){margin-top:12px;}
+.subscription-stack > :empty{display:none;}
 .account-sub-card{border:1px solid var(--border);border-radius:var(--radius);background:var(--bg-3);padding:16px;}
 .account-sub-card [hidden]{display:none;}
 .account-sub-label{font-size:13px;color:var(--text-0);}

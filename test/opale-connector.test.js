@@ -113,6 +113,23 @@ test('connecting exposes the vault tools and a Skill describing them', async () 
   await assert.rejects(mcpRegistry.call({ ...entry, token: 'f'.repeat(64) }, 'vault_info', {}), /Jeton Opale invalide|MCP HTTP 401/);
 });
 
+test('Zaalis discovers the extended Opale tools and edits a deck through HTTP', async () => {
+  const entry = await connector.mcpServer();
+  for (const name of ['read_presentation', 'edit_design', 'transfer_content', 'read_shared_project', 'read_note_chunk', 'search_note_page']) {
+    assert.ok(entry.skill.instructions.includes(name), name);
+  }
+  const call = (name, args) => mcpRegistry.call(entry, name, args);
+  const created = await call('edit_presentation', { path: 'Présentation IDE', operations: [] });
+  assert.equal(created.isError, undefined);
+  const result = await call('read_presentation', { path: 'Présentation IDE' });
+  const deck = JSON.parse(result.content[0].text);
+  assert.equal(deck.total, 1);
+  const inserted = await call('transfer_content', { path: deck.path, base_mtime: deck.mtime, text: 'Depuis Zaalis' });
+  assert.equal(inserted.isError, undefined);
+  const saved = await call('read_presentation', { path: deck.path });
+  assert.equal(JSON.parse(saved.content[0].text).slides[0].items[0].text, 'Depuis Zaalis');
+});
+
 test('managed Skills are written, replaced and removed without touching the user’s own', () => {
   const config = path.join(temp, 'extensions');
   const own = path.join(config, 'skills', 'mine');

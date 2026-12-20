@@ -360,6 +360,8 @@ class RustAgentBridge {
   }
 
   async _run(options, onEvent) {
+    // Synchronize managed MCP skills before pinning the session revision.
+    const client = this._client(options.userId, options.keys, options.mcpServers, options.runtimeConfig);
     const skills = new SkillsStore(this.dataDir);
     // Hooks are read when a session starts too: a changed hooks.json starts a
     // fresh one, like a changed skill.
@@ -367,7 +369,6 @@ class RustAgentBridge {
       .map((file) => { try { const stat = fs.statSync(file); return `${stat.size}:${stat.mtimeMs}`; } catch { return '-'; } }).join('|');
     const skillRevision = skills.revision(options.userId, options.root) + hookStamp;
     if (options.sessionId && this.skillRevisions.has(options.sessionId) && this.skillRevisions.get(options.sessionId) !== skillRevision) options = { ...options, sessionId: undefined };
-    const client = this._client(options.userId, options.keys, options.mcpServers, options.runtimeConfig);
     const create = {
       root: options.root,
       mode: options.team ? 'team' : 'chat',

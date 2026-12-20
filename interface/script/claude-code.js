@@ -196,15 +196,16 @@
         if (when) box.appendChild(paragraph(t(`Mesuré à la dernière requête (${clock(when)}).`, `Measured on the last request (${clock(when)}).`), 'account-sub-note'));
         return box;
     }
-    function fallbackBlock(info) {
+    // Shared with the Gemini card: `save` stores the setting, `name` is the subscription's name.
+    function fallbackBlock(info, save = saveFallback, name = 'Claude') {
         const box = document.createElement('div');
         box.className = 'cc-fallback';
         const setting = info.fallback || { enabled: false, mode: 'auto', provider: '', model: '' };
         const toggle = document.createElement('label');
         toggle.className = 'cc-fallback-toggle';
         const check = Object.assign(document.createElement('input'), { type: 'checkbox', checked: !!setting.enabled });
-        check.addEventListener('change', () => saveFallback({ ...setting, enabled: check.checked }));
-        toggle.append(check, document.createTextNode(' ' + t('Si la limite Claude est atteinte, continuer avec un autre modèle', 'If the Claude limit is reached, continue with another model')));
+        check.addEventListener('change', () => save({ ...setting, enabled: check.checked }));
+        toggle.append(check, document.createTextNode(' ' + t(`Si la limite ${name} est atteinte, continuer avec un autre modèle`, `If the ${name} limit is reached, continue with another model`)));
         box.appendChild(toggle);
         if (setting.enabled) {
             const choices = Array.isArray(info.fallbackChoices) ? info.fallbackChoices : [];
@@ -213,7 +214,7 @@
             which.setAttribute('aria-label', t('Modèle de remplacement', 'Replacement model'));
             which.appendChild(Object.assign(document.createElement('option'), { value: 'auto', textContent: t('Automatique (abonnement d’abord, sinon clé API)', 'Automatic (subscription first, then API key)'), selected: setting.mode !== 'custom' }));
             for (const choice of choices) which.appendChild(Object.assign(document.createElement('option'), { value: choice.id, textContent: choice.label, selected: setting.mode === 'custom' && setting.provider === choice.id }));
-            which.addEventListener('change', () => saveFallback(which.value === 'auto' ? { enabled: true, mode: 'auto' } : { enabled: true, mode: 'custom', provider: which.value, model: '' }));
+            which.addEventListener('change', () => save(which.value === 'auto' ? { enabled: true, mode: 'auto' } : { enabled: true, mode: 'custom', provider: which.value, model: '' }));
             box.appendChild(which);
             const picked = setting.mode === 'custom' ? choices.find((choice) => choice.id === setting.provider) : null;
             if (picked && picked.models.length > 1) {
@@ -221,7 +222,7 @@
                 model.className = 'cc-fallback-select';
                 model.setAttribute('aria-label', t('Modèle', 'Model'));
                 for (const name of picked.models) model.appendChild(Object.assign(document.createElement('option'), { value: name, textContent: name, selected: (setting.model || picked.models[0]) === name }));
-                model.addEventListener('change', () => saveFallback({ enabled: true, mode: 'custom', provider: picked.id, model: model.value }));
+                model.addEventListener('change', () => save({ enabled: true, mode: 'custom', provider: picked.id, model: model.value }));
                 box.appendChild(model);
             }
             const target = info.fallbackTarget;
@@ -229,7 +230,7 @@
                 ? t(`Prochain modèle utilisé : ${target.label} · ${target.model} (${target.kind === 'subscription' ? 'abonnement' : 'clé API'}).`, `Next model used: ${target.label} · ${target.model} (${target.kind === 'subscription' ? 'subscription' : 'API key'}).`)
                 : t('Aucun autre modèle n’est prêt : connectez un abonnement ou ajoutez une clé API.', 'No other model is ready: connect a subscription or add an API key.'), target ? 'account-sub-note' : 'chatgpt-sub-error'));
         } else {
-            box.appendChild(paragraph(t('Désactivé : Claude s’arrête simplement quand sa limite est atteinte.', 'Off: Claude simply stops when its limit is reached.'), 'account-sub-note'));
+            box.appendChild(paragraph(t(`Désactivé : ${name} s’arrête simplement quand sa limite est atteinte.`, `Off: ${name} simply stops when its limit is reached.`), 'account-sub-note'));
         }
         if (info.lastFallback) box.appendChild(paragraph(t(`Dernier basculement à ${clock(info.lastFallback.at)} vers ${info.lastFallback.label} (${info.lastFallback.model}).`, `Last switch at ${clock(info.lastFallback.at)} to ${info.lastFallback.label} (${info.lastFallback.model}).`), 'account-sub-note'));
         return box;
@@ -382,5 +383,5 @@
         return card;
     }
 
-    window.ZaalisClaudeCode = { row, refresh };
+    window.ZaalisClaudeCode = { row, refresh, button, paragraph, fallbackBlock, untilReset, clock };
 })();

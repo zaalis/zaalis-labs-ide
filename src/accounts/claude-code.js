@@ -655,10 +655,10 @@ async function* streamCompletion(body, { signal } = {}) {
 }
 
 // The same answer as one chat.completion object (stream: false).
-async function collect(body, options) {
+async function collect(body, options, stream = streamCompletion) {
   let model = String(body.model || ''), content = '', reasoning = '', usage = null, finish = 'stop';
   const calls = [];
-  for await (const part of streamCompletion(body, options)) {
+  for await (const part of stream(body, options)) {
     const choice = part.choices[0];
     if (choice.delta.content) content += choice.delta.content;
     if (choice.delta.reasoning_content) reasoning += choice.delta.reasoning_content;
@@ -706,5 +706,5 @@ async function diagnose({ model = 'haiku' } = {}) {
 
 module.exports = {
   modelCatalog, INSTALL_HINT, findBinary, cleanEnv, status, cachedStatus, lastBilling, quotaSnapshot, noteFallback, lastFallbackNote, configure, diagnose, startLogin, loginState, cancelLogin, submitLoginCode, codeFromUrl, startInstall, installState, cancelInstall, compareVersions, killAll,
-  buildPrompt, ToolCallParser, describeError, streamCompletion, collect, loginUrl,
+  buildPrompt, ToolCallParser, describeError, streamCompletion, collect, loginUrl, chunk,
 };

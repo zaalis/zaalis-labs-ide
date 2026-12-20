@@ -20,6 +20,7 @@ const modelCatalog = require('../accounts/model-catalog');
 const compatProviders = require('../accounts/compat-providers');
 const vertexAi = require('../accounts/vertex-ai');
 const claudeCode = require('../accounts/claude-code');
+const antigravity = require('../accounts/antigravity-cli');
 const claudeFallback = require('../accounts/claude-fallback');
 const passwordReset = require('../services/password-reset');
 const chatgptSubscription = require('../accounts/chatgpt-subscription');
@@ -973,8 +974,14 @@ claudeCode.configure({ file: path.join(DATA_DIR, 'claude-code-state.json') });
 
 // The Claude limit was reached and the user allowed a switch: the same request goes
 // to the chosen (or automatic) provider and its answer is streamed back as is.
-async function claudeFallbackResponse(user, body, res, signal, error) {
-  const setting = claudeFallback.normalize(user.claudeCode && user.claudeCode.fallback);
+// `source` says which subscription hit its limit: Claude (default) or Gemini (Antigravity).
+const FALLBACK_SOURCES = {
+  'claude-code': { key: 'claudeCode', label: 'Claude', adapter: () => claudeCode },
+  antigravity: { key: 'antigravity', label: 'Gemini', adapter: () => antigravity },
+};
+async function claudeFallbackResponse(user, body, res, signal, error, sourceId = 'claude-code') {
+  const source = FALLBACK_SOURCES[sourceId];
+  const setting = claudeFallback.normalize(user[source.key] && user[source.key].fallback);
   if (!setting.enabled) return false;
   const providers = compatStatus(user);
   const chatgpt = providers.find(item => item.id === 'chatgpt' && item.configured);
@@ -983,7 +990,7 @@ async function claudeFallbackResponse(user, body, res, signal, error) {
     chatgpt.models = rows.map(row => row.slug);
     if (setting.provider === chatgpt.id && !chatgpt.models.includes(setting.model)) setting.model = '';
   }
-  const target = claudeFallback.pickFallback(providers, setting);
+  const target = claudeFallback.pickFallback(providers, setting, sourceId);
   const endpoint = target && compatEndpointsFor(user).find((entry) => entry.id === target.id);
   if (!endpoint) return false;
   const streaming = body.stream !== false;
@@ -993,8 +1000,8 @@ async function claudeFallbackResponse(user, body, res, signal, error) {
     body: JSON.stringify({ ...body, reasoning_effort: undefined, model: target.model, stream: streaming }),
   });
   if (!upstream.ok) { try { await upstream.body.cancel(); } catch {} return false; }
-  claudeCode.noteFallback({ at: Date.now(), label: target.label, model: target.model, kind: target.kind, reason: error.code });
-  const notice = `↪ Limite Claude atteinte : réponse de ${target.label} (${target.model}).\n\n`;
+  source.adapter().noteFallback({ at: Date.now(), label: target.label, model: target.model, kind: target.kind, reason: error.code });
+  const notice = `↪ Limite ${source.label} atteinte : réponse de ${target.label} (${target.model}).\n\n`;
   if (!streaming) {
     const data = await upstream.json();
     const message = data && data.choices && data.choices[0] && data.choices[0].message;
@@ -1014,22 +1021,25 @@ async function claudeFallbackResponse(user, body, res, signal, error) {
   return true;
 }
 
-app.post('/api/internal/claude-code/v1/chat/completions', async (req, res) => {
+app.post(['/api/internal/claude-code/v1/chat/completions', '/api/internal/antigravity/v1/chat/completions'], async (req, res) => {
+  const isAntigravity = req.path.includes('/antigravity/');
+  const adapter = isAntigravity ? antigravity : claudeCode;
+  const label = isAntigravity ? 'Gemini' : 'Claude';
   const refuse = (status, message, code, detail = '') => {
-    if (status !== 499) errorJournal.record({ source: 'claude-code', code, message, detail, userId: user && user.id });
+    if (status !== 499) errorJournal.record({ source: isAntigravity ? 'antigravity' : 'claude-code', code, message, detail, userId: user && user.id });
     return res.status(status).json({ error: { message } });
   };
   const user = chatgptProxyUser(req);
   if (!user) return res.status(401).json({ error: { message: 'Jeton Claude interne invalide.' } });
-  if (!userOnBeta(user)) return refuse(403, 'L’abonnement Claude est disponible uniquement sur le canal Bêta.', 'not_beta');
-  if (!claudeCodeEnabled(user)) return refuse(403, 'L’abonnement Claude est désactivé dans Paramètres › Clés et abonnements.', 'disabled');
+  if (!userOnBeta(user)) return refuse(403, `L’abonnement ${label} est disponible uniquement sur le canal Bêta.`, 'not_beta');
+  if (!(isAntigravity ? antigravityEnabled(user) : claudeCodeEnabled(user))) return refuse(403, `L’abonnement ${label} est désactivé dans Paramètres › Clés et abonnements.`, 'disabled');
   const controller = new AbortController();
   res.once('close', () => { if (!res.writableEnded) controller.abort(); });
   const body = req.body || {};
   let started = false, sentOutput = false;
   try {
-    if (body.stream === false) return res.json(await claudeCode.collect(body, { signal: controller.signal }));
-    for await (const part of claudeCode.streamCompletion(body, { signal: controller.signal })) {
+    if (body.stream === false) return res.json(await adapter.collect(body, { signal: controller.signal }));
+    for await (const part of adapter.streamCompletion(body, { signal: controller.signal })) {
       const delta = part.choices && part.choices[0] && part.choices[0].delta;
       if (delta && (delta.content || delta.tool_calls || delta.reasoning_content)) sentOutput = true;
       if (!started) {
@@ -1047,9 +1057,9 @@ app.post('/api/internal/claude-code/v1/chat/completions', async (req, res) => {
     if (controller.signal.aborted) return res.end();
     // Opt-in only: when the limit is reached before anything was answered, another model takes over.
     if (!sentOutput && claudeFallback.shouldFallback(error)) {
-      try { if (await claudeFallbackResponse(user, body, res, controller.signal, error)) return; } catch (switchError) { /* keep the original explanation */ }
+      try { if (await claudeFallbackResponse(user, body, res, controller.signal, error, isAntigravity ? 'antigravity' : 'claude-code')) return; } catch (switchError) { /* keep the original explanation */ }
     }
-    const message = error.status ? error.message : 'Claude Code a rencontré une erreur inattendue.';
+    const message = error.status ? error.message : `${label} a rencontré une erreur inattendue.`;
     if (res.headersSent) { try { res.write(`data: ${JSON.stringify({ error: { message } })}\n\n`); } catch {} return res.end(); }
     return refuse(error.status || 502, message, error.code || 'failed', error.stack || String(error));
   }
@@ -1512,6 +1522,7 @@ function compatKey(user, provider) {
 // Claude subscription (beta): ready once the official Claude Code program is
 // installed and signed in with a subscription, unless the user switched it off.
 function claudeCodeEnabled(user) { return !user || !user.claudeCode || user.claudeCode.enabled !== false; }
+function antigravityEnabled(user) { return user?.antigravity?.enabled !== false; }
 function claudeCodeReady(user) {
   const state = claudeCode.cachedStatus();
   return !!(state && state.ready) && claudeCodeEnabled(user);
@@ -1520,22 +1531,27 @@ function compatReady(user, provider) {
   if (provider.beta && !userOnBeta(user)) return false;
   if (provider.vertex) return !!vertexCredentials(user);
   if (provider.claudeCode) return claudeCodeReady(user);
+  if (provider.antigravity) return antigravityEnabled(user) && !!antigravity.publicStatus().ready;
   if (provider.oauth) return provider.oauth === 'chatgpt' ? !!chatgptSession(user) : !!accountSession(user, provider.oauth);
   if (!compatBaseUrl(user, provider)) return false;
   return provider.keyless ? true : !!compatKey(user, provider);
 }
+function fallbackInfo(list, user, sourceId) {
+  const source = FALLBACK_SOURCES[sourceId];
+  const setting = claudeFallback.normalize(user && user[source.key] && user[source.key].fallback);
+  return {
+    fallback: setting,
+    fallbackTarget: claudeFallback.pickFallback(list, { ...setting, enabled: true }, sourceId),
+    fallbackChoices: claudeFallback.candidates(list, sourceId).map((item) => ({ id: item.id, label: item.label, models: item.models.slice(0, 80), kind: item.oauth || item.vertex || item.subscription ? 'subscription' : 'api' })),
+    lastFallback: source.adapter().lastFallbackNote(),
+  };
+}
 function compatStatus(user) {
   const list = compatStatusBase(user);
   const entry = list.find((item) => item.claudeCode);
-  if (entry) {
-    const setting = claudeFallback.normalize(user && user.claudeCode && user.claudeCode.fallback);
-    Object.assign(entry.claudeCode, {
-      quota: claudeCode.quotaSnapshot(), fallback: setting,
-      fallbackTarget: claudeFallback.pickFallback(list, { ...setting, enabled: true }),
-      fallbackChoices: claudeFallback.candidates(list).map((item) => ({ id: item.id, label: item.label, models: item.models.slice(0, 80), kind: item.oauth || item.vertex || item.subscription ? 'subscription' : 'api' })),
-      lastFallback: claudeCode.lastFallbackNote(),
-    });
-  }
+  if (entry) Object.assign(entry.claudeCode, { quota: claudeCode.quotaSnapshot(), ...fallbackInfo(list, user, 'claude-code') });
+  const gemini = list.find((item) => item.antigravity);
+  if (gemini) Object.assign(gemini.antigravity, fallbackInfo(list, user, 'antigravity'));
   return list;
 }
 function compatStatusBase(user) {
@@ -1572,6 +1588,15 @@ function compatStatusBase(user) {
         billing: state.billing || '', lastUse: claudeCode.lastBilling() };
       status.configured = claudeCodeReady(user);
     }
+    if (provider.antigravity) {
+      const state = antigravity.publicStatus();
+      status.key = { set: false, last4: '' };
+      status.beta = true;
+      status.subscription = true;
+      status.antigravity = { ...state, enabled: antigravityEnabled(user) };
+      status.models = (state.models || []).map(model => model.slug);
+      status.configured = antigravityEnabled(user) && !!state.ready;
+    }
     if (provider.oauth) {
       // Signed in with an account instead of a key.
       status.oauth = provider.oauth;
@@ -1589,9 +1614,9 @@ function compatStatusBase(user) {
 // Every configured endpoint goes to the daemon at once, so switching provider
 // does not restart it. The keys travel as separate environment variables.
 function compatEndpointsFor(user) {
-  const endpoints = compatStatus(user).filter((entry) => entry.configured && entry.baseUrl).map((entry) => (entry.claudeCode
+  const endpoints = compatStatus(user).filter((entry) => entry.configured && entry.baseUrl).map((entry) => (entry.claudeCode || entry.antigravity
     // The official Claude Code program runs behind the loopback adapter.
-    ? { id: entry.id, base_url: `http://127.0.0.1:${PORT}/api/internal/claude-code/v1`, key: chatgptProxyKey(user.id) }
+    ? { id: entry.id, base_url: `http://127.0.0.1:${PORT}/api/internal/${entry.id}/v1`, key: chatgptProxyKey(user.id) }
     : entry.vertex
     // Google Cloud credentials stay here: the daemon calls the loopback adapter.
     ? { id: entry.id, base_url: `http://127.0.0.1:${PORT}/api/internal/vertex/v1`, key: chatgptProxyKey(user.id) }
@@ -2069,7 +2094,10 @@ app.delete('/api/subscriptions/:provider/session', (req, res) => {
 // On the beta channel the first answer waits for Claude Code's state (started with the
 // server), so the list is right at startup and the last model used can be restored.
 app.get('/api/compat/providers', async (req, res) => {
-  if (userOnBeta(req.user) && !claudeCode.cachedStatus()) await claudeCode.status().catch(() => {});
+  if (userOnBeta(req.user)) await Promise.allSettled([
+    claudeCode.cachedStatus() || claudeCode.status(),
+    antigravity.status(),
+  ]);
   if (chatgptSession(req.user)) await subscriptionCatalog(req.user, compatProviders.get('chatgpt'));
   res.json({ providers: compatStatus(req.user) });
 });
@@ -2094,7 +2122,7 @@ app.put('/api/compat/keys', (req, res) => {
       try { user.vertexSettings = vertexAi.normalizeSettings(vertexBody); } catch (error) { return res.status(400).json({ error: error.message }); }
     }
     for (const provider of compatProviders.PROVIDERS) {
-      if (provider.oauth || provider.claudeCode) continue;
+      if (provider.oauth || provider.claudeCode || provider.antigravity) continue;
       if (provider.beta && !userOnBeta(user)) continue;
       if (provider.id in keys) {
         const value = keys[provider.id];
@@ -2121,6 +2149,57 @@ function claudeCodeGuard(req, res, { write = false } = {}) {
   if (write && (req.isMobile || req.isBrowser || req.isTunnel)) { res.status(403).json({ error: 'Action réservée au desktop.' }); return false; }
   return true;
 }
+function antigravityGuard(req, res, write = false) {
+  if (!userOnBeta(req.user)) { res.status(403).json({ error: 'Antigravity est disponible sur le canal Bêta.' }); return false; }
+  if (write && (req.isMobile || req.isBrowser || req.isTunnel)) { res.status(403).json({ error: 'Action réservée au desktop.' }); return false; }
+  return true;
+}
+app.get('/api/antigravity/status', async (req, res) => {
+  if (!antigravityGuard(req, res)) return;
+  const job = antigravity.publicJob();
+  if (job?.state !== 'running') await antigravity.status({ force: req.query.refresh === '1' });
+  res.json({ job, providers: compatStatus(req.user) });
+});
+app.post('/api/antigravity/action', (req, res) => {
+  if (!antigravityGuard(req, res, true)) return;
+  const action = req.body?.action;
+  if (!['install', 'update', 'login', 'logout'].includes(action)) return res.status(400).json({ error: 'Action inconnue.' });
+  try { res.status(202).json({ job: antigravity.start(action) }); }
+  catch { res.status(409).json({ error: 'Action indisponible pour Antigravity CLI.' }); }
+});
+app.delete('/api/antigravity/action', (req, res) => {
+  if (!antigravityGuard(req, res, true)) return;
+  res.json({ job: antigravity.cancel() });
+});
+app.put('/api/antigravity/enabled', (req, res) => {
+  if (!antigravityGuard(req, res, true)) return;
+  const users = loadUsers();
+  const user = users.find(entry => entry.id === req.user.id);
+  if (!user) return res.status(404).json({ error: 'Utilisateur introuvable.' });
+  user.antigravity = { ...(user.antigravity || {}), enabled: req.body?.enabled !== false };
+  saveUsers(users);
+  res.json({ providers: compatStatus(user) });
+});
+app.post('/api/antigravity/diagnose', async (req, res) => {
+  if (!antigravityGuard(req, res, true)) return;
+  if (antigravity.publicJob()?.state === 'running') return res.status(409).json({ error: 'Une action Antigravity est en cours.' });
+  try { res.json({ ...(await antigravity.diagnose()), providers: compatStatus(req.user) }); }
+  catch (error) { res.status(500).json({ error: 'Le diagnostic a échoué : ' + (error.message || error) }); }
+});
+app.put('/api/antigravity/fallback', (req, res) => {
+  if (!antigravityGuard(req, res, true)) return;
+  const users = loadUsers();
+  const user = users.find(entry => entry.id === req.user.id);
+  if (!user) return res.status(404).json({ error: 'Utilisateur introuvable.' });
+  const next = claudeFallback.normalize(req.body);
+  if (next.enabled && next.mode === 'custom') {
+    const choice = claudeFallback.candidates(compatStatus(user), 'antigravity').find(item => item.id === next.provider);
+    if (!choice) return res.status(400).json({ error: 'Ce fournisseur n’est pas configuré : choisissez-en un autre ou le mode automatique.' });
+  }
+  user.antigravity = { ...(user.antigravity || {}), fallback: next };
+  saveUsers(users);
+  res.json({ fallback: next, providers: compatStatus(user) });
+});
 app.get('/api/claude-code/status', async (req, res) => {
   if (!claudeCodeGuard(req, res)) return;
   const state = await claudeCode.status({ force: req.query.refresh === '1' });
@@ -2263,10 +2342,15 @@ async function subscriptionCatalog(user, provider, refresh = false) {
 app.get('/api/compat/models', async (req, res) => {
   const provider = compatProviders.get(req.query.provider);
   if (!provider) return res.status(404).json({ error: 'Fournisseur inconnu.' });
+  if (provider.antigravity) {
+    if (!antigravityGuard(req, res)) return;
+    const { models } = await antigravity.status({ force: !!req.query.refresh });
+    return res.json({ models: models.map(row => row.slug), live: models.length > 0,
+      labels: Object.fromEntries(models.map(row => [row.slug, row.displayName])) });
+  }
   if (provider.claudeCode || provider.oauth === 'chatgpt') {
     const rows = await subscriptionCatalog(req.user, provider, !!req.query.refresh);
-    const labels = Object.fromEntries(rows.filter(row => row.displayName).map(row => [row.slug,
-      provider.claudeCode ? [row.displayName, row.description].filter(Boolean).join(' · ') : row.displayName]));
+    const labels = Object.fromEntries(rows.filter(row => row.displayName).map(row => [row.slug, row.displayName]));
     return res.json({ models: rows.map(row => row.slug), live: rows.length > 0,
       ...(Object.keys(labels).length ? { labels } : {}) });
   }
@@ -5663,6 +5747,7 @@ const server = app.listen(PORT, () => {
   publishCodestraleBridge(bound);
   startOllamaIfNeeded();
   claudeCode.status().catch(() => {}); // installed? signed in? known before the first request
+  antigravity.status().catch(() => {});
   messengers.restore();
   taskService.start();
 });
@@ -5672,6 +5757,7 @@ const server = app.listen(PORT, () => {
 // is replaced once we listen, so each one has to terminate explicitly.
 process.on('exit', unpublishCodestraleBridge);
 process.on('exit', claudeCode.killAll); // no Claude Code process outlives the IDE
+process.on('exit', antigravity.killAll);
 for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP', 'SIGBREAK']) {
   process.on(signal, async () => {
     unpublishCodestraleBridge();

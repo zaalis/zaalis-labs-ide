@@ -291,11 +291,14 @@ function renderCompatKeyFields() {
     // Same for the Claude subscription (beta): the card is built by claude-code.js.
     const claudeTarget = $('#claude-code-subscription');
     if (claudeTarget) claudeTarget.replaceChildren();
+    const antigravityTarget = $('#antigravity-subscription');
+    antigravityTarget?.replaceChildren();
     window.compatProviders.forEach(provider => {
         // Signed in with an account, not a key: it has its own block above.
         if (provider.oauth) return;
         if (provider.vertex) { vertexTarget?.appendChild(vertexSettingsRow(provider)); return; }
         if (provider.claudeCode) { if (claudeTarget && window.ZaalisClaudeCode) claudeTarget.appendChild(window.ZaalisClaudeCode.row(provider)); return; }
+        if (provider.antigravity) { if (antigravityTarget && window.ZaalisAntigravity) antigravityTarget.appendChild(window.ZaalisAntigravity.row(provider)); return; }
         const row = document.createElement('div');
         row.className = 'form-group';
         row.dataset.compatProvider = provider.id;

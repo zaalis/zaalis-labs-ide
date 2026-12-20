@@ -17,17 +17,18 @@ function normalize(setting) {
   return { enabled: raw.enabled === true, mode: raw.mode === 'custom' ? 'custom' : 'auto', provider: clean(raw.provider), model: clean(raw.model) };
 }
 
-// Providers able to take over: configured, not Claude itself, not a local server.
-function candidates(providers) {
-  return (Array.isArray(providers) ? providers : []).filter((entry) => entry && entry.configured && !entry.claudeCode && !entry.local && !entry.keyless && Array.isArray(entry.models) && entry.models.length);
+// Providers able to take over: configured, not the subscription that hit its
+// limit (Claude by default), not a local server.
+function candidates(providers, self = 'claude-code') {
+  return (Array.isArray(providers) ? providers : []).filter((entry) => entry && entry.configured && entry.id !== self && !(self === 'claude-code' && entry.claudeCode) && !entry.local && !entry.keyless && Array.isArray(entry.models) && entry.models.length);
 }
 const isSubscription = (entry) => !!(entry.oauth || entry.vertex || entry.subscription);
 
 // -> { id, label, model, kind: 'subscription'|'api', auto } or null.
-function pickFallback(providers, setting) {
+function pickFallback(providers, setting, self = 'claude-code') {
   const wanted = normalize(setting);
   if (!wanted.enabled) return null;
-  const list = candidates(providers);
+  const list = candidates(providers, self);
   if (wanted.mode === 'custom' && wanted.provider) {
     const entry = list.find((item) => item.id === wanted.provider);
     if (entry) return { id: entry.id, label: entry.label, model: wanted.model || entry.models[0], kind: isSubscription(entry) ? 'subscription' : 'api', auto: false };

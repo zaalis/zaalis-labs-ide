@@ -6,7 +6,7 @@
     <title>zaalis IDE</title>
     <meta name="description" content="zaalis IDE - Multi-AI Development Environment">
     <link rel="stylesheet" href="base.css?v=20261218">
-    <link rel="stylesheet" href="app.css?v=20261224">
+    <link rel="stylesheet" href="app.css?v=20261225">
     <link rel="stylesheet" href="workspace.css?v=20261216">
     <link rel="stylesheet" href="collaboration.css?v=20261015.7">
     <link rel="stylesheet" href="timeline.css?v=20261219.2">
@@ -859,16 +859,19 @@
                         <p id="cyber-status" class="form-hint" role="status" aria-live="polite"></p>
                     </div>
                     <hr class="settings-separator">
+                    <h3 id="account-subscriptions-title">Compatibles abonnement</h3>
+                    <p class="form-hint">Connectez votre compte directement sur le site du fournisseur. L’IDE garde les jetons chiffrés sur ce PC et affiche les modèles après la connexion. L’accès dépend du forfait et des droits accordés par le fournisseur.</p>
+                    <div class="account-subscriptions subscription-stack">
+                        <div id="account-subscriptions" class="account-subscriptions"></div>
+                        <div id="claude-code-subscription" class="account-subscriptions"></div>
+                        <div id="antigravity-subscription" class="account-subscriptions"></div>
+                        <div id="vertex-subscription" class="account-subscriptions"></div>
+                    </div>
+                    <hr class="settings-separator">
                     <h3 id="compat-settings-title">Autres fournisseurs (compatibles OpenAI)</h3>
                     <p class="form-hint">Appel direct depuis ce PC vers le fournisseur choisi. Les clés sont chiffrées localement et ne passent par aucun service tiers. Un fournisseur apparaît dans la liste des modèles dès que sa clé est enregistrée.</p>
                     <input type="search" id="compat-filter" class="compat-filter" placeholder="Filtrer les fournisseurs…" aria-label="Filtrer les fournisseurs" autocomplete="off" spellcheck="false">
                     <div id="compat-key-fields" class="compat-key-fields"></div>
-                    <hr class="settings-separator">
-                    <h3 id="account-subscriptions-title">Compatibles abonnement</h3>
-                    <p class="form-hint">Connectez votre compte directement sur le site du fournisseur. L’IDE garde les jetons chiffrés sur ce PC et affiche les modèles après la connexion. L’accès dépend du forfait et des droits accordés par le fournisseur.</p>
-                    <div id="account-subscriptions" class="account-subscriptions"></div>
-                    <div id="vertex-subscription" class="account-subscriptions"></div>
-                    <div id="claude-code-subscription" class="account-subscriptions"></div>
                 </section>
 
                 <section class="settings-card settings-pane" data-settings-pane="skills">
@@ -1540,7 +1543,7 @@
 <script src="help.js?v=1.0.17"></script>
 <script src="script/state.js?v=1.0.17-20261218" defer></script>
 <script src="script/locale.js?v=1.0.17" defer></script>
-<script src="script/ui.js?v=1.0.17" defer></script>
+<script src="script/ui.js?v=20261225" defer></script>
 <script src="script/commands.js?v=20261218" defer></script>
 <script src="script/commands-extra.js?v=20261219" defer></script>
 <script src="script/timeline.js?v=20261219.2" defer></script>
@@ -1551,12 +1554,13 @@
 <script src="script/ai.js?v=20261219.2" defer></script>
 <script src="script/remote.js?v=20261015.7" defer></script>
 <script src="script/ui-foundation.js?v=20261015.7" defer></script>
-<script src="script/claude-code.js?v=20261224" defer></script>
+<script src="script/claude-code.js?v=20261225" defer></script>
+<script src="script/antigravity.js?v=20261225" defer></script>
 <script src="script/session-resume.js?v=20261224" defer></script>
-<script src="script/main.js?v=20261222" defer></script>
+<script src="script/main.js?v=20261225" defer></script>
 <script src="script/mcp-directory.js?v=20261219" defer></script>
 <script src="catalog.js?v=20261216" defer></script>
-<script src="script/agent-catalog.js?v=20261217" defer></script>
+<script src="script/agent-catalog.js?v=20261225" defer></script>
 <link rel="stylesheet" href="vendor/xterm/xterm.css">
 <link rel="stylesheet" href="vm.css?v=20261112.1">
 <link rel="stylesheet" href="laboratory.css?v=20261110.1">

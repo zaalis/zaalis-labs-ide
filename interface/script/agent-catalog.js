@@ -82,7 +82,7 @@
             setAgentModelOptions(models, entries, s => submodelLabelFor(provider, s), en() ? 'No model available' : 'Aucun modèle disponible');
         }
         if (entries.includes(wanted)) { models.value = wanted; delete card.dataset.wantModel; }
-        models.dataset.allowCustom = provider.startsWith('compat:') && !['compat:chatgpt', 'compat:claude-code'].includes(provider) ? '1' : '';
+        models.dataset.allowCustom = provider.startsWith('compat:') && !['compat:chatgpt', 'compat:claude-code', 'compat:antigravity'].includes(provider) ? '1' : '';
         enhance(card);
     }
 
