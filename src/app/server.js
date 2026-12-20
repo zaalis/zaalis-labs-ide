@@ -4470,7 +4470,7 @@ app.get('/api/gguf-engine-pull', async (req, res) => {
 app.get('/api/rust-core/status', (req, res) => res.json(rustAgentBridge.status()));
 
 function validEffort(facts, value) {
-  if (!facts || !['compat:claude-code', 'compat:chatgpt'].includes(facts.provider)) return value;
+  if (!facts || !['compat:claude-code', 'compat:chatgpt', 'compat:antigravity'].includes(facts.provider)) return value;
   return facts.reasoning.levels.some(level => level.value === value) ? value : 0;
 }
 
@@ -4479,7 +4479,8 @@ async function capabilitiesForUser(user, provider, model) {
   if (compatProviders.isCompat(id)) {
     const provider = compatProviders.get(id);
     if (!provider) throw Object.assign(new Error('Fournisseur de modèle inconnu.'), { status: 400 });
-    const rows = provider.claudeCode || provider.oauth === 'chatgpt' ? await subscriptionCatalog(user, provider) : [];
+    const rows = provider.claudeCode || provider.oauth === 'chatgpt' ? await subscriptionCatalog(user, provider)
+      : provider.antigravity ? (antigravity.publicStatus().models || []) : [];
     const row = rows.find(item => item.slug === model);
     return compatProviders.capabilities(id, model, compatReady(user, provider), row?.efforts);
   }

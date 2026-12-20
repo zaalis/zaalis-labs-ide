@@ -90,6 +90,40 @@ function parseModels(text) {
   return [...rows.values()];
 }
 
+// agy lists one slug per reasoning level ("gemini-4-neon-high" = "Gemini Neon
+// (High)"). Like Claude, the model and its reasoning level are chosen apart:
+// one row per model, its levels in `efforts`, the real slug in `variants`.
+const EFFORT_ORDER = ['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'];
+const EFFORT_SUFFIX = /-(none|minimal|low|medium|high|xhigh|max)$/i;
+function groupModels(rows) {
+  const groups = new Map();
+  for (const row of rows) {
+    const effort = (row.slug.match(EFFORT_SUFFIX) || [])[1]?.toLowerCase() || '';
+    const base = effort ? row.slug.slice(0, -effort.length - 1) : row.slug;
+    const name = effort ? row.displayName.replace(/\s*\([^)]*\)\s*$/, '') || base : row.displayName;
+    if (!groups.has(base)) groups.set(base, { slug: base, displayName: name, efforts: [], variants: {} });
+    const group = groups.get(base);
+    if (effort) { if (!group.efforts.includes(effort)) group.efforts.push(effort); group.variants[effort] = row.slug; }
+    else group.variants[''] = row.slug;
+  }
+  for (const group of groups.values()) group.efforts.sort((a, b) => EFFORT_ORDER.indexOf(a) - EFFORT_ORDER.indexOf(b));
+  return [...groups.values()];
+}
+
+// The real agy slug for a model and a reasoning level. "Default" is the
+// model's own unsuffixed slug, else High, else the highest level below it.
+function resolveModel(models, model, effort) {
+  const wanted = String(effort || '').toLowerCase();
+  const row = models.find(item => item.slug === model)
+    || models.find(item => Object.values(item.variants).includes(model));
+  if (!row) return '';
+  if (row.slug !== model) return model; // an exact agy slug (older saved choice)
+  if (row.variants[wanted]) return row.variants[wanted];
+  if (row.variants['']) return row.variants[''];
+  const fallback = row.variants.high || row.variants.medium || row.variants[row.efforts[row.efforts.length - 1]];
+  return fallback || '';
+}
+
 // `agy usage --json`: groups of models sharing a 5-hour and a weekly limit.
 // -> [{ type, group, window, utilization (0..1 used), resetsAt (s), disabled, status }]
 function parseQuota(text) {
@@ -138,7 +172,7 @@ async function readStatus() {
     run(bin, ['--settings', SETTINGS, 'models'], { timeout: 45000 }),
     readQuota(bin),
   ]);
-  const catalog = models.ok ? parseModels(models.stdout) : [];
+  const catalog = models.ok ? groupModels(parseModels(models.stdout)) : [];
   return { ...state, ready: catalog.length > 0, loggedIn: true, account, reason: catalog.length ? '' : 'models',
     models: catalog, quota, quotaAvailable: quota.length > 0 };
 }
@@ -252,12 +286,13 @@ async function* streamCompletion(body, { signal } = {}) {
   // A known-good catalog is reused: re-reading it costs seconds on every answer.
   const state = snapshot?.ready ? snapshot : await status();
   if (!state.ready) throw failure(503, 'Vérifiez la connexion Antigravity dans Paramètres › Clés et abonnements.');
-  if (!state.models.some(row => row.slug === model)) throw failure(400, 'Ce modèle ne figure pas dans le catalogue Antigravity.');
+  const target = resolveModel(state.models, model, body.reasoning_effort);
+  if (!target) throw failure(400, 'Ce modèle ne figure pas dans le catalogue Antigravity.');
   if (completions >= 3) throw failure(429, 'Antigravity traite déjà trois demandes.');
 
   const id = 'chatcmpl-' + randomUUID();
   const parser = new ToolCallParser();
-  const args = ['--settings', SETTINGS, '--disable-slash-commands', '--model', model,
+  const args = ['--settings', SETTINGS, '--disable-slash-commands', '--model', target,
     '--input-format', 'stream-json', '--output-format', 'stream-json', '--print-timeout', '14m'];
   const input = JSON.stringify({ event: 'user', message: { content: prompt } }) + '\n';
   const proc = launch(state.bin, args, { input, signal, timeout: 15 * 60 * 1000 });
@@ -310,11 +345,10 @@ async function* streamCompletion(body, { signal } = {}) {
   }
 }
 
-// The cheapest model of the list answers the diagnostic's test request.
+// The cheapest model of the list, at its lowest level, answers the diagnostic's test request.
 function diagnosticModel(models) {
-  const slugs = models.map(row => row.slug);
-  return slugs.find(slug => /^gemini-.*helium.*-low$/i.test(slug)) || slugs.find(slug => /^gemini-.*-low$/i.test(slug))
-    || slugs.find(slug => /^gemini-/i.test(slug)) || slugs[0] || '';
+  const row = models.find(item => /^gemini-.*helium/i.test(item.slug)) || models.find(item => /^gemini-/i.test(item.slug)) || models[0];
+  return row ? { model: row.slug, effort: row.efforts[0] || '' } : { model: '', effort: '' };
 }
 
 // Same steps as the Claude diagnostic: program, version, sign-in, catalog,
@@ -333,11 +367,11 @@ async function diagnose() {
   if (!info.loggedIn) return done();
   add('models', info.models.length ? 'ok' : 'fail', { count: info.models.length });
   if (!info.models.length) return done();
-  const model = diagnosticModel(info.models);
+  const { model, effort } = diagnosticModel(info.models);
   const sent = Date.now();
   let first = 0, answer = '', problem = null;
   try {
-    for await (const part of streamCompletion({ model, stream: true, messages: [{ role: 'user', content: 'Réponds uniquement par : OK' }] })) {
+    for await (const part of streamCompletion({ model, reasoning_effort: effort, stream: true, messages: [{ role: 'user', content: 'Réponds uniquement par : OK' }] })) {
       const delta = part.choices?.[0]?.delta;
       if (delta?.content) { if (!first) first = Date.now() - sent; answer += delta.content; }
     }
@@ -356,7 +390,7 @@ async function diagnose() {
 }
 
 module.exports = {
-  status, publicStatus, publicJob, start, cancel, streamCompletion, diagnose, parseModels, parseQuota,
+  status, publicStatus, publicJob, start, cancel, streamCompletion, diagnose, parseModels, parseQuota, groupModels, resolveModel,
   noteFallback: note => { fallbackNote = note; },
   lastFallbackNote: () => fallbackNote,
   collect: (body, options) => collect(body, options, streamCompletion),

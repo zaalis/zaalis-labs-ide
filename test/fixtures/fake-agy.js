@@ -5,7 +5,7 @@ const assert = require('node:assert/strict');
 const reset = new Date(Date.now() + 3 * 3600 * 1000).toISOString();
 if (args.includes('--version')) console.log('1.6.1');
 else if (args.includes('login')) console.log('Signed in as someone@example.com (Google OAuth).');
-else if (args.includes('models')) console.log('Fetching available models...\ngemini-4-neon-high\tGemini Neon (High)\ngemini-helium-low\tGemini Helium (Low)');
+else if (args.includes('models')) console.log('Fetching available models...\ngemini-4-neon-high\tGemini Neon (High)\ngemini-4-neon-low\tGemini Neon (Low)\ngemini-helium-low\tGemini Helium (Low)\ngemini-pro-orchestrator\tOrchestrator (Carbon)');
 else if (args.includes('usage')) {
   assert.ok(args.includes('--json'));
   console.log(JSON.stringify({ status: 'SUCCESS', command: { name: 'usage', data: { groups: [
