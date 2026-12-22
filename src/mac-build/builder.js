@@ -126,9 +126,16 @@ class Build {
     }
   }
 
+  // A locked keychain is told at once, not after an hour of building.
+  // For iOS, Xcode may still create the missing certificate by itself.
+  async canSign({ identity, platform }, signal) {
+    const { signing } = parsePairs(await this.insist(async () => (await this.link.run(this.mac, 'signing', [identity === '-' || platform === 'ios' ? '' : identity], { signal, timeout: 60000 })).stdout.toString()));
+    if (signing === 'keychain_locked' || (signing === 'no_identity' && platform !== 'ios')) throw new MacError(signing);
+  }
   async launch(plan) {
     const signal = this.halt.signal, place = [this.key, this.id];
     this.update({ state: 'starting', progress: null });
+    if (plan.signing && plan.signing !== 'none') await this.canSign(plan, signal);
     await this.insist(async () => {
       await this.link.run(this.mac, 'put', [...place, 'command.sh'], { input: plan.script, signal });
       await this.link.run(this.mac, 'put', [...place, 'artifacts'], { input: plan.artifacts, signal });

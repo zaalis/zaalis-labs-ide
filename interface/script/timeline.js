@@ -50,6 +50,7 @@
         if (name === 'browser') return { key: 'browser', icon: 'browser', fr: () => 'a utilisé le navigateur', en: () => 'used the browser' };
         if (name === 'computer') return { key: 'computer', icon: 'monitor', fr: () => 'a utilisé l’ordinateur', en: () => 'used the computer' };
         if (name === 'vm') return { key: 'vm', icon: 'server', fr: () => 'a utilisé une machine virtuelle', en: () => 'used a virtual machine' };
+        if (name === 'mac_build') return { key: 'mac', icon: 'monitor', fr: () => 'a compilé sur le Mac', en: () => 'built on the Mac' };
         if (name === 'github' || (name === 'workspace' && action === 'github')) return { key: 'github', icon: 'github', brand: 'GitHub', fr: () => 'a utilisé GitHub', en: () => 'used GitHub' };
         if (name === 'workspace') return { key: 'workspace', icon: 'file', fr: () => 'a utilisé l’espace de travail', en: () => 'used the workspace' };
         if (name === 'mcp' || name.startsWith('mcp__')) {

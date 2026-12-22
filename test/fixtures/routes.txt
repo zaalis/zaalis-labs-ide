@@ -206,6 +206,7 @@ POST /api/internal/openai/v1/chat/completions
 POST /api/internal/rust-browser
 POST /api/internal/rust-computer
 POST /api/internal/rust-lab
+POST /api/internal/rust-mac-build
 POST /api/internal/rust-vm
 POST /api/internal/rust-workspace
 POST /api/internal/subscription/:provider/v1/chat/completions

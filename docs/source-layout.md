@@ -12,6 +12,8 @@ The repository root holds project metadata, assets, platform projects, and docum
 | `src/artifacts/` | Local document and spreadsheet artifact generation. |
 | `src/integrations/` | Blender, GitHub, messaging, WhatsApp, and Opale adapters. |
 | `src/laboratory/` | VM management, templates, experiments, and comparisons. |
+| `src/mac-build/` | Builds on the user's own Mac: SSH link and pairing, what is sent, recipes, detection, approvals, and the agent tool. `remote-agent.sh` is the part that runs on the Mac. |
+| `native/mac-assistant/` | The small Mac application that pairs a Mac without a password. Built on macOS only. |
 | `src/runtime/` | Desktop automation, terminal, voice, and platform services. |
 | `scripts/` | Build helpers, source staging, and manual smoke checks. |
 | `test/` | Automated Node.js tests and test fixtures. |

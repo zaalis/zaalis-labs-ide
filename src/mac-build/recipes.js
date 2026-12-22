@@ -318,7 +318,7 @@ function plan(project, choice, { command = '', signing = 'none', identity = '-',
   const covered = Object.fromEntries(parts.map(([name, content]) => [name, sha256(content)]));
   const artifacts = [...base.artifacts, ['made', '-'], ...(base.artifacts.length ? [] : [['search', '-']])];
   return {
-    choice, label: chosen?.label || 'Commande personnalisée', recipe: recipe?.label || 'Commande personnalisée', platform: chosen?.platform || 'macos', signing: mode, custom: !!custom,
+    choice, label: chosen?.label || 'Commande personnalisée', recipe: recipe?.label || 'Commande personnalisée', platform: chosen?.platform || 'macos', signing: mode, identity, custom: !!custom,
     command: text, script: `set -o pipefail\n${custom ? '' : 'set -e\n'}${text}\n`, needs: custom ? [] : chosen.needs, rustTargets: custom ? [] : chosen.rustTargets,
     artifacts: artifacts.map((item) => item.join('\t')).join('\n') + '\n', covered, digest: sha256(JSON.stringify(covered)),
   };

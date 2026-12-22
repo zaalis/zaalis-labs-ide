@@ -110,7 +110,13 @@ test('an Xcode project becomes a .dmg, an .ipa with Payload, and a signed build'
       assert.match(fs.readFileSync(path.join(ipa.output, "L'app.ipa")).toString('latin1'), /Payload\/L'app\.app/);
     }
     assert.deepEqual((await build('xcode:ipa', { signing: 'development', team: 'ABCDE12345', identity: 'x', tools: tools('arm64') })).files?.map((file) => file.name), ["L'app.ipa"]);
+    // Told before the build: no certificate, then a keychain closed to SSH.
+    const signed = { signing: 'development', team: 'ABCDE12345', identity: 'Apple Development: X' }, builds = () => mac.calls().filter((line) => /^xcodebuild/.test(line)).length, before = builds();
+    assert.equal((await build('xcode:dmg-arm64', signed)).code, 'no_identity');
+    mac.write('identities', `  1) ${'A'.repeat(40)} "Apple Development: X"\n     1 valid identities found\n`);
     mac.write('keychain-locked', '');
-    assert.equal((await build('xcode:dmg-arm64', { signing: 'development', team: 'ABCDE12345', identity: 'Apple Development: X' })).code, 'keychain_locked');
+    assert.equal((await build('xcode:dmg-arm64', signed)).code, 'keychain_locked');
+    assert.equal((await build('xcode:ipa', { ...signed, tools: tools('arm64') })).code, 'keychain_locked');
+    assert.equal(builds(), before, 'nothing was built for nothing');
   } finally { mac.dispose(); }
 });

@@ -25,6 +25,8 @@ pub const GITHUB_DESTRUCTIVE_MARK: &str = "GitHub (irréversible)";
 /// Written into the target of a VM request that opens a session on a server
 /// the user registered over SSH.
 pub const VM_REMOTE_MARK: &str = "hôte SSH distant";
+/// Written after the command of a build on the user's own Mac.
+pub const MAC_BUILD_MARK: &str = "sur votre Mac";
 
 /// What a tool is about to do.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -379,6 +381,21 @@ impl Guard {
                     reason: DecisionReason::PlanModeGuard,
                     message: format!("mode plan : seul {} est modifiable ; proposez le plan puis demandez sa validation", self.plan_file),
                 }
+            };
+        }
+
+        // A project the user has not approved yet never runs on their Mac by
+        // itself: rules written for commands of this PC do not cover it, nor
+        // does the autonomous mode. The first yes is then remembered.
+        if request.tool == "mac_build"
+            && request.kind == AccessKind::Execute
+            && request.sensitive
+            && permissions.mode != PermissionMode::Bypass
+            && !self.session_grants.contains(&session_key)
+        {
+            return Decision::Ask {
+                reason: DecisionReason::RiskyCommand,
+                summary: format!("compiler {MAC_BUILD_MARK} : {target}"),
             };
         }
 

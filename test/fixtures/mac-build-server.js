@@ -9,7 +9,7 @@ const manager = require('../../src/mac-build/manager');
 const mac = fakeMac({ cpu: process.argv[2] || 'arm64', authorized: false });
 process.env.ZAALIS_DATA_DIR = path.join(mac.root, 'server');
 process.env.ZAALIS_PORT = process.argv[3] || '31878';
-process.env.ZAALIS_RUST_CORE = 'off';
+process.env.ZAALIS_RUST_CORE ||= 'off';
 const net = { away: false };
 const assistant = path.join(mac.root, 'assistant.zip');
 fs.writeFileSync(assistant, 'assistant');

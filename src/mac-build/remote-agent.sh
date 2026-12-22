@@ -142,10 +142,11 @@ probe)
   fi
   exit 0 ;;
 
-# Can a session opened by SSH sign? A throwaway file says so in advance.
+# Can a session opened by SSH sign with this certificate? A throwaway file
+# says so before a long build.
 signing)
   tools_path
-  identity="$(security find-identity -v -p codesigning 2>/dev/null | sed -n 's/^ *[0-9]*) \([0-9A-F]*\) .*/\1/p' | head -n 1)"
+  identity="$(security find-identity -v -p codesigning 2>/dev/null | grep -F -- "$A1" | sed -n 's/^ *[0-9]*) \([0-9A-F]*\) .*/\1/p' | head -n 1)"
   [ -n "$identity" ] || { say signing no_identity; exit 0; }
   probe="$(mktemp -d "${TMPDIR:-/tmp}/zaalis-sign.XXXXXX")" || fail disk_full
   cp /usr/bin/true "$probe/probe"

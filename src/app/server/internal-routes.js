@@ -11,12 +11,14 @@ const claudeFallback = require('../../accounts/claude-fallback');
 const chatgptSubscription = require('../../accounts/chatgpt-subscription');
 const accountSubscriptions = require('../../accounts/account-subscriptions');
 const workspaceContext = require('../../agent/workspace-context');
+const { agentAction } = require('../../mac-build/agent-action');
+const { describe } = require('../../mac-build/errors');
 const { workspaceServiceAction } = require('../../services/workspace-services');
 
 const { DATA_DIR, app, errorJournal } = require('./environment');
 const { safeEqual, userApiKeys } = require('./accounts');
 const {
-  COMPUTER_STOP_SECRET, automationManager, computerRuns, conversationStore, generalMemory, githubIntegration, laboratory,
+  COMPUTER_STOP_SECRET, automationManager, computerRuns, conversationStore, generalMemory, githubIntegration, laboratory, macBuilds,
   mcpOAuth, pentestStore, pentestTools, skillsStore, taskService, terminalManager, vmManager, workspaceTokens,
 } = require('./services');
 const { sharedConfigForUser } = require('./shared-config');
@@ -86,6 +88,16 @@ app.post('/api/internal/rust-vm', async (req, res) => {
   if (!context) return res.status(401).json({ error: 'Contexte VM invalide.' });
   try { res.json(await vmManager.action(context.user.id, req.body || {}, terminalManager, context.run?.projectRoot || context.projectRoot)); }
   catch (error) { res.status(400).json({ error: error.message }); }
+});
+
+// The `mac_build` tool: the project of the run, on the Mac of its user.
+app.post('/api/internal/rust-mac-build', async (req, res) => {
+  const raw = String(req.headers.authorization || '').replace(/^Bearer\s+/i, '');
+  const entry = [...workspaceTokens.values()].find(item => safeEqual(raw, item.token));
+  const context = entry?.agents.get(String(req.body?.agent_id || ''));
+  if (!context) return res.status(401).json({ error: 'Contexte Mac invalide.' });
+  try { res.json(await agentAction(macBuilds.user(context.user.id), context.run?.projectRoot || context.projectRoot, req.body || {})); }
+  catch (error) { const { message, fix } = describe(error); res.status(400).json({ error: [message, fix].filter(Boolean).join(' ') }); }
 });
 
 // The MCP servers of Blender, Maya and Houdini, served by this process for the

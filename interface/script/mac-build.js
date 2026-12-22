@@ -169,6 +169,7 @@
         if (busy?.waiting && own.presence.status === 'ready') list.push(note('info', busy.waiting.message, text('Zaalis réessaie tout seul.', 'Zaalis tries again on its own.')));
         if (run?.state === 'failed') {
             const fix = run.canFix && ['build_failed', 'rust_target_missing', 'no_artifact', 'collect_failed', 'no_team'].includes(run.code) ? [button(text('Corriger avec l’IA', 'Fix with AI'), () => repair(run), 'ui-button mac-primary')] : [];
+            if (['keychain_locked', 'no_identity', 'no_team'].includes(run.code) && current?.signing !== 'none' && run.root === current?.root) fix.push(button(text('Compiler sans signature', 'Build unsigned'), () => attempt(async () => { await api('/project', 'PUT', { root: root(), signing: 'none' }); await build(); })));
             list.push(note('error', run.error && run.code === 'build_failed' ? run.error : run.message, [run.code === 'build_failed' ? '' : run.error, run.fix].filter(Boolean).join(' — '), ...fix));
         }
         if (run?.state === 'done') list.push(note('good', run.files.map(file => `${file.name} (${size(file.size)})`).join(', '), run.choice.includes('ipa') && !['development', 'store'].includes(current?.signing) ? text('Cet .ipa n’est pas signé : il ne s’installe pas tel quel sur un iPhone.', 'This .ipa is not signed: it cannot be installed on an iPhone as is.') : ''));

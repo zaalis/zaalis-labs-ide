@@ -147,10 +147,11 @@ test('RustAgentBridge._client ignores ephemeral flags and protects active turns 
   if (!executable) return;
 
   const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'zaalis-bridge-fp-'));
-  t.after(() => fs.rmSync(dataDir, { recursive: true, force: true }));
 
   const bridge = new RustAgentBridge({ baseDir: root, dataDir, enabled: true });
-  t.after(async () => { await bridge.close(); });
+  let replacedClient;
+  // Every daemon has ended before its folder goes away.
+  t.after(async () => { await bridge.close(); await replacedClient?.stop(); fs.rmSync(dataDir, { recursive: true, force: true }); });
 
   const baseRuntime = {
     ollamaUrl: 'http://127.0.0.1:11434',
@@ -167,7 +168,7 @@ test('RustAgentBridge._client ignores ephemeral flags and protects active turns 
     computerControl: false,
   };
 
-  const firstClient = bridge._client('user_1', { openai: 'sk-1' }, [], baseRuntime);
+  const firstClient = replacedClient = bridge._client('user_1', { openai: 'sk-1' }, [], baseRuntime);
 
   // Ephemeral per-turn flags must return the exact same client without stopping it.
   const sameAfterFlags = bridge._client('user_1', { openai: 'sk-1' }, [], {

@@ -107,6 +107,7 @@ class AgentdClient {
     if (runtimeConfig && runtimeConfig.browserToken) env.ZAALIS_BROWSER_TOOL_TOKEN = String(runtimeConfig.browserToken);
     if (runtimeConfig && runtimeConfig.workspaceEndpoint) env.ZAALIS_WORKSPACE_ENDPOINT = String(runtimeConfig.workspaceEndpoint);
     if (runtimeConfig && runtimeConfig.workspaceToken) env.ZAALIS_WORKSPACE_TOKEN = String(runtimeConfig.workspaceToken);
+    env.ZAALIS_MAC_BUILD = runtimeConfig?.macBuild ? '1' : '0';
     env.ZAALIS_GITHUB_READ_ONLY = runtimeConfig?.githubReadOnly ? '1' : '0';
     if (runtimeConfig && runtimeConfig.githubToken) env.ZAALIS_GITHUB_TOKEN = String(runtimeConfig.githubToken);
     else delete env.ZAALIS_GITHUB_TOKEN;
@@ -269,6 +270,7 @@ class RustAgentBridge {
       compatEndpoints: Array.isArray(rc.compatEndpoints) ? rc.compatEndpoints : [],
       workspaceEndpoint: rc.workspaceEndpoint || '',
       workspaceToken: rc.workspaceToken || '',
+      macBuild: rc.macBuild === true,
       computerEndpoint: rc.computerEndpoint || '',
       computerToken: rc.computerToken || '',
       browserEndpoint: rc.browserEndpoint || '',
