@@ -1,6 +1,18 @@
 # Plan des gros chantiers
 
-Établi le 2026-12-22 à partir du commit `4f3ffd5`. Rien ici n'est commencé.
+Établi le 2026-12-22 à partir du commit `4f3ffd5`.
+
+## État
+
+| Chantier | État | Commits | Reste à faire |
+| --- | --- | --- | --- |
+| 1. Sécurité restante | fait | `8a1aa0a` | rien |
+| 2. Découpage de `server.js` | fait | `951a24b`, `913f7ba` | les types ne sont contrôlés que sur les modules du serveur |
+| 3. SQLite | fait | `50c4869` | retirer l'import JSON dans deux versions au plus tôt |
+| 4. Revues de PR et issues | fait | `73f0b4e`, `810bdc9` | un essai sur une vraie PR de test |
+| 5. Allègement du dépôt | contrôle CI fait, réécriture répétée sur une copie | `810bdc9` | médias vers les Releases, réécriture réelle : votre accord est nécessaire |
+
+La suite est le plan d'origine, gardé tel quel.
 
 ## Ordre conseillé
 
