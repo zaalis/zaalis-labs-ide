@@ -1032,15 +1032,11 @@ mod tests {
             PathBuf::from("C:\\wt").join(".zaalis-worktrees").join(&hash)
         );
 
-        let already_marked = managed_worktrees_root_with_env(
-            repo_root,
-            Some(OsStr::new("C:\\wt\\.zaalis-worktrees")),
-            None,
-        );
-        assert_eq!(
-            already_marked,
-            PathBuf::from("C:\\wt\\.zaalis-worktrees").join(&hash)
-        );
+        // Built with the platform separator: Linux does not split on backslashes.
+        let marked = Path::new("wt").join(".zaalis-worktrees");
+        let already_marked =
+            managed_worktrees_root_with_env(repo_root, Some(marked.as_os_str()), None);
+        assert_eq!(already_marked, marked.join(&hash));
 
         let fallback = managed_worktrees_root_with_env(repo_root, None, None);
         assert!(fallback.to_string_lossy().contains(".zaalis-worktrees"));

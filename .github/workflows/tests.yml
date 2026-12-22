@@ -63,7 +63,7 @@ jobs:
         run: npm test
 
       - name: Rust tests
-        run: cargo test --manifest-path rust/Cargo.toml --workspace --locked
+        run: cargo test --manifest-path rust/Cargo.toml --workspace --locked --no-fail-fast
 
       - name: Clippy
         run: cargo clippy --manifest-path rust/Cargo.toml --workspace --all-targets --locked
