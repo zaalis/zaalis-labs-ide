@@ -23,6 +23,7 @@ require('./server/session-guard');
 require('./server/profile-routes');
 require('./server/memory-routes');
 require('./server/vm-routes');
+require('./server/mac-build-routes');
 require('./server/terminal-routes');
 require('./server/provider-routes');
 require('./server/chatgpt-routes');
@@ -54,7 +55,7 @@ const platformRuntime = require('../runtime/platform-runtime');
 
 const { APP_DIR, APP_VERSION, DATA_DIR, PORT, app, errorJournal } = require('./server/environment');
 const { storage } = require('./server/accounts');
-const { githubBrowserAuth, laboratory, messengers, taskService, terminalManager, vmManager } = require('./server/services');
+const { githubBrowserAuth, laboratory, macBuilds, messengers, taskService, terminalManager, vmManager } = require('./server/services');
 // Read through the module: these processes start and stop while we run.
 const gguf = require('./server/gguf-engine');
 const remote = require('./server/remote-control');
@@ -144,6 +145,7 @@ const server = app.listen(PORT, '127.0.0.1', (error) => {
   antigravity.status().catch(() => {});
   messengers.restore();
   taskService.start();
+  macBuilds.resume();
   // Away from the start-up work, then checked every hour: one copy a day.
   const backup = () => {
     try { storage.backup(); }
@@ -162,6 +164,7 @@ process.on('exit', antigravity.killAll);
 for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP', 'SIGBREAK']) {
   process.on(signal, async () => {
     unpublishCodestraleBridge();
+    macBuilds.shutdown(); // a build goes on alone on the Mac
     await taskService.shutdown();
     for (const id of githubBrowserAuth.flows.keys()) githubBrowserAuth.cancel(id);
     await messengers.shutdown();

@@ -9,6 +9,8 @@ DELETE /api/conversations
 DELETE /api/conversations/:id
 DELETE /api/houdini/connect
 DELETE /api/knowledge/:id
+DELETE /api/mac-build/macs/:id
+DELETE /api/mac-build/project/approvals
 DELETE /api/maya/connect
 DELETE /api/mcp/oauth/:id
 DELETE /api/opale/connect
@@ -78,6 +80,11 @@ GET /api/integrations/github/repos
 GET /api/integrations/messengers/:provider
 GET /api/keys
 GET /api/knowledge
+GET /api/mac-build
+GET /api/mac-build/builds/:id/log
+GET /api/mac-build/builds/:id/repair
+GET /api/mac-build/scan
+GET /api/mac-build/stream
 GET /api/maya/status
 GET /api/mcp
 GET /api/mcp-oauth/callback
@@ -202,6 +209,15 @@ POST /api/internal/rust-workspace
 POST /api/internal/subscription/:provider/v1/chat/completions
 POST /api/internal/vertex/v1/chat/completions
 POST /api/knowledge
+POST /api/mac-build/builds
+POST /api/mac-build/builds/:id/open
+POST /api/mac-build/builds/:id/stop
+POST /api/mac-build/inspect
+POST /api/mac-build/macs
+POST /api/mac-build/macs/:id/check
+POST /api/mac-build/macs/:id/select
+POST /api/mac-build/project/ignore
+POST /api/mac-build/questions/:id
 POST /api/maya/connect
 POST /api/maya/install
 POST /api/maya/open
@@ -266,6 +282,8 @@ PUT /api/compat/keys
 PUT /api/config
 PUT /api/hooks
 PUT /api/keys
+PUT /api/mac-build/project
+PUT /api/mac-build/settings
 PUT /api/mcp
 PUT /api/openai/access
 PUT /api/preferences

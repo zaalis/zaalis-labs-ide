@@ -62,6 +62,8 @@ const pentestStore = new PentestStore(DATA_DIR);
 const pentestTools = new PentestTools({ dataDir: DATA_DIR });
 const { Laboratory } = require('../../laboratory/laboratory');
 const laboratory = new Laboratory({ dataDir: DATA_DIR, vm: vmManager, terminals: terminalManager });
+const { MacBuildManager } = require('../../mac-build/manager');
+const macBuilds = new MacBuildManager({ directory: path.join(DATA_DIR, 'mac-build') });
 const { CorrectionMemory } = require('../../agent/correction-memory');
 const correctionMemory = new CorrectionMemory(DATA_DIR);
 const conversationStore = new ConversationStore({ storage });
@@ -114,7 +116,7 @@ const messengers = new MessengerIntegrations({ loadUsers, saveUsers, encrypt: en
 
 module.exports = {
   COMPUTER_STOP_SECRET, MCP_OAUTH_REDIRECT, automationManager, commandsStore, computerRuns, continuation, conversationEvents,
-  conversationStore, correctionMemory, fileCheckpoints, generalMemory, githubBrowserAuth, githubIntegration, laboratory,
+  conversationStore, correctionMemory, fileCheckpoints, generalMemory, githubBrowserAuth, githubIntegration, laboratory, macBuilds,
   mcpOAuth, messengers, pentestStore, pentestTools, rustAgentBridge, skillsStore, taskService, terminalManager, vmManager,
   workspaceTokens,
 };
