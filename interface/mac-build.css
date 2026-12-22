@@ -97,3 +97,17 @@ body.has-mac #toast-stack{bottom:52px}
 /* Too narrow for the bar: the panel has the same button. */
 @media(max-width:1000px){.mac-bar .mac-select{display:none}}
 @media(max-width:760px){.mac-panel{right:8px;left:8px;width:auto}}
+
+/* The Mac assistant: link, QR code, six digits. */
+.mac-part{display:flex;flex-direction:column;gap:8px;margin-top:16px}
+.mac-part h3{margin:0;font-size:13px;font-weight:600}
+.mac-part .mac-steps,.mac-part .mac-found{margin:0}
+.mac-share{display:flex;align-items:flex-start;gap:16px}
+.mac-share>div{display:flex;flex:1;flex-direction:column;gap:8px;min-width:0}
+.mac-share p{margin:0}
+.mac-url{display:flex;align-items:center;justify-content:space-between;gap:8px}
+.mac-url code{font:600 14px/1.4 "JetBrains Mono",Consolas,"Cascadia Code",Menlo,monospace;overflow-wrap:anywhere;user-select:all}
+.mac-qr{width:128px;height:128px;flex:none;border-radius:var(--radius-field)}
+.mac-code{margin:16px 0!important;font-size:40px;font-weight:600;font-variant-numeric:tabular-nums;letter-spacing:.04em;text-align:center}
+.mac-link{align-self:flex-start;margin-top:16px}
+@media(max-width:520px){.mac-qr{display:none}}

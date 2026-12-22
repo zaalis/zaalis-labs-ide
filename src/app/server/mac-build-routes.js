@@ -10,6 +10,9 @@ const workspaceContext = require('../../agent/workspace-context');
 const platformRuntime = require('../../runtime/platform-runtime');
 const { describe } = require('../../mac-build/errors');
 
+let QRCode = null;
+try { QRCode = require('qrcode'); } catch { /* optional: the address is shown as text */ }
+
 const { app } = require('./environment');
 const { macBuilds } = require('./services');
 
@@ -30,6 +33,17 @@ app.get('/api/mac-build', route((shop, req) => shop.view(folder(req, req.query.r
 app.get('/api/mac-build/scan', route((shop) => shop.scan()));
 app.post('/api/mac-build/inspect', route((shop, req) => shop.inspect(req.body || {})));
 app.post('/api/mac-build/macs', route((shop, req) => { const { address, port, user, hostKey, password, host } = req.body || {}; return shop.associate({ address, port, user, hostKey, password, host }); }));
+// The Mac assistant: its address and QR code, then the six digits.
+async function pairing(shop) {
+  const view = shop.pairingView();
+  if (view.share) view.share.qr = QRCode && view.share.urls[0] ? await QRCode.toDataURL(view.share.urls[0], { margin: 4, width: 240, color: { dark: '#0a0a0c', light: '#ffffff' } }).catch(() => '') : '';
+  return view;
+}
+app.get('/api/mac-build/assistant', route((shop) => pairing(shop)));
+app.post('/api/mac-build/assistant', route(async (shop) => { await shop.share(); return pairing(shop); }));
+app.delete('/api/mac-build/assistant', route((shop) => { shop.stopSharing(); shop.stopPairing(); }));
+app.post('/api/mac-build/assistant/pair', route((shop, req) => shop.pair(req.body || {})));
+app.post('/api/mac-build/assistant/confirm', route((shop, req) => shop.confirmPairing(req.body?.code)));
 app.delete('/api/mac-build/macs/:id', route((shop, req) => shop.dissociate(req.params.id, { force: req.query.force === '1' })));
 app.post('/api/mac-build/macs/:id/select', route((shop, req) => shop.select(req.params.id)));
 app.post('/api/mac-build/macs/:id/check', route(async (shop, req) => { await shop.presence(shop.mac(req.params.id)).retry(); }));

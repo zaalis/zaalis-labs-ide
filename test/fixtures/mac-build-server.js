@@ -11,9 +11,22 @@ process.env.ZAALIS_DATA_DIR = path.join(mac.root, 'server');
 process.env.ZAALIS_PORT = process.argv[3] || '31878';
 process.env.ZAALIS_RUST_CORE = 'off';
 const net = { away: false };
-const seen = { host: 'MacBook-de-test.local', name: 'MacBook de test', addresses: ['192.168.1.40'], sshPort: 22, assistantPort: 0, texts: {} };
+const assistant = path.join(mac.root, 'assistant.zip');
+fs.writeFileSync(assistant, 'assistant');
+const { createHash } = require('node:crypto');
+const pretend = require('node:net').createServer((socket) => {
+  // The assistant of the pretend Mac: accepts after three seconds.
+  const send = (message) => socket.write(JSON.stringify(message) + '\n'), nonce = createHash('sha256').update(String(Math.random())).digest('hex');
+  socket.on('error', () => {});
+  socket.on('data', (data) => {
+    const message = JSON.parse(String(data));
+    if (message.type === 'hello') { send({ type: 'wait' }); setTimeout(() => send({ type: 'mac', name: 'MacBook', host: 'MacBook-de-test.local', user: 'marie', port: 22, hostKey: mac.config.hostKey, nonce }), 1200); }
+    if (message.type === 'reveal') setTimeout(() => { fs.mkdirSync(path.join(mac.home, '.ssh'), { recursive: true }); fs.appendFileSync(path.join(mac.home, '.ssh', 'authorized_keys'), `restrict ${message.key} zaalis\n`); send({ type: 'done' }); }, 3000);
+  });
+}).listen(0, '127.0.0.1', () => { seen.assistantPort = pretend.address().port; });
+const seen = { host: 'MacBook-de-test.local', name: 'MacBook de test', addresses: ['127.0.0.1'], sshPort: 22, assistantPort: 0, texts: {} };
 const options = {
-  link: mac.link, browse: async () => ({ machines: net.away ? [] : [seen], addresses: [] }), build: { pauses: [300, 500, 1000] },
+  link: mac.link, assistant, share: { addresses: ['127.0.0.1'] }, browse: async () => ({ machines: net.away ? [] : [seen], addresses: [] }), build: { pauses: [300, 500, 1000] },
   presence: { every: 1000, knock: async () => (net.away ? 'away' : 'open'), lookup: async () => [], browse: async () => ({ addresses: [] }) },
 };
 const Original = manager.MacBuildManager;

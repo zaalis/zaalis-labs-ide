@@ -1,4 +1,4 @@
-/* « Mac de compilation » in the IDE: the bar at the top (Compile, Mac, target),
+/* « Mac de compilation » in the IDE: the bar at the top (Compile, Mac, target),
  * the pill at the bottom with its panel, and the question asked before a
  * command runs on the Mac. Everything shown comes from /api/mac-build; with no
  * associated Mac nothing appears outside the settings. */
@@ -260,7 +260,7 @@
         const line = node('div', 'ui-approval-actions'), always = button(text('Toujours pour ce projet', 'Always for this project'), () => answer('always')), once = button(question.reason === 'trigger' ? text('Compiler', 'Build') : text('Une fois', 'Once'), () => answer('once'), 'ui-button mac-primary');
         line.append(button(text('Non', 'No'), () => answer('no')), always, once);
         if (question.reason === 'trigger' && view()?.project?.allowed) always.remove();
-        dialog.append(node('p', 'mac-question-hint', text('« Toujours » vaut pour ce projet, ce Mac et ce contenu exact. S’il change, la question revient.', '“Always” covers this project, this Mac and this exact content. If it changes, you are asked again.')), line);
+        dialog.append(node('p', 'mac-question-hint', text('« Toujours » vaut pour ce projet, ce Mac et ce contenu exact. S’il change, la question revient.', '“Always” covers this project, this Mac and this exact content. If it changes, you are asked again.')), line);
         if (!dialog.open) dialog.showModal();
         once.focus();
     }

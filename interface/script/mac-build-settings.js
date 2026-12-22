@@ -1,4 +1,4 @@
-/* Settings › « Mac de compilation »: the associated Macs, when to build, and
+/* Settings › « Mac de compilation »: the associated Macs, when to build, and
  * the association itself. The assistant page is filled by mac-build-assistant
  * when the server offers it. */
 (() => {
@@ -34,7 +34,7 @@
         try { await api(`/macs/${mac.id}`, 'DELETE'); }
         catch (error) {
             if (error.detail !== 'force') { explain(error); return; }
-            const force = await confirm_(error.message, text('Dissocier quand même efface la clé sur ce PC : elle ne pourra plus servir. La ligne « zaalis » restera dans le fichier .ssh/authorized_keys du Mac jusqu’à ce que vous la retiriez.', 'Removing it anyway erases the key on this PC, so it can no longer be used. The “zaalis” line stays in the Mac’s .ssh/authorized_keys until you delete it.'), text('Dissocier quand même', 'Remove anyway'));
+            const force = await confirm_(error.message, text('Dissocier quand même efface la clé sur ce PC : elle ne pourra plus servir. La ligne « zaalis » restera dans le fichier .ssh/authorized_keys du Mac jusqu’à ce que vous la retiriez.', 'Removing it anyway erases the key on this PC, so it can no longer be used. The “zaalis” line stays in the Mac’s .ssh/authorized_keys until you delete it.'), text('Dissocier quand même', 'Remove anyway'));
             if (!force) return;
             await attempt(() => api(`/macs/${mac.id}?force=1`, 'DELETE'));
         }
@@ -83,7 +83,7 @@
     }
     function open() { leave(); leave = () => {}; if (pages.assistant) pages.assistant(); else manual(); }
 
-    // Without the assistant: « Session à distance » by hand, then the password once.
+    // Without the assistant: « Session à distance » by hand, then the password once.
     function manual() {
         leave(); leave = () => {};
         const found = node('div', 'mac-found'), form = node('form', 'mac-form');
@@ -91,7 +91,7 @@
         const next = node('button', 'ui-button mac-primary', text('Continuer', 'Continue')); next.type = 'submit';
         const again = button(text('Chercher à nouveau', 'Search again'), search);
         const steps = node('ol', 'mac-steps');
-        for (const step of [text('Sur le Mac, ouvrez Réglages Système → Général → Partage.', 'On the Mac, open System Settings → General → Sharing.'), text('Activez « Session à distance ».', 'Turn on “Remote Login”.'), text('Choisissez votre Mac ci-dessous, ou écrivez son adresse.', 'Pick your Mac below, or type its address.')]) steps.append(node('li', '', step));
+        for (const step of [text('Sur le Mac, ouvrez Réglages Système → Général → Partage.', 'On the Mac, open System Settings → General → Sharing.'), text('Activez « Session à distance ».', 'Turn on “Remote Login”.'), text('Choisissez votre Mac ci-dessous, ou écrivez son adresse.', 'Pick your Mac below, or type its address.')]) steps.append(node('li', '', step));
         form.append(field(text('Adresse du Mac', 'Address of the Mac'), address), next);
         form.addEventListener('submit', event => { event.preventDefault(); next.disabled = true; attempt(() => identify({ address: address.value.trim(), host: address.value.trim() })).finally(() => { next.disabled = false; }); });
         async function search() {
@@ -99,7 +99,7 @@
             try {
                 const { machines } = await api('/scan');
                 const macs = machines.filter(item => item.sshPort && item.addresses.length);
-                found.replaceChildren(...(macs.length ? macs.map(item => button(`${item.name} — ${item.host}`, () => attempt(() => identify({ address: item.addresses[0], port: item.sshPort, host: item.host, name: item.name })), 'ui-button mac-found-item')) : [node('p', 'form-hint', text('Aucun Mac trouvé. Vérifiez « Session à distance » et le réseau, ou écrivez l’adresse.', 'No Mac found. Check “Remote Login” and the network, or type the address.'))]));
+                found.replaceChildren(...(macs.length ? macs.map(item => button(`${item.name} — ${item.host}`, () => attempt(() => identify({ address: item.addresses[0], port: item.sshPort, host: item.host, name: item.name })), 'ui-button mac-found-item')) : [node('p', 'form-hint', text('Aucun Mac trouvé. Vérifiez « Session à distance » et le réseau, ou écrivez l’adresse.', 'No Mac found. Check “Remote Login” and the network, or type the address.'))]));
             } catch (error) { found.replaceChildren(node('p', 'mac-problem', error.message)); }
             finally { again.disabled = false; }
         }
@@ -115,7 +115,7 @@
         const send = node('button', 'ui-button mac-primary', text('Associer', 'Add')); send.type = 'submit';
         const help = node('details'); help.append(node('summary', '', text('Comment vérifier l’empreinte ?', 'How do I check the fingerprint?')), node('p', 'form-hint', text('Sur un réseau que vous seul utilisez, vérifiez surtout le nom du Mac. Pour comparer l’empreinte, ouvrez Terminal sur le Mac et lancez la commande ci-dessous : elle doit afficher la même suite de caractères.', 'On a network only you use, checking the Mac’s name is what matters. To compare the fingerprint, open Terminal on the Mac and run the command below: it must print the same characters.')), node('pre', 'approval-content', 'ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub'));
         form.append(node('p', '', text('Empreinte de cette machine :', 'Fingerprint of this machine:')), node('pre', 'approval-content', seen.fingerprint), help, check,
-            field(text('Nom de votre compte sur le Mac', 'Your account name on the Mac'), user, text('Le nom court, affiché dans Réglages Système → Général → Partage → Session à distance, après « ssh » et avant « @ ».', 'The short name, shown in System Settings → General → Sharing → Remote Login, after “ssh” and before “@”.')),
+            field(text('Nom de votre compte sur le Mac', 'Your account name on the Mac'), user, text('Le nom court, affiché dans Réglages Système → Général → Partage → Session à distance, après « ssh » et avant « @ ».', 'The short name, shown in System Settings → General → Sharing → Remote Login, after “ssh” and before “@”.')),
             field(text('Mot de passe de ce compte', 'Password of this account'), password, text('Demandé une seule fois. Il n’est ni enregistré, ni écrit dans un journal, ni envoyé à une IA.', 'Asked only once. It is not saved, not written to any log, and never sent to an AI.')), result, send);
         form.addEventListener('submit', async event => {
             event.preventDefault(); send.disabled = true; result.textContent = text('Association en cours…', 'Adding…');
@@ -129,7 +129,7 @@
     function done(mac) {
         leave(); leave = () => {};
         attempt(refresh);
-        page(text('Mac associé', 'Mac added'), node('p', '', text(`${mac.name} est prêt. Ouvrez un projet puis cliquez sur « Compiler ».`, `${mac.name} is ready. Open a project, then click “Build”.`)), card(mac), button(text('Fermer', 'Close'), () => wizard.close(), 'ui-button mac-primary'));
+        page(text('Mac associé', 'Mac added'), node('p', '', text(`${mac.name} est prêt. Ouvrez un projet puis cliquez sur « Compiler ».`, `${mac.name} is ready. Open a project, then click “Build”.`)), card(mac), button(text('Fermer', 'Close'), () => wizard.close(), 'ui-button mac-primary'));
     }
 
     window.ZaalisMacAssociation = { pages, page, manual, done, field, onLeave: work => { leave = work; } };

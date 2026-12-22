@@ -92,6 +92,54 @@ class Workshop {
     if (!HOST.test(String(address || '')) || !(Number(port) > 0 && Number(port) < 65536)) throw new MacError('name_unknown', { message: 'Adresse du Mac invalide.' });
     return this.link.hostKey({ address, port: Number(port) });
   }
+  // ---- association with the Mac assistant ---------------------------------
+  assistantFile() { const file = this.options.assistant || path.join(__dirname, 'assistant', 'zaalis-assistant-mac.zip'); return fs.existsSync(file) ? file : ''; }
+  async share() {
+    const file = this.assistantFile();
+    if (!file) throw new MacError('assistant_missing', { status: 404 });
+    this.sharing?.stop();
+    const { AssistantServer } = require('./assistant-server');
+    const sharing = this.sharing = new AssistantServer({ file, ...this.options.share });
+    await sharing.start();
+    if (!sharing.urls.length) { sharing.stop(); throw new MacError('assistant_no_network'); }
+    return this.pairingView();
+  }
+  stopSharing() { this.sharing?.stop(); this.sharing = null; }
+  // The user picked a Mac whose assistant is open.
+  pair({ address, port }) {
+    if (!HOST.test(String(address || '')) || !(Number(port) > 0 && Number(port) < 65536)) throw new MacError('assistant_away');
+    this.stopPairing();
+    const { MacPairing } = require('./pairing');
+    const pairing = new MacPairing({ address: String(address), port: Number(port), key: this.link.ensureKey(), ...this.options.pairing });
+    const current = this.pairing = { pairing, confirmed: false, busy: false, mac: null, error: null };
+    pairing.on('change', () => this.finishPairing(current));
+    return this.pairingView();
+  }
+  // « C'est le même code », said on this PC. The Mac asks the same question.
+  confirmPairing(code) {
+    if (!this.pairing?.pairing.code || this.pairing.pairing.code !== String(code)) throw new MacError('gone', { status: 404, message: 'Cette demande n’est plus d’actualité.' });
+    this.pairing.confirmed = true;
+    this.finishPairing(this.pairing);
+    return this.pairingView();
+  }
+  async finishPairing(current) {
+    if (current !== this.pairing || current.busy || !current.confirmed || current.pairing.state !== 'allowed') return;
+    current.busy = true;
+    try { current.mac = await this.associate(current.pairing.mac); this.stopSharing(); }
+    catch (error) { current.error = error; }
+    finally { current.busy = false; }
+  }
+  stopPairing() { this.pairing?.pairing.cancel(); this.pairing = null; }
+  pairingView() {
+    const share = this.sharing, current = this.pairing, pairing = current?.pairing, error = current?.error || pairing?.error;
+    return {
+      assistant: !!this.assistantFile(),
+      share: share ? { urls: share.urls, expires: share.expires, sent: share.sent, closed: share.closed } : null,
+      pair: current ? { state: current.mac ? 'done' : error ? 'failed' : pairing.state === 'allowed' && current.confirmed ? 'associating' : pairing.state, code: pairing.code, confirmed: current.confirmed, mac: current.mac, error: error ? describe(error) : null } : null,
+      now: this.now(),
+    };
+  }
+
   // `hostKey` was confirmed by the user, or by the assistant's six digits.
   async associate({ address, port = 22, user, hostKey, password = '', host = '' }) {
     if (!HOST.test(String(address || '')) || !USER.test(String(user || ''))) throw new MacError('name_unknown', { message: 'Adresse ou nom de compte du Mac invalide.' });
@@ -499,6 +547,7 @@ class Workshop {
 
   close() {
     if (this.changed) clearTimeout(this.changed);
+    this.stopPairing(); this.stopSharing();
     for (const build of this.builds.values()) build.detach();
     this.save(); this.closed = true;
     this.link.stopAll?.();
@@ -531,4 +580,4 @@ class MacBuildManager {
   shutdown() { if (this.timer) clearInterval(this.timer); this.timer = null; for (const workshop of this.workshops.values()) workshop.close(); }
 }
 
-module.exports = { MacBuildManager, Workshop, projectKey, CALM, TICK, OVER };
+module.exports = { MacBuildManager, Workshop, projectKey, visible, CALM, TICK, OVER };

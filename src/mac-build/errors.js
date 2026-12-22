@@ -42,6 +42,14 @@ const MESSAGES = {
   bad_config: ['Le fichier zaalis.build.json est invalide.', 'Corrigez-le ou supprimez-le.'],
   project_changed: ['La commande ou un script de compilation a changé depuis votre accord.', 'Vérifiez la commande et donnez à nouveau votre accord.'],
   denied: ['Compilation refusée.', 'Cliquez sur « Compiler » pour recevoir à nouveau la question.'],
+  assistant_missing: ['L’assistant Mac n’est pas fourni avec cette version de Zaalis.', 'Associez le Mac avec « Session à distance » et votre mot de passe.'],
+  assistant_no_network: ['Ce PC n’est relié à aucun réseau local.', 'Connectez-le au même réseau que le Mac, puis réessayez.'],
+  assistant_away: ['L’assistant Mac ne répond pas.', 'Vérifiez que Zaalis Assistant est ouvert sur le Mac, puis réessayez.'],
+  assistant_busy: ['L’assistant Mac est occupé, ou vient de refuser une demande.', 'Attendez une demi-minute, puis réessayez.'],
+  assistant_closed: ['L’assistant Mac a été fermé, ou la demande a expiré.', 'Ouvrez Zaalis Assistant sur le Mac, puis réessayez.'],
+  assistant_failed: ['L’échange avec l’assistant Mac n’est pas valable : rien n’a été associé.', 'Réessayez. Si cela se répète, un autre appareil gêne peut-être l’échange sur ce réseau.'],
+  assistant_version: ['L’assistant Mac et ce Zaalis ne sont pas de la même version.', 'Reprenez l’assistant proposé par Zaalis.'],
+  assistant_write: ['L’assistant n’a pas pu enregistrer la clé de ce PC sur le Mac.', 'Vérifiez que vous pouvez modifier le dossier .ssh de votre compte.'],
   mac_busy: ['Le Mac compile déjà pour un autre PC.', 'La compilation partira dès qu’il sera libre.'],
 };
 

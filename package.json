@@ -24,6 +24,7 @@
     "assets": [
       "interface/**/*",
       "src/mac-build/*.sh",
+      "src/mac-build/assistant/*.zip",
       "zaalis-browser/app/interface/**/*",
       "zaalis-browser/app/assets/**/*",
       "zaalis-browser/app/src/**/*",

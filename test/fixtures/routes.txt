@@ -9,6 +9,7 @@ DELETE /api/conversations
 DELETE /api/conversations/:id
 DELETE /api/houdini/connect
 DELETE /api/knowledge/:id
+DELETE /api/mac-build/assistant
 DELETE /api/mac-build/macs/:id
 DELETE /api/mac-build/project/approvals
 DELETE /api/maya/connect
@@ -81,6 +82,7 @@ GET /api/integrations/messengers/:provider
 GET /api/keys
 GET /api/knowledge
 GET /api/mac-build
+GET /api/mac-build/assistant
 GET /api/mac-build/builds/:id/log
 GET /api/mac-build/builds/:id/repair
 GET /api/mac-build/scan
@@ -209,6 +211,9 @@ POST /api/internal/rust-workspace
 POST /api/internal/subscription/:provider/v1/chat/completions
 POST /api/internal/vertex/v1/chat/completions
 POST /api/knowledge
+POST /api/mac-build/assistant
+POST /api/mac-build/assistant/confirm
+POST /api/mac-build/assistant/pair
 POST /api/mac-build/builds
 POST /api/mac-build/builds/:id/open
 POST /api/mac-build/builds/:id/stop
