@@ -31,7 +31,7 @@ function modelCapabilities(provider, model, options = {}) {
     if (/^(gpt-[56]|gpt-daybreak|o1|o3|o4)/.test(lower)) result.reasoning.mode = 'effort';
   } else if (id === 'claude') {
     result.vision = true;
-    if (/opus|sonnet|fable/.test(lower)) result.reasoning.mode = 'effort';
+    if (/opus|sonnet|fable|mythos|haiku-[5-9]/.test(lower)) result.reasoning.mode = 'effort';
   } else if (id === 'gemini') {
     result.vision = true;
     if (/2\.5|^gemini-[34]|thinking/.test(lower)) result.reasoning.mode = 'effort';

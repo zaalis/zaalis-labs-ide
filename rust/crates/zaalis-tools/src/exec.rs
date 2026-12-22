@@ -221,7 +221,7 @@ impl Tool for ExecTool {
     fn definition(&self) -> ToolDefinition {
         let (description, input_schema) = match self.kind {
             ExecKind::Run => (
-                "Exécuter une commande bornée dans le workspace et attendre son résultat.",
+                "Exécuter une commande qui se termine seule (test court, git, script) et attendre sa sortie. Pour un serveur, un watcher ou une longue compilation utilise process ; pour un programme qui pose des questions, pty.",
                 object(
                     json!({"command":{"type":"string"},"timeout_ms":{"type":"integer","minimum":1,"maximum":3600000}}),
                     &["command"],
@@ -239,7 +239,7 @@ impl Tool for ExecTool {
                 ]}),
             ),
             ExecKind::Pty => (
-                "Piloter une vraie pseudo-console interactive avec redimensionnement.",
+                "Pseudo-console interactive, seulement pour un programme qui exige un terminal (invites, menus, REPL). Sinon utilise run, ou process pour une tâche longue.",
                 json!({"type":"object","oneOf":[
                     object(json!({"action":{"const":"start"},"command":{"type":"string"},"rows":{"type":"integer","minimum":2,"maximum":500},"cols":{"type":"integer","minimum":10,"maximum":1000}}), &["action"]),
                     object(json!({"action":{"const":"poll"},"pty_id":{"type":"string"}}), &["action","pty_id"]),

@@ -160,6 +160,8 @@ impl ToolRuntime {
             .expect("tools lock poisoned")
             .values()
             .map(|tool| tool.definition())
+            // Same tool as `grep`: still accepted when called, never offered.
+            .filter(|definition| definition.name != "code_search")
             .collect();
         definitions.extend(crate::discovery::definitions());
         definitions.sort_by(|left, right| left.name.cmp(&right.name));

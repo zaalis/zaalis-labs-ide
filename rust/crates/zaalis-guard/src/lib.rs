@@ -22,7 +22,7 @@ pub mod powershell;
 pub mod reviewer;
 
 pub use command::{analyse, CommandAnalysis, Finding, Segment, KNOWN_SAFE_BINARIES};
-pub use engine::{AccessRequest, AuditEntry, Evaluation, GrantKey, Guard, GITHUB_REPO_DELETE_MARK, VM_NETWORK_MARK, VM_REMOTE_MARK};
+pub use engine::{AccessRequest, AuditEntry, Evaluation, GrantKey, Guard, GITHUB_DESTRUCTIVE_MARK, GITHUB_REPO_DELETE_MARK, VM_NETWORK_MARK, VM_REMOTE_MARK};
 pub use powershell::Obfuscation;
 pub use reviewer::{may_delegate, AlwaysAsk, ReviewRequest, ReviewVerdict, Reviewer};
 

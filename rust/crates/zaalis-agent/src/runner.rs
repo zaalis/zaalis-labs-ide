@@ -382,7 +382,7 @@ pub(crate) async fn run_agent(
         let available_tools = session.tools.definitions();
         let desktop_control = available_tools.iter().any(|tool| tool.name == "computer");
         let mut runtime_system =
-            system_prompt(&session, &node, planning, &files_changed);
+            system_prompt(&session, &node, planning);
         if desktop_control {
             runtime_system.push_str(&desktop_mode_prompt(&available_tools));
         }
@@ -419,6 +419,7 @@ pub(crate) async fn run_agent(
             )));
         }
         if crate::context::compact(&mut history, input_budget)? {
+            crate::context::note_changed_files(&mut history, &files_changed);
             usage.context_compactions = usage.context_compactions.saturating_add(1);
             session.update_usage(&node.id, usage).await;
         }

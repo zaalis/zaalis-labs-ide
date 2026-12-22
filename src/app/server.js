@@ -15,6 +15,7 @@ const { createWindowsComputerAction } = require('../runtime/windows-computer');
 const { TerminalManager, TERMINAL_PROFILE_IDS, DEFAULT_TERMINAL_PROFILE } = require('../runtime/terminal-manager');
 const { RustAgentBridge } = require('../agent/rust-agent-bridge');
 const { mobileAllowed, tunnelRouteAllowed } = require('../agent/tunnel-policy');
+const requestGuard = require('./request-guard');
 const { registerSecret } = require('../agent/secrets-mask');
 const modelCatalog = require('../accounts/model-catalog');
 const compatProviders = require('../accounts/compat-providers');
@@ -357,6 +358,14 @@ function browserUser(req) {
     return String(b.lastLoginAt || b.createdAt || '').localeCompare(String(a.lastLoginAt || a.createdAt || ''));
   })[0];
 }
+// True for a local companion that knows a shared secret (the values only;
+// which routes each one reaches is decided by the auth guard below).
+function hasBridgeSecret(req) {
+  const browser = String(req.headers['x-zaalis-browser'] || '');
+  if (browser && safeEqual(browser, BROWSER_SECRET)) return true;
+  const codestrale = String(req.headers[CODESTRALE_HEADER] || '');
+  return !!codestrale && safeEqual(codestrale, CODESTRALE_SECRET);
+}
 // The browser only reaches chat, the local model lists (to fill its menus) and
 // the local voice bricks — never files, exec or keys.
 function browserAllowed(p) {
@@ -567,6 +576,11 @@ app.use((req, res, next) => {
     return res.status(403).json({ error: 'Forbidden: invalid tunnel origin' });
   }
   req.isTunnel = !!tunnelMarker;
+  // A web page in the user's browser also connects from this PC: check which
+  // site is talking. The tunnel has its own secret marker, verified above.
+  if (!req.isTunnel && requestGuard.refusal(req.headers, { trusted: hasBridgeSecret(req) })) {
+    return res.status(403).json({ error: 'Forbidden: cross-site request' });
+  }
   if (req.isTunnel && !tunnelRouteAllowed(req.method, req.path)) {
     return res.status(403).json({ error: 'Action indisponible via le tunnel.' });
   }
@@ -606,6 +620,9 @@ app.use((req, res, next) => {
   next();
 });
 
+// Public routes take a few fields: no reason to buffer megabytes before the
+// session check. The large limit is for chats carrying images.
+app.use('/api/auth', express.json({ limit: '2mb' }));
 app.use(express.json({ limit: '50mb' }));
 // The web interface (index.html, css, js) lives in the interface/ folder.
 app.use(express.static(path.join(APP_DIR, 'interface'), {
@@ -618,6 +635,7 @@ app.use(express.static(path.join(APP_DIR, 'interface'), {
 // AUTH API (public)
 // ---------------------------------------------------------------------------
 const EMAIL_RE = /^[^@\s]+@[^@\s]+\.[^@\s]+$/;
+const loginLimiter = requestGuard.createLoginLimiter();
 
 const NAME_RE = /^\p{L}[\p{L}\p{M}' .-]{0,59}$/u;
 const cleanName = (value) => String(value || '').normalize('NFC').replace(/\s+/g, ' ').trim();
@@ -663,12 +681,19 @@ app.post('/api/auth/register', (req, res) => {
 app.post('/api/auth/login', (req, res) => {
   const { email, password } = req.body || {};
   const emailNorm = String(email || '').trim().toLowerCase();
+  const wait = loginLimiter.retryAfter(emailNorm);
+  if (wait) {
+    res.setHeader('Retry-After', String(wait));
+    return res.status(429).json({ error: `Trop de tentatives. Réessayez dans ${wait} secondes.` });
+  }
   const user = loadUsers().find((u) => u.email === emailNorm);
   // Always compute a hash to keep timing similar whether or not the user exists.
   const candidate = hashPassword(password || '', user ? user.salt : 'x'.repeat(32));
   if (!user || !safeEqual(candidate, user.hash)) {
+    loginLimiter.fail(emailNorm);
     return res.status(401).json({ error: 'Email ou mot de passe incorrect.' });
   }
+  loginLimiter.success(emailNorm);
   // Remember the last login (used by the zaalis browser bridge to pick which
   // account to answer for when no IDE session has been seen yet).
   try {
@@ -5753,14 +5778,21 @@ async function startOllamaIfNeeded() {
 // ---------------------------------------------------------------------------
 // START
 // ---------------------------------------------------------------------------
-// Listen on the default (dual-stack) interface so both http://localhost
-// (IPv6 ::1) and http://127.0.0.1 (IPv4) work. Network exposure is still
-// blocked at the application layer: the loopback guard above returns 403 to
-// any request whose remote address is not a loopback address.
-const server = app.listen(PORT, () => {
+// Listen on the two loopback addresses only, so both http://localhost (::1 or
+// 127.0.0.1) work and nothing on the network can even open a connection. The
+// guard above stays as a second barrier.
+const server = app.listen(PORT, '127.0.0.1', (error) => {
+  if (error) {
+    console.error(`Impossible d'ecouter sur le port ${PORT} : ${error.message}`);
+    process.exit(1);
+  }
   const address = server.address();
   // The bound port, not the requested one, is what codestrale must dial.
   const bound = (address && typeof address === 'object' && address.port) || PORT;
+  // Best effort: a machine without IPv6 keeps the IPv4 listener.
+  require('http').createServer(app).on('error', (ipv6Error) => {
+    console.warn(`Adresse ::1 indisponible : ${ipv6Error.code || ipv6Error.message}`);
+  }).listen(bound, '::1');
   console.log(`Server running on http://localhost:${bound} (local access only)`);
   publishCodestraleBridge(bound);
   startOllamaIfNeeded();

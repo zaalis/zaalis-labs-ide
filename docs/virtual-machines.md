@@ -41,3 +41,9 @@ node scripts/vm-mistral-smoke.js
 ```
 
 The fixture uses the real Rust engine and a real Sandbox with a scripted provider. It proves import, C# compilation, and result retrieval without host permission; it does not measure model skill. The last command calls Mistral Small with an already configured key. An HTTP 429 response does not validate model behavior.
+
+## Limits (2026-12)
+
+- `exec` runs for 2 minutes by default and up to 30 minutes with `timeoutMs`, for long builds and test suites.
+- A connected (`internet`) Linux VM whose guest firewall cannot be verified is stopped instead of being handed to the agent.
+- Docker containers start with every Linux capability dropped except those package installs need.

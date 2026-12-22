@@ -1,5 +1,6 @@
 {
-  "name": "connexion-ide",
+  "name": "zaalis-labs-ide",
+  "private": true,
   "version": "1.0.17",
   "description": "Local Zaalis IDE with an Express server, CLI, and native Windows shell.",
   "main": "src/app/server.js",
@@ -30,7 +31,7 @@
   },
   "keywords": [],
   "author": "",
-  "license": "ISC",
+  "license": "UNLICENSED",
   "type": "commonjs",
   "dependencies": {
     "cors": "^2.8.6",

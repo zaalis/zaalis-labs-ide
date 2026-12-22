@@ -103,6 +103,8 @@ impl Tool for WorkspaceTool {
             let (method, endpoint) = github_api(&input);
             let target = if kind == AccessKind::Delete {
                 format!("{} {endpoint}", zaalis_guard::GITHUB_REPO_DELETE_MARK)
+            } else if hard_to_undo(&method, &endpoint) {
+                format!("{} : {method} {endpoint}", zaalis_guard::GITHUB_DESTRUCTIVE_MARK)
             } else {
                 format!("GitHub API : {method} {endpoint}")
             };
@@ -140,9 +142,54 @@ fn github_api(input: &Value) -> (String, String) {
     (method, endpoint)
 }
 
+/// Writes that cannot simply be reverted: any deletion, a merge, a history
+/// rewrite, branch protection, repository settings, access and secrets.
+fn hard_to_undo(method: &str, endpoint: &str) -> bool {
+    if method == "DELETE" {
+        return true;
+    }
+    if method == "GET" {
+        return false;
+    }
+    let path = endpoint.split('?').next().unwrap_or("").trim_matches('/').to_ascii_lowercase();
+    let parts: Vec<&str> = path.split('/').collect();
+    let repository_itself = parts.len() == 3 && parts[0] == "repos";
+    repository_itself
+        || parts.iter().any(|part| {
+            matches!(
+                *part,
+                "merge" | "merges" | "protection" | "rulesets" | "collaborators" | "transfer"
+                    | "secrets" | "keys" | "hooks"
+            )
+        })
+        || (method == "PATCH" && path.contains("/git/refs/"))
+}
+
 /// `DELETE /repos/{owner}/{repo}`: deleting a whole repository.
 fn deletes_repository(endpoint: &str) -> bool {
     let path = endpoint.split('?').next().unwrap_or("").trim_matches('/');
     let parts: Vec<&str> = path.split('/').collect();
     parts.len() == 3 && parts[0].eq_ignore_ascii_case("repos")
+}
+
+#[cfg(test)]
+mod github_risk_tests {
+    use super::hard_to_undo;
+
+    #[test]
+    fn hard_to_undo_calls_are_told_apart_from_ordinary_writes() {
+        for (method, endpoint) in [
+            ("DELETE", "/repos/o/r/git/refs/heads/x"),
+            ("PUT", "/repos/o/r/pulls/3/merge"),
+            ("PUT", "/repos/o/r/branches/main/protection"),
+            ("PATCH", "/repos/o/r"),
+            ("PATCH", "/repos/o/r/git/refs/heads/main"),
+            ("PUT", "repos/o/r/collaborators/someone"),
+        ] {
+            assert!(hard_to_undo(method, endpoint), "{method} {endpoint}");
+        }
+        for (method, endpoint) in [("GET", "/repos/o/r"), ("POST", "/repos/o/r/issues"), ("PATCH", "/repos/o/r/issues/1"), ("POST", "/repos/o/r/pulls")] {
+            assert!(!hard_to_undo(method, endpoint), "{method} {endpoint}");
+        }
+    }
 }

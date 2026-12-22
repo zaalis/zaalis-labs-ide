@@ -181,7 +181,7 @@ impl Tool for FilesystemTool {
     fn definition(&self) -> ToolDefinition {
         let (description, input_schema) = match self.kind {
             FilesystemKind::Read => (
-                "Lire un ou plusieurs fichiers du workspace avec numéros de ligne. Une image (png, jpg, gif, webp ; 8 Mo au plus) est montrée au modèle comme image.",
+                "Lire un ou plusieurs fichiers du workspace avec numéros de ligne. Une image (png, jpg, gif, webp ; 8 Mo au plus) est montrée au modèle comme image. Pour un gros fichier, cible avec offset et limit ; pour trouver où se trouve un texte, utilise d'abord grep.",
                 schema(
                     json!({
                         "path": {"type":"string"},
@@ -193,40 +193,40 @@ impl Tool for FilesystemTool {
                 ),
             ),
             FilesystemKind::List => (
-                "Lister un dossier du workspace.",
+                "Lister le contenu direct d'un dossier du workspace. Pour plusieurs niveaux utilise tree ; pour trouver des fichiers par nom utilise glob.",
                 schema(
                     json!({"path":{"type":"string"},"max":{"type":"integer","minimum":1}}),
                     &[],
                 ),
             ),
             FilesystemKind::Tree => (
-                "Afficher l'arborescence bornée du workspace.",
+                "Vue d'ensemble de l'arborescence (profondeur et nombre bornés). Utile une fois pour découvrir un projet, pas pour chercher un fichier précis (glob) ni un texte (grep).",
                 schema(
                     json!({"path":{"type":"string"},"depth":{"type":"integer","minimum":1},"max":{"type":"integer","minimum":1}}),
                     &[],
                 ),
             ),
             FilesystemKind::Glob => (
-                "Trouver des chemins par motif glob.",
+                "Trouver des fichiers par leur nom ou chemin avec un motif glob (ex. src/**/*.rs). Ne lit pas le contenu : utilise grep pour cela.",
                 serde_json::to_value(schema_for::<GlobOptions>()).unwrap_or(Value::Null),
             ),
             FilesystemKind::Grep | FilesystemKind::CodeSearch => (
-                "Rechercher du texte ou une expression régulière dans les fichiers.",
+                "Rechercher un texte ou une expression régulière dans le contenu des fichiers du projet. Restreins avec le chemin ou le motif de fichiers pour des résultats lisibles ; préfère cet outil à une commande shell de recherche.",
                 serde_json::to_value(schema_for::<GrepOptions>()).unwrap_or(Value::Null),
             ),
             FilesystemKind::Write => (
-                "Créer ou remplacer atomiquement un fichier.",
+                "Créer un fichier, ou remplacer entièrement son contenu (tout ce qui n'est pas renvoyé est perdu). Pour changer une partie d'un fichier existant, utilise edit ou apply_patch.",
                 schema(
                     json!({"path":{"type":"string"},"content":{"type":"string"}}),
                     &["path", "content"],
                 ),
             ),
             FilesystemKind::Edit => (
-                "Appliquer des remplacements structurés et atomiques à un fichier.",
+                "Remplacer des passages précis d'un fichier, tous ou aucun. Chaque texte recherché doit reproduire exactement le fichier (lis-le avant) et y être unique, sinon ajoute du contexte.",
                 edit_schema(false),
             ),
             FilesystemKind::ApplyPatch => (
-                "Appliquer atomiquement des hunks sur plusieurs fichiers.",
+                "Modifier plusieurs fichiers en une opération : tout est appliqué ou rien. À préférer à plusieurs edit quand les changements dépendent les uns des autres (renommage, signature).",
                 edit_schema(true),
             ),
         };

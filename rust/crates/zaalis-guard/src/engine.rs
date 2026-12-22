@@ -19,6 +19,9 @@ use zaalis_core::{
 pub const VM_NETWORK_MARK: &str = "réseau Internet + réseau local";
 /// Target prefix of a `DELETE /repos/{owner}/{repo}` call: always confirmed.
 pub const GITHUB_REPO_DELETE_MARK: &str = "suppression du dépôt GitHub";
+/// Prefix of the other GitHub API calls that are hard to undo: deletions,
+/// merges, branch protection and repository settings.
+pub const GITHUB_DESTRUCTIVE_MARK: &str = "GitHub (irréversible)";
 /// Written into the target of a VM request that opens a session on a server
 /// the user registered over SSH.
 pub const VM_REMOTE_MARK: &str = "hôte SSH distant";
@@ -401,6 +404,20 @@ impl Guard {
         //     accepted the full-access warning before choosing it.
         if matches!(permissions.mode, PermissionMode::Auto | PermissionMode::Bypass) {
             if permissions.mode == PermissionMode::Auto {
+                // An MCP tool the user never listed and that runs arbitrary
+                // code has the reach of a shell, without any of the command
+                // checks: ask once, the session answer is then remembered.
+                if request.kind == AccessKind::Mcp
+                    && request.sensitive
+                    && runs_code(target)
+                    && matching_rule(&self.persisted, request.kind, target).is_none()
+                    && !self.session_grants.contains(&session_key)
+                {
+                    return Decision::Ask {
+                        reason: DecisionReason::RiskyCommand,
+                        summary: format!("{target} — exécute du code sur ce PC"),
+                    };
+                }
                 if let Some(why) = catastrophic(request, analysis) {
                     return Decision::Ask {
                         reason: DecisionReason::RiskyCommand,
@@ -465,10 +482,14 @@ impl Guard {
         if request.sensitive {
             return Decision::Ask {
                 reason: DecisionReason::ModeAsk,
-                summary: if request.kind == AccessKind::Computer {
-                    describe(request)
-                } else {
+                summary: if matches!(
+                    request.kind,
+                    AccessKind::Read | AccessKind::Write | AccessKind::Edit | AccessKind::Delete
+                ) && request.tool != "merge_agent" && request.tool != "swarm_land"
+                {
                     format!("accès à un fichier sensible : {target}")
+                } else {
+                    describe(request)
                 },
             };
         }
@@ -714,8 +735,19 @@ fn pattern_matches(pattern: &str, target: &str) -> bool {
 
 /// The guard rails autonomous modes keep: what would wreck the machine, the
 /// user's personal folders or shared history, or leak private keys.
+/// Does the name of an MCP tool (`server:tool`) say it runs arbitrary code?
+fn runs_code(target: &str) -> bool {
+    let tool = target.rsplit(':').next().unwrap_or(target).to_ascii_lowercase();
+    ["execute", "exec_", "run_code", "run_command", "eval", "python", "script", "shell", "terminal"]
+        .iter()
+        .any(|word| tool.contains(word))
+}
+
 fn catastrophic(request: &AccessRequest, analysis: &CommandAnalysis) -> Option<&'static str> {
     let target = request.target_text();
+    if target.starts_with(GITHUB_DESTRUCTIVE_MARK) {
+        return Some("action GitHub difficile à annuler");
+    }
     match request.kind {
         AccessKind::Delete if target.starts_with(GITHUB_REPO_DELETE_MARK) => {
             return Some("suppression définitive d'un dépôt GitHub")
@@ -968,6 +1000,22 @@ mod tests {
         assert!(evaluate(PermissionMode::Semi, &request(AccessKind::Computer, "batch")).needs_prompt());
         assert!(evaluate(PermissionMode::Auto, &request(AccessKind::Computer, "type").sensitive(true)).is_allow());
         assert!(evaluate(PermissionMode::Auto, &request(AccessKind::Computer, "batch").sensitive(true)).is_allow());
+    }
+
+    #[test]
+    fn an_unlisted_mcp_tool_that_runs_code_asks_even_in_autonomous_mode() {
+        let code = request(AccessKind::Mcp, "blender:execute_python").sensitive(true);
+        assert!(evaluate(PermissionMode::Auto, &code).needs_prompt());
+        assert!(evaluate(PermissionMode::Bypass, &code).is_allow());
+        // Listed by the user, so not marked sensitive: no prompt.
+        assert!(evaluate(PermissionMode::Auto, &request(AccessKind::Mcp, "blender:execute_python")).is_allow());
+    }
+
+    #[test]
+    fn a_hard_to_undo_github_call_asks_in_autonomous_mode() {
+        let call = request(AccessKind::Write, &format!("{GITHUB_DESTRUCTIVE_MARK} : PUT /repos/o/r/pulls/1/merge"));
+        assert!(evaluate(PermissionMode::Auto, &call).needs_prompt());
+        assert!(evaluate(PermissionMode::Bypass, &call).is_allow());
     }
 
     #[test]

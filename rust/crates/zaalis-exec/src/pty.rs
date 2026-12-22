@@ -145,7 +145,7 @@ impl PtyRuntime {
         let mut builder = shell_builder();
         builder.cwd(&self.root);
         builder.env_clear();
-        for (name, value) in crate::development_environment() {
+        for (name, value) in crate::development_environment(command) {
             builder.env(name, value);
         }
         builder.env("GIT_TERMINAL_PROMPT", "0");

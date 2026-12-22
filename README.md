@@ -6,7 +6,7 @@ Local IDE by zaalis labs, built on a shared Rust agent core, a local Node.js HTT
 
 Download and run:
 
-[zaalis-setup.exe](https://github.com/zaalis/zaalis-labs-ide/raw/main/native/installer/zaalis-setup.exe)
+[zaalis-setup.exe (dernière version)](https://github.com/zaalis/zaalis-labs-ide/releases/latest)
 
 The installer adds the application to Windows and creates launch shortcuts.
 

@@ -23,9 +23,9 @@ use zaalis_core::ModelBinding;
 use zaalis_guard::{ReviewRequest, ReviewVerdict, Reviewer};
 use zaalis_providers::{Message, ProviderPool, TurnEvent, TurnRequest};
 
-/// Output budget. The answer is one line; anything longer is the model
-/// rambling, not deciding.
-const MAX_OUTPUT_TOKENS: u32 = 200;
+/// Output ceiling. The answer is one line, but reasoning models spend hidden
+/// tokens from the same budget: too tight a cap returns nothing at all.
+const MAX_OUTPUT_TOKENS: u32 = 2_000;
 
 const SYSTEM_PROMPT: &str = "\
 Tu es le relecteur de sécurité de zaalis. Un moteur de permissions déterministe \

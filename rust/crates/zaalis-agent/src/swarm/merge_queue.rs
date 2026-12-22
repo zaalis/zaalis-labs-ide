@@ -7,7 +7,6 @@ use zaalis_core::{
     AgentId, PostKind, Result, RosterName, SwarmRole, TaskId, TaskStatus, Workspace as AgentWorkspace,
     ZaalisError,
 };
-use zaalis_git::GitRepository;
 use zaalis_protocol::{Event, SwarmMergeEntry};
 
 #[derive(Debug, Default)]
@@ -46,13 +45,16 @@ impl SwarmMergeQueue {
             .get(agent_id)
             .cloned()
             .ok_or_else(|| ZaalisError::not_found("membre introuvable pour intégration"))?;
-        let (wt_path, branch) = match &node.workspace {
-            Some(AgentWorkspace::Worktree { path, branch }) => (path.clone(), branch.clone()),
-            _ => {
-                return Err(ZaalisError::invalid(
-                    "ce membre ne dispose pas d'un worktree Git isolé à intégrer",
-                ))
-            }
+        let isolated = node
+            .workspace
+            .clone()
+            .filter(|workspace| !matches!(workspace, AgentWorkspace::Direct))
+            .ok_or_else(|| {
+                ZaalisError::invalid("ce membre ne dispose pas d'un espace isolé à intégrer")
+            })?;
+        let branch = match &isolated {
+            AgentWorkspace::Worktree { branch, .. } => branch.clone(),
+            _ => "snapshot".to_owned(),
         };
 
         let position = (self.entries.read().await.len() + 1) as u32;
@@ -62,9 +64,9 @@ impl SwarmMergeQueue {
             position,
         });
 
-        let repo = GitRepository::open(session.config.workspace.root())?;
-        let diff = repo.diff_worktree_against_base(Path::new(&wt_path), None)?;
-        if !diff.has_changes {
+        let root = &session.config.workspace;
+        let paths = crate::integrate::pending_paths(root, &isolated)?;
+        if paths.is_empty() {
             let entry = SwarmMergeEntry {
                 agent_id: agent_id.clone(),
                 branch,
@@ -83,47 +85,36 @@ impl SwarmMergeQueue {
             return Ok(entry);
         }
 
-        let mut all_paths = diff.files_changed.clone();
-        for deleted in &diff.files_deleted {
-            if !all_paths.contains(deleted) {
-                all_paths.push(deleted.clone());
-            }
+        if let Some(store) = &session.config.checkpoints {
+            store.create(&paths, Some(format!("pre-land:{agent_id}")))?;
         }
-        let checkpoint = if let Some(cp_store) = &session.config.checkpoints {
-            if !all_paths.is_empty() {
-                Some(cp_store.create(&all_paths, Some(format!("pre-land:{agent_id}")))?)
-            } else {
-                None
+
+        let applied = match crate::integrate::apply(root, &isolated) {
+            Ok(applied) => applied,
+            Err(error) => {
+                let msg = format!("Conflit d'intégration sur {branch} : {}", error.message);
+                self.handle_land_failure(swarm, session, agent_id, &node.roster_name, &branch, task_id, msg.clone())
+                    .await;
+                return Err(ZaalisError::invalid(msg));
             }
-        } else {
-            None
         };
 
-        if let Err(conflict_err) = repo.apply_patch_check(&diff.patch) {
-            let msg = format!("Conflit d'intégration sur {branch} : {}", conflict_err.message);
-            self.handle_land_failure(swarm, session, agent_id, &node.roster_name, &branch, task_id, msg.clone())
-                .await;
-            return Err(ZaalisError::invalid(msg));
-        }
-
-        if let Err(apply_err) = repo.apply_patch(&diff.patch) {
-            if let (Some(cp_store), Some(ckpt)) = (&session.config.checkpoints, &checkpoint) {
-                let _ = cp_store.restore(&ckpt.id);
-            }
-            let msg = format!("Échec d'application du patch {branch} : {}", apply_err.message);
-            self.handle_land_failure(swarm, session, agent_id, &node.roster_name, &branch, task_id, msg.clone())
-                .await;
-            return Err(ZaalisError::tool(msg));
-        }
-
         if let Some(cmd) = verify_command.map(str::trim).filter(|c| !c.is_empty()) {
-            let check_res = run_verify_command(session.config.workspace.root(), cmd);
-            if let Err(verify_err) = check_res {
-                if let (Some(cp_store), Some(ckpt)) = (&session.config.checkpoints, &checkpoint) {
-                    let _ = cp_store.restore(&ckpt.id);
-                }
+            let directory = root.root().to_path_buf();
+            let command = cmd.to_owned();
+            let checked = tokio::task::spawn_blocking(move || {
+                run_verify_command(&directory, &command, VERIFY_TIMEOUT)
+            })
+            .await
+            .map_err(|error| ZaalisError::internal(error.to_string()))
+            .and_then(|result| result);
+            if let Err(verify_err) = checked {
+                let rollback = match applied.undo() {
+                    Ok(()) => "intégration annulée".to_owned(),
+                    Err(error) => format!("ANNULATION INCOMPLÈTE : {}", error.message),
+                };
                 let msg = format!(
-                    "Vérification post-intégration `{cmd}` en échec (rollback checkpoint appliqué) : {}",
+                    "Vérification post-intégration `{cmd}` en échec ({rollback}) : {}",
                     verify_err.message
                 );
                 self.handle_land_failure(
@@ -139,17 +130,18 @@ impl SwarmMergeQueue {
                 return Err(ZaalisError::tool(msg));
             }
         }
+        crate::integrate::accept(root, &isolated)?;
 
-        for path in &diff.files_changed {
+        for edit in &applied.files {
             session.events.emit(Event::DiffAvailable {
                 agent_id: agent_id.clone(),
-                path: path.clone(),
-                diff: format!("Intégré depuis {branch}"),
-                added: 1,
-                removed: 0,
+                path: edit.path.clone(),
+                diff: edit.diff.clone(),
+                added: edit.added,
+                removed: edit.removed,
             });
         }
-        let files_count = (diff.files_changed.len() + diff.files_deleted.len()) as u32;
+        let files_count = applied.files.len() as u32;
         let entry = SwarmMergeEntry {
             agent_id: agent_id.clone(),
             branch,
@@ -230,26 +222,87 @@ impl SwarmMergeQueue {
     }
 }
 
-fn run_verify_command(root: &Path, command: &str) -> Result<()> {
+const VERIFY_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(600);
+
+fn run_verify_command(root: &Path, command: &str, timeout: std::time::Duration) -> Result<()> {
+    // Output goes to files: a full pipe would block the command forever.
+    let stamp = format!("zaalis-verify-{}-{}", std::process::id(), zaalis_core::now_ms());
+    let out_path = std::env::temp_dir().join(format!("{stamp}.out"));
+    let err_path = std::env::temp_dir().join(format!("{stamp}.err"));
     #[cfg(target_os = "windows")]
-    let output = std::process::Command::new("cmd")
-        .args(["/d", "/c", command])
-        .current_dir(root)
-        .output()?;
+    let mut process = {
+        let mut process = std::process::Command::new("cmd");
+        process.args(["/d", "/c", command]);
+        process
+    };
     #[cfg(not(target_os = "windows"))]
-    let output = std::process::Command::new("sh")
-        .args(["-c", command])
+    let mut process = {
+        let mut process = std::process::Command::new("sh");
+        process.args(["-c", command]);
+        process
+    };
+    let mut child = process
         .current_dir(root)
-        .output()?;
-    if output.status.success() {
+        .stdin(std::process::Stdio::null())
+        .stdout(std::fs::File::create(&out_path)?)
+        .stderr(std::fs::File::create(&err_path)?)
+        .spawn()?;
+    let deadline = std::time::Instant::now() + timeout;
+    let status = loop {
+        if let Some(status) = child.try_wait()? {
+            break Some(status);
+        }
+        if std::time::Instant::now() >= deadline {
+            // Take the whole process tree down, not only the shell.
+            #[cfg(target_os = "windows")]
+            let _ = std::process::Command::new("taskkill")
+                .args(["/T", "/F", "/PID", &child.id().to_string()])
+                .output();
+            let _ = child.kill();
+            let _ = child.wait();
+            break None;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    };
+    let read = |path: &Path| {
+        String::from_utf8_lossy(&std::fs::read(path).unwrap_or_default())
+            .trim()
+            .to_owned()
+    };
+    let (stdout, stderr) = (read(&out_path), read(&err_path));
+    let _ = std::fs::remove_file(&out_path);
+    let _ = std::fs::remove_file(&err_path);
+    let Some(status) = status else {
+        return Err(ZaalisError::tool(format!(
+            "commande interrompue après {} s",
+            timeout.as_secs()
+        )));
+    };
+    if status.success() {
         return Ok(());
     }
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    Err(ZaalisError::tool(format!(
-        "code {:?} — {}{}",
-        output.status.code(),
-        stderr.trim(),
-        if stderr.trim().is_empty() { stdout.trim() } else { "" }
-    )))
+    let detail = if stderr.is_empty() { stdout } else { stderr };
+    let tail: String = {
+        let chars: Vec<char> = detail.chars().collect();
+        chars[chars.len().saturating_sub(4_000)..].iter().collect()
+    };
+    Err(ZaalisError::tool(format!("code {:?} — {tail}", status.code())))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_verify_command_reports_failure_and_is_bounded_in_time() {
+        let dir = std::env::temp_dir();
+        assert!(run_verify_command(&dir, "exit 0", VERIFY_TIMEOUT).is_ok());
+        assert!(run_verify_command(&dir, "exit 3", VERIFY_TIMEOUT).is_err());
+        let slow = if cfg!(windows) { "ping -n 30 127.0.0.1" } else { "sleep 30" };
+        let started = std::time::Instant::now();
+        let error = run_verify_command(&dir, slow, std::time::Duration::from_secs(1))
+            .expect_err("timeout");
+        assert!(error.message.contains("interrompue"));
+        assert!(started.elapsed() < std::time::Duration::from_secs(10));
+    }
 }

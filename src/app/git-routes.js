@@ -5,6 +5,7 @@
 // message or a branch name is never interpreted as a command.
 
 const { execFile } = require('node:child_process');
+const { scanStaged } = require('./secret-scan');
 
 const BRANCH = /^(?!-)(?!.*\.\.)(?!.*[\x00-\x20~^:?*[\\])(?!.*@\{)[^/][\x21-\x7e]{0,199}(?<![./])$/;
 
@@ -62,14 +63,69 @@ function register(app, { resolveBase, environment, githubToken }) {
       const root = await repo(req);
       const message = String(req.body?.message || '').replace(/\r\n?/g, '\n').trim();
       if (!message || message.length > 20000) return fail(res, 'Message de commit vide ou trop long.');
+      // The index as it was, to put it back if the commit is refused.
+      const before = (await run('git', ['write-tree'], root)).stdout.trim();
       if (req.body?.staged !== true) {
         const add = await run('git', ['add', '-A'], root);
         if (!add.ok) return fail(res, add.stderr);
+      }
+      if (req.body?.allowSecrets !== true) {
+        const names = await run('git', ['diff', '--cached', '--name-only', '--diff-filter=ACMR', '-z'], root);
+        const patch = await run('git', ['diff', '--cached', '--no-ext-diff', '--no-color', '--unified=0'], root);
+        // A diff too large to read is refused rather than passed unchecked.
+        if (!names.ok || !patch.ok) return fail(res, 'Contrôle des secrets impossible (diff trop volumineux) : committez en plusieurs fois.');
+        const found = scanStaged(names.stdout.split('\0').filter(Boolean), patch.stdout);
+        if (found.length) {
+          if (before) await run('git', ['read-tree', before], root);
+          return fail(res, `Commit bloqué, secret probable : ${found.slice(0, 8).map((item) => `${item.file} (${item.reason})`).join(', ')}. Ajoutez ces fichiers à .gitignore ou retirez la clé. Si c’est voulu : /commit --force <message>.`, 409);
+        }
       }
       const out = await run('git', ['commit', '-m', message], root);
       if (!out.ok) return fail(res, (out.stdout + '\n' + out.stderr).trim());
       const sha = (await run('git', ['rev-parse', '--short', 'HEAD'], root)).stdout.trim();
       res.json({ sha, output: out.stdout.trim() });
+    } catch (error) { fail(res, error.message, error.status); }
+  });
+
+  app.post('/api/git/fetch', async (req, res) => {
+    if (!desktop(req, res)) return;
+    try {
+      const root = await repo(req);
+      const out = await run('git', ['fetch', '--prune'], root, { timeout: 180000 });
+      if (!out.ok) return fail(res, out.stderr || out.stdout);
+      const status = await run('git', ['status', '--short', '--branch'], root);
+      res.json({ output: (out.stderr + out.stdout).trim(), tracking: status.stdout.split('\n')[0] || '' });
+    } catch (error) { fail(res, error.message, error.status); }
+  });
+
+  // Fast-forward only: a pull never creates a merge or rewrites local commits.
+  app.post('/api/git/pull', async (req, res) => {
+    if (!desktop(req, res)) return;
+    try {
+      const root = await repo(req);
+      const out = await run('git', ['pull', '--ff-only'], root, { timeout: 180000 });
+      if (!out.ok) return fail(res, `git pull impossible sans fusion : ${(out.stderr || out.stdout).trim()}`);
+      res.json({ output: (out.stdout + out.stderr).trim() });
+    } catch (error) { fail(res, error.message, error.status); }
+  });
+
+  // Latest workflow runs of the current branch, with the log of the last failure.
+  app.get('/api/git/ci', async (req, res) => {
+    try {
+      const root = await repo(req);
+      const token = githubToken(req.user.id);
+      const branch = (await run('git', ['rev-parse', '--abbrev-ref', 'HEAD'], root)).stdout.trim();
+      const out = await run('gh', ['run', 'list', ...(branch && branch !== 'HEAD' ? ['--branch', branch] : []), '--limit', '10', '--json', 'databaseId,name,displayTitle,status,conclusion,url,createdAt'], root, { token });
+      if (out.missing) return fail(res, 'gh (GitHub CLI) n’est pas installé : https://cli.github.com');
+      if (!out.ok) return fail(res, out.stderr || 'Lecture de la CI impossible.');
+      const runs = JSON.parse(out.stdout || '[]');
+      const failed = runs.find((item) => item.conclusion === 'failure');
+      let log = '';
+      if (failed) {
+        const view = await run('gh', ['run', 'view', String(failed.databaseId), '--log-failed'], root, { token, timeout: 120000 });
+        if (view.ok) log = view.stdout.slice(-12000);
+      }
+      res.json({ branch, runs, failed: failed ? failed.databaseId : null, log });
     } catch (error) { fail(res, error.message, error.status); }
   });
 

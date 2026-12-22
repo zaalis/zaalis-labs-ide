@@ -157,8 +157,18 @@ pub fn spawn_member_actor(
                     .insert(agent_id.clone(), linked_cancel.clone());
             }
 
+            let before_turn = history.clone();
             let run_result =
                 run_agent(Arc::clone(&session), node.clone(), history, linked_cancel.clone()).await;
+            if run_result.is_err() {
+                // Keep the brief and the board messages just consumed: a retry
+                // or a model switch must not start from an empty memory.
+                session
+                    .histories
+                    .lock()
+                    .await
+                    .insert(agent_id.clone(), before_turn);
+            }
             linked_cancel.cancel();
             linker.abort();
             session.agent_cancels.lock().await.remove(&agent_id);

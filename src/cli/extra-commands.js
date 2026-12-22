@@ -20,6 +20,9 @@ const SPECS = [
   { name: 'pr', category: 'git', desc: 'pousser la branche et ouvrir une pull request', usage: '[titre]', args: true },
   { name: 'branch', category: 'git', desc: 'lister, basculer ou créer une branche', usage: '[nom]', args: true },
   { name: 'pr-comments', category: 'git', desc: 'commentaires de la pull request', usage: '[numéro]', args: true },
+  { name: 'fetch', category: 'git', desc: 'récupérer l état du dépôt distant' },
+  { name: 'pull', category: 'git', desc: 'mettre la branche à jour (avance rapide)' },
+  { name: 'ci', category: 'git', desc: 'exécutions CI de la branche et journal d échec' },
   { name: 'keybindings', category: 'general', desc: 'raccourcis clavier du terminal' },
 ];
 
@@ -336,7 +339,9 @@ function createExtraCommands(deps) {
   }
 
   // ---- Git ---------------------------------------------------------------
-  async function commit(arg) {
+  async function commit(input) {
+    const allowSecrets = /^--force(\s|$)/.test(input);
+    const arg = allowSecrets ? input.replace(/^--force\s*/, '') : input;
     let message = String(arg || '').trim();
     if (!message) {
       const d = await get('/api/gitdiff?' + q());
@@ -349,7 +354,7 @@ function createExtraCommands(deps) {
       if (!message) throw new Error('Le modèle n a pas proposé de message.');
     }
     if (!(await confirmAction('Committer toutes les modifications avec ce message ?', message))) { out(dim('Rien n a été modifié.')); return; }
-    const result = await post('/api/git/commit', { root: projectRoot(), message });
+    const result = await post('/api/git/commit', { root: projectRoot(), message, allowSecrets });
     ok(`Commit ${result.sha} créé.`);
   }
   async function pr(arg) {
@@ -412,6 +417,15 @@ function createExtraCommands(deps) {
       case 'pr': await pr(arg); break;
       case 'branch': await branch(arg); break;
       case 'pr-comments': await prComments(arg); break;
+      case 'fetch': { const r = await post('/api/git/fetch', { root: projectRoot() }); ok(r.tracking || 'Dépôt distant récupéré.'); break; }
+      case 'pull': { const r = await post('/api/git/pull', { root: projectRoot() }); out(r.output); break; }
+      case 'ci': {
+        const r = await get('/api/git/ci?' + q());
+        for (const item of r.runs || []) out(`  ${(item.conclusion || item.status).padEnd(12)} ${item.name} ${dim(item.url)}`);
+        if (!(r.runs || []).length) out(dim('Aucune exécution CI sur cette branche.'));
+        if (r.log) out(dim(r.log.slice(-3000)));
+        break;
+      }
       case 'keybindings': rows('Raccourcis clavier', KEYS); break;
       default: return false;
     }

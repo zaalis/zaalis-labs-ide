@@ -15,6 +15,7 @@ mod prompt;
 mod progress;
 mod runner;
 mod session;
+mod integrate;
 mod spawn;
 mod swarm;
 mod telemetry;
@@ -607,12 +608,11 @@ mod tests {
         assert!(requests[0].system.contains("Ne présente jamais"));
         // No task state before anything is written…
         assert!(!requests[0].system.contains("index.html"));
-        // …and after the write, the second round's system prompt carries the
-        // real state, exactly once (it replaces rather than accumulates).
-        let after = &requests[1].system;
-        assert!(after.contains("Fichiers déjà créés/modifiés"));
-        assert!(after.contains("index.html"));
-        assert_eq!(after.matches("Fichiers déjà créés/modifiés").count(), 1);
+        // …and after the write the system prompt is byte for byte the same:
+        // changing it would break prompt caches and Claude's thinking binding.
+        // The tool result in the history carries the real state.
+        assert_eq!(requests[0].system, requests[1].system);
+        assert!(format!("{:?}", requests[1].messages).contains("index.html"));
     }
 
     #[tokio::test]

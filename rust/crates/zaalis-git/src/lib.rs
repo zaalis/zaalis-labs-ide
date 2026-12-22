@@ -232,6 +232,57 @@ impl GitRepository {
         Ok(())
     }
 
+    /// Copy the parent's uncommitted work (tracked edits, deletions and new
+    /// files that are not ignored) into a fresh worktree, so the agent working
+    /// there sees the project as it really is, not as of the last commit.
+    pub fn seed_worktree(&self, worktree: &Path) -> Result<()> {
+        let pending = self.diff_worktree_against_base(&self.root, Some("HEAD"))?;
+        if pending.patch.is_empty() {
+            return Ok(());
+        }
+        let args = ["apply", "--binary", "--whitespace=nowarn"].map(OsString::from);
+        let output = run_git_once(&dunce_path(worktree)?, &args, Some(&pending.patch))?;
+        output_result(output).map(|_| ())
+    }
+
+    /// Commit the worktree's current state on its own branch and remember it as
+    /// the point later diffs start from.
+    pub fn mark_baseline(&self, worktree: &Path) -> Result<()> {
+        let worktree = dunce_path(worktree)?;
+        run_git_at(&worktree, ["add", "-A"])?;
+        if !run_git_at(&worktree, ["status", "--porcelain"])?.trim().is_empty() {
+            run_git_at(
+                &worktree,
+                [
+                    "-c", "user.name=Zaalis",
+                    "-c", "user.email=agent@zaalis.local",
+                    "-c", "commit.gpgsign=false",
+                    "-c", "core.hooksPath=/dev/null",
+                    "commit", "-q", "--no-verify", "-m", "zaalis: base du sous-agent",
+                ],
+            )?;
+        }
+        let reference = baseline_ref(&worktree)?;
+        run_git_at(&worktree, ["update-ref", reference.as_str(), "HEAD"])?;
+        Ok(())
+    }
+
+    /// Remove a managed worktree together with its `zaalis/` branch and baseline.
+    pub fn discard_worktree(&self, worktree: &Path, branch: &str) -> Result<()> {
+        let name = worktree
+            .file_name()
+            .and_then(|value| value.to_str())
+            .ok_or_else(|| ZaalisError::invalid("worktree sans nom"))?;
+        let reference = baseline_ref(worktree)?;
+        self.remove_worktree_opts(name, true, true)?;
+        let _ = self.git_with_lock_retry(["update-ref", "-d", reference.as_str()]);
+        if branch.starts_with("zaalis/") {
+            validate_ref(branch)?;
+            let _ = self.git_with_lock_retry(["branch", "-D", "--", branch]);
+        }
+        Ok(())
+    }
+
     pub fn prune_worktrees(&self) -> Result<()> {
         self.git_with_lock_retry(["worktree", "prune"]).map(|_| ())
     }
@@ -324,6 +375,10 @@ impl GitRepository {
             validate_ref(reference)?;
             return Ok(reference.to_owned());
         }
+        let baseline = baseline_ref(wt)?;
+        if let Ok(sha) = run_git_at(wt, ["rev-parse", "--verify", "-q", baseline.as_str()]) {
+            return Ok(sha.trim().to_owned());
+        }
         if let Ok(parent_head) = self.head_sha() {
             if let Ok(merge_base) = run_git_at(wt, ["merge-base", "HEAD", &parent_head]) {
                 let trimmed = merge_base.trim();
@@ -402,6 +457,14 @@ impl Drop for TempIndexGuard {
     fn drop(&mut self) {
         let _ = std::fs::remove_dir_all(&self.dir);
     }
+}
+
+fn baseline_ref(worktree: &Path) -> Result<String> {
+    let name = worktree
+        .file_name()
+        .and_then(|value| value.to_str())
+        .ok_or_else(|| ZaalisError::invalid("worktree sans nom"))?;
+    Ok(format!("refs/zaalis/base/{}", safe_component(name)?))
 }
 
 fn managed_worktrees_root(root: &Path) -> PathBuf {

@@ -47,7 +47,10 @@ class DockerBackend {
     const image = s.image || 'debian:12-slim';
     if (!IMAGE_PATTERN.test(image)) throw new Error('Image Docker invalide.');
     const args = ['run', '-d', '--name', this.name(s), '--hostname', 'zaalis-ctr', '--label', 'zaalis.managed=1', '--label', `zaalis.owner=${process.pid}`,
-      '--memory', `${s.memoryMB}m`, '--cpus', String(s.cpus), '--pids-limit', '512', '--security-opt', 'no-new-privileges'];
+      '--memory', `${s.memoryMB}m`, '--cpus', String(s.cpus), '--pids-limit', '512', '--security-opt', 'no-new-privileges',
+      // Only what package installs need; raw sockets, device nodes and the
+      // rest of Docker's default set are of no use to a build.
+      '--cap-drop', 'ALL', ...['CHOWN', 'DAC_OVERRIDE', 'FOWNER', 'FSETID', 'KILL', 'SETGID', 'SETUID'].flatMap((cap) => ['--cap-add', cap])];
     if (s.network === 'isolated') args.push('--network', 'none');
     args.push(image, 'sleep', 'infinity');
     const created = await this.run(this.exe, args, { timeout: 900000 });

@@ -59,6 +59,24 @@ pub(crate) fn repair_interrupted_tools(messages: &mut Vec<Message>) {
     }
 }
 
+/// The system prompt never changes during a task (prefix caches and Claude's
+/// thinking binding depend on it). The list of files already changed only
+/// matters once older tool results were condensed, so it is written there.
+pub(crate) fn note_changed_files(messages: &mut [Message], files: &[String]) {
+    if files.is_empty() {
+        return;
+    }
+    for message in messages.iter_mut() {
+        if let Message::Assistant { text, .. } = message {
+            if text.starts_with(SUMMARY_MARKER) {
+                text.push_str("\nFichiers déjà créés/modifiés (actions FAITES) : ");
+                text.push_str(&files.join(", "));
+                return;
+            }
+        }
+    }
+}
+
 /// Keep the initial request, the latest request, and complete native-tool groups.
 /// A deterministic extract avoids spending another local inference just to
 /// recover from a full context, and never fabricates decisions or file contents.

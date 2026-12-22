@@ -13,6 +13,9 @@ use serde_json::{json, Value};
 use tokio_util::sync::CancellationToken;
 use zaalis_core::{ProviderId, Usage};
 
+const OFFICIAL_BASE_URL: &str = "https://api.anthropic.com";
+const THINKING_BINDING_BETA: &str = "thinking-binding-controls-2026-08-01";
+
 #[derive(Debug, Clone)]
 pub struct AnthropicConfig {
     pub base_url: String,
@@ -25,7 +28,7 @@ pub struct AnthropicConfig {
 impl AnthropicConfig {
     pub fn new(api_key: impl Into<String>) -> Self {
         Self {
-            base_url: "https://api.anthropic.com/v1".to_owned(),
+            base_url: format!("{OFFICIAL_BASE_URL}/v1"),
             api_key: api_key.into(),
             default_model: "claude-fable-5-2".to_owned(),
             api_version: "2023-06-01".to_owned(),
@@ -106,11 +109,19 @@ impl ModelProvider for AnthropicProvider {
         if request.binding.provider != ProviderId::Claude {
             return Err(ProviderError::invalid("binding envoyé au mauvais provider"));
         }
+        let body = build_request(&self.config, &request, true);
+        let mut headers = self.headers()?;
+        if body.pointer("/thinking/block_binding").is_some() {
+            headers.insert(
+                reqwest::header::HeaderName::from_static("anthropic-beta"),
+                HeaderValue::from_static(THINKING_BINDING_BETA),
+            );
+        }
         let response = transport::send(
             self.client
                 .post(self.config.endpoint())
-                .headers(self.headers()?)
-                .json(&build_request(&self.config, &request, true)),
+                .headers(headers)
+                .json(&body),
             &cancel,
             false,
         )
@@ -138,22 +149,138 @@ pub fn build_request(config: &AnthropicConfig, request: &TurnRequest, stream: bo
     if !request.system.trim().is_empty() {
         body["system"] = Value::String(request.system.clone());
     }
+    // Cache and thinking-binding fields are only known to Anthropic's own
+    // endpoint: a compatible gateway may reject them.
+    let official = config.base_url.starts_with(OFFICIAL_BASE_URL);
     if !request.tools.is_empty() {
-        body["tools"] = Value::Array(request.tools.iter().map(encode_tool).collect());
+        let mut tools: Vec<Value> = request.tools.iter().map(encode_tool).collect();
+        // Breakpoint after the tool catalogue: it stays readable even when the
+        // conversation behind it is compacted.
+        if official {
+            if let Some(last) = tools.last_mut() {
+                last["cache_control"] = json!({ "type": "ephemeral" });
+            }
+        }
+        body["tools"] = Value::Array(tools);
     }
+    // Automatic caching: the breakpoint follows the last block of each request,
+    // so every tool round reads the previous ones from the cache.
+    if official {
+        body["cache_control"] = json!({ "type": "ephemeral" });
+    }
+    let profile = ModelProfile::parse(model);
     if let Some(temperature) = request.temperature {
-        body["temperature"] = json!(temperature);
+        // Recent models answer 400 to any sampling parameter.
+        if profile.accepts_sampling() {
+            body["temperature"] = json!(temperature);
+        }
     }
-    if !request.reasoning.is_off() && supports_adaptive_thinking(model) {
-        body["thinking"] = json!({ "type": "adaptive", "display": "summarized" });
+    let wants_thinking = !request.reasoning.is_off();
+    // Models that bind thinking to its prefix reject a request whose system
+    // prompt, tools or earlier messages changed (compaction, plan approval, a
+    // new turn with another IDE state). Ask the API to drop the stale blocks.
+    let binds = official && profile.preserves_thinking();
+    if (wants_thinking && profile.adaptive_thinking()) || binds {
+        let mut thinking = json!({ "type": "adaptive" });
+        if wants_thinking {
+            thinking["display"] = json!("summarized");
+        }
+        if binds {
+            thinking["block_binding"] = json!({ "prefix_mismatch_behavior": "drop_block" });
+        }
+        body["thinking"] = thinking;
+        // Thinking counts toward max_tokens: leave room for the answer.
         let current = body["max_tokens"].as_u64().unwrap_or(4_096);
-        body["max_tokens"] = json!(current.max(10_000));
+        let floor = if current < 4_096 {
+            2_048
+        } else if request.reasoning.0 >= 3 {
+            64_000
+        } else if wants_thinking {
+            32_000
+        } else {
+            16_000
+        };
+        body["max_tokens"] = json!(current.max(floor));
+    }
+    if wants_thinking {
+        if let Some(effort) = profile.effort(request.reasoning.0) {
+            body["output_config"] = json!({ "effort": effort });
+        }
     }
     body
 }
 
-fn supports_adaptive_thinking(model: &str) -> bool {
-    model.contains("fable") || model.contains("opus") || model.contains("sonnet")
+/// What a Claude model id says about the request fields it accepts.
+#[derive(Debug, Clone, Copy)]
+struct ModelProfile {
+    family: &'static str,
+    version: (u32, u32),
+}
+
+impl ModelProfile {
+    fn parse(model: &str) -> Self {
+        for family in ["fable", "mythos", "opus", "sonnet", "haiku"] {
+            let Some(at) = model.find(family) else {
+                continue;
+            };
+            // `claude-sonnet-4-5-20250929`: the date is not a minor version.
+            let mut numbers = model[at + family.len()..]
+                .split(['-', '.', '@', ':'])
+                .filter(|part| !part.is_empty())
+                .map_while(|part| (part.len() <= 2).then(|| part.parse::<u32>().ok()).flatten());
+            let major = numbers.next().unwrap_or(0);
+            let minor = numbers.next().unwrap_or(0);
+            return Self {
+                family,
+                version: (major, minor),
+            };
+        }
+        Self {
+            family: "",
+            version: (0, 0),
+        }
+    }
+
+    fn adaptive_thinking(self) -> bool {
+        match self.family {
+            "fable" | "mythos" => true,
+            "opus" | "sonnet" => self.version >= (4, 6),
+            "haiku" => self.version >= (5, 0),
+            _ => false,
+        }
+    }
+
+    fn preserves_thinking(self) -> bool {
+        match self.family {
+            "fable" | "mythos" => self.version >= (5, 1),
+            "opus" | "sonnet" | "haiku" => self.version >= (5, 5),
+            _ => false,
+        }
+    }
+
+    fn accepts_sampling(self) -> bool {
+        match self.family {
+            "fable" | "mythos" => false,
+            "opus" => self.version < (4, 7),
+            "sonnet" | "haiku" => self.version < (5, 0),
+            _ => true,
+        }
+    }
+
+    /// The IDE's reasoning level (1 low … 4 max) as `output_config.effort`.
+    fn effort(self, level: u8) -> Option<&'static str> {
+        let opus_4_5 = self.family == "opus" && self.version == (4, 5);
+        if !self.adaptive_thinking() && !opus_4_5 {
+            return None;
+        }
+        Some(match level {
+            1 => "low",
+            2 => "medium",
+            3 => "high",
+            _ if opus_4_5 => "high",
+            _ => "max",
+        })
+    }
 }
 
 fn encode_tool(tool: &ToolSpec) -> Value {
@@ -562,4 +689,75 @@ mod tests {
             })
         ));
     }
+
+    #[test]
+    fn prompt_caching_marks_the_request_and_the_last_tool() {
+        let config = AnthropicConfig::new("k");
+        let mut request = TurnRequest::new(
+            ModelBinding::new(ProviderId::Claude, Some("claude-sonnet-5-6".into())),
+            "s",
+            vec![Message::user("u")],
+        );
+        request.tools = vec![ToolSpec { name: "a".into(), description: "d".into(), schema: json!({"type":"object"}) },
+            ToolSpec { name: "b".into(), description: "d".into(), schema: json!({"type":"object"}) }];
+        let body = build_request(&config, &request, true);
+        assert_eq!(body["cache_control"]["type"], "ephemeral");
+        assert!(body["tools"][0].get("cache_control").is_none());
+        assert_eq!(body["tools"][1]["cache_control"]["type"], "ephemeral");
+        let gateway = build_request(&config.with_base_url("http://localhost:1/v1"), &request, true);
+        assert!(gateway.get("cache_control").is_none());
+        assert!(gateway.pointer("/thinking/block_binding").is_none());
+    }
+
+    #[test]
+    fn the_reasoning_level_is_sent_as_effort() {
+        let config = AnthropicConfig::new("k");
+        for (model, level, effort) in [
+            ("claude-fable-5-2", 1, Some("low")),
+            ("claude-opus-5-6", 3, Some("high")),
+            ("claude-sonnet-5-6", 4, Some("max")),
+            ("claude-haiku-5-5", 2, Some("medium")),
+            ("claude-opus-4-5", 4, Some("high")),
+            ("claude-haiku-4-5", 3, None),
+            ("claude-sonnet-4-5-20250929", 3, None),
+            ("claude-sonnet-5-6", 0, None),
+        ] {
+            let mut request = TurnRequest::new(
+                ModelBinding::new(ProviderId::Claude, Some(model.into())),
+                "s",
+                vec![Message::user("u")],
+            );
+            request.reasoning = ReasoningLevel(level);
+            let body = build_request(&config, &request, true);
+            assert_eq!(body.pointer("/output_config/effort").and_then(Value::as_str), effort, "{model} {level}");
+        }
+    }
+
+    #[test]
+    fn recent_models_drop_stale_thinking_and_get_no_sampling_parameter() {
+        let config = AnthropicConfig::new("k");
+        for model in ["claude-fable-5-2", "claude-opus-5-6", "claude-sonnet-5-6", "claude-haiku-5-5"] {
+            let mut request = TurnRequest::new(
+                ModelBinding::new(ProviderId::Claude, Some(model.into())),
+                "s",
+                vec![Message::user("u")],
+            );
+            request.temperature = Some(0.0);
+            request.max_output_tokens = Some(200);
+            let body = build_request(&config, &request, true);
+            assert_eq!(body["thinking"]["block_binding"]["prefix_mismatch_behavior"], "drop_block", "{model}");
+            assert!(body.get("temperature").is_none(), "{model}");
+            assert_eq!(body["max_tokens"], 2_048, "{model}");
+        }
+        let mut old = TurnRequest::new(
+            ModelBinding::new(ProviderId::Claude, Some("claude-haiku-4-5".into())),
+            "s",
+            vec![Message::user("u")],
+        );
+        old.temperature = Some(0.0);
+        let body = build_request(&config, &old, true);
+        assert!(body.get("thinking").is_none());
+        assert_eq!(body["temperature"], 0.0);
+    }
 }
+

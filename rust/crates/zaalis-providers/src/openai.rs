@@ -280,6 +280,11 @@ impl ModelProvider for OpenAiProvider {
 }
 
 /// Build the request body.
+fn is_openai_reasoning_model(model: &str) -> bool {
+    let bytes = model.as_bytes();
+    model.starts_with("gpt-5") || (bytes.first() == Some(&b'o') && bytes.get(1).is_some_and(u8::is_ascii_digit))
+}
+
 pub fn build_request(config: &OpenAiConfig, request: &TurnRequest, stream: bool) -> Value {
     let capabilities = config.capabilities.for_binding(&request.binding);
     let model = request
@@ -329,11 +334,19 @@ pub fn build_request(config: &OpenAiConfig, request: &TurnRequest, stream: bool)
         );
         body["tool_choice"] = json!("auto");
     }
+    // OpenAI's own endpoint refuses `max_tokens` on its reasoning models and
+    // takes `max_completion_tokens` on every chat model; compatible gateways
+    // and local engines still expect the older name.
+    let official_openai = config.base_url.starts_with("https://api.openai.com");
     if let Some(max) = request.max_output_tokens {
-        body["max_tokens"] = json!(max);
+        let field = if official_openai { "max_completion_tokens" } else { "max_tokens" };
+        body[field] = json!(max);
     }
     if let Some(temperature) = request.temperature {
-        body["temperature"] = json!(temperature);
+        // Reasoning models only accept the default sampling parameters.
+        if !(official_openai && is_openai_reasoning_model(&model)) {
+            body["temperature"] = json!(temperature);
+        }
     }
     let reasoning_style = request.binding.capabilities.as_ref().and_then(|facts| facts.reasoning)
         .map(|mode| match mode {
@@ -2319,4 +2332,24 @@ mod tests {
         // The runtime decides between a correction round and a visible notice.
         assert!(events.iter().any(|event| matches!(event, TurnEvent::InvalidToolCall { reason } if reason == "du texte suit l'appel JSON")));
     }
+
+    #[test]
+    fn openai_reasoning_models_get_the_parameters_they_accept() {
+        let mut request = TurnRequest::new(
+            zaalis_core::ModelBinding::new(ProviderId::Codex, Some("gpt-5.6".into())),
+            "s",
+            vec![Message::user("u")],
+        );
+        request.max_output_tokens = Some(100);
+        request.temperature = Some(0.0);
+        let official = OpenAiConfig::for_provider(ProviderId::Codex, Some("k".into())).expect("openai");
+        let body = build_request(&official, &request, false);
+        assert_eq!(body["max_completion_tokens"], 100);
+        assert!(body.get("max_tokens").is_none() && body.get("temperature").is_none());
+        let gateway = OpenAiConfig::compat("http://localhost:1/v1", None);
+        let body = build_request(&gateway, &request, false);
+        assert_eq!(body["max_tokens"], 100);
+        assert!(body.get("temperature").is_some());
+    }
 }
+

@@ -25,6 +25,32 @@ pub fn register_swarm_tools(tools: &zaalis_tools::ToolRuntime, session: Weak<Ses
     Ok(())
 }
 
+/// Team management belongs to the coordinator. A member keeps only the actions
+/// listed for its role; a plain root agent (not a member) is not restricted.
+async fn require_swarm_role(
+    session: &SessionInner,
+    context: &ToolContext,
+    also_allowed: &[SwarmRole],
+    tool: &str,
+) -> Result<()> {
+    let role = session
+        .tree
+        .lock()
+        .await
+        .get(&context.agent_id)
+        .map(|node| node.swarm_role);
+    match role {
+        Some(role @ (SwarmRole::Worker | SwarmRole::Verifier | SwarmRole::Monitor))
+            if !also_allowed.contains(&role) =>
+        {
+            Err(ZaalisError::denied(format!(
+                "{tool} est réservé au coordinateur du Swarm : demande-le avec swarm_post"
+            )))
+        }
+        _ => Ok(()),
+    }
+}
+
 fn swarm_of(session: &SessionInner) -> Result<std::sync::Arc<SwarmRuntime>> {
     session
         .swarm
@@ -149,6 +175,7 @@ impl Tool for SwarmAddMemberTool {
     async fn execute(&self, input: Value, context: ToolContext, _cancel: CancellationToken) -> Result<ToolResult> {
         let args: AddMemberInput = serde_json::from_value(input)?;
         let session = self.0.upgrade().ok_or_else(ZaalisError::cancelled)?;
+        require_swarm_role(&session, &context, &[], "swarm_add_member").await?;
         let swarm = swarm_of(&session)?;
         if args.swarm_role == SwarmRole::Coordinator || args.swarm_role == SwarmRole::Standard {
             return Err(ZaalisError::invalid("swarm_role autorisé : worker, verifier ou monitor"));
@@ -572,9 +599,18 @@ impl Tool for SwarmSwitchModelTool {
         Ok(AccessRequest::new(context.agent_id.clone(), "swarm_switch_model", AccessKind::Session).with_target(args.name))
     }
 
-    async fn execute(&self, input: Value, _context: ToolContext, _cancel: CancellationToken) -> Result<ToolResult> {
+    async fn execute(&self, input: Value, context: ToolContext, _cancel: CancellationToken) -> Result<ToolResult> {
         let args: SwitchModelInput = serde_json::from_value(input)?;
         let session = self.0.upgrade().ok_or_else(ZaalisError::cancelled)?;
+        let own_name = session
+            .tree
+            .lock()
+            .await
+            .get(&context.agent_id)
+            .and_then(|node| node.roster_name.clone());
+        if own_name != Some(RosterName::parse(&args.name)?) {
+            require_swarm_role(&session, &context, &[], "swarm_switch_model").await?;
+        }
         let swarm = swarm_of(&session)?;
         let target = RosterName::parse(&args.name)?;
         let node = swarm
@@ -623,14 +659,21 @@ impl Tool for SwarmLandTool {
 
     fn access(&self, input: &Value, context: &ToolContext) -> Result<AccessRequest> {
         let args: LandInput = serde_json::from_value(input.clone())?;
-        Ok(AccessRequest::new(context.agent_id.clone(), "swarm_land", AccessKind::Edit)
-            .with_target(format!("merge @{}", args.name))
+        // A verification command runs on the host: the permission engine has to
+        // see it as a command, not as a mere merge.
+        let (kind, target) = match args.verify_command.as_deref().map(str::trim) {
+            Some(command) if !command.is_empty() => (AccessKind::Execute, command.to_owned()),
+            _ => (AccessKind::Edit, format!("merge @{}", args.name)),
+        };
+        Ok(AccessRequest::new(context.agent_id.clone(), "swarm_land", kind)
+            .with_target(target)
             .sensitive(true))
     }
 
-    async fn execute(&self, input: Value, _context: ToolContext, _cancel: CancellationToken) -> Result<ToolResult> {
+    async fn execute(&self, input: Value, context: ToolContext, _cancel: CancellationToken) -> Result<ToolResult> {
         let args: LandInput = serde_json::from_value(input)?;
         let session = self.0.upgrade().ok_or_else(ZaalisError::cancelled)?;
+        require_swarm_role(&session, &context, &[SwarmRole::Verifier], "swarm_land").await?;
         let swarm = swarm_of(&session)?;
         let target = RosterName::parse(&args.name)?;
         let agent_id = swarm
@@ -688,9 +731,10 @@ impl Tool for SwarmKillTool {
         Ok(AccessRequest::new(context.agent_id.clone(), "swarm_kill", AccessKind::Session).with_target(args.name))
     }
 
-    async fn execute(&self, input: Value, _context: ToolContext, _cancel: CancellationToken) -> Result<ToolResult> {
+    async fn execute(&self, input: Value, context: ToolContext, _cancel: CancellationToken) -> Result<ToolResult> {
         let args: KillInput = serde_json::from_value(input)?;
         let session = self.0.upgrade().ok_or_else(ZaalisError::cancelled)?;
+        require_swarm_role(&session, &context, &[], "swarm_kill").await?;
         let swarm = swarm_of(&session)?;
         let target = RosterName::parse(&args.name)?;
         let id = swarm

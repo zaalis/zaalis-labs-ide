@@ -10,7 +10,7 @@ use zaalis_core::{
     now_ms, AccessKind, AgentId, AgentNode, AgentState, Budget, PermissionSet,
     Result, RoleSpec, Workspace as AgentWorkspace, ZaalisError,
 };
-use zaalis_fs::{read_text, Transaction, Workspace, ALWAYS_SKIPPED_DIRS};
+use zaalis_fs::{Workspace, ALWAYS_SKIPPED_DIRS};
 use zaalis_git::GitRepository;
 use zaalis_guard::AccessRequest;
 use zaalis_providers::Message;
@@ -189,6 +189,9 @@ struct ChildOutcome {
     objective: String,
     workspace: Option<AgentWorkspace>,
     report: std::result::Result<zaalis_protocol::AgentReport, ZaalisError>,
+    /// What an isolated child changed, not yet integrated in the parent.
+    pending_files: Vec<String>,
+    pending_patch: String,
 }
 
 impl ChildOutcome {
@@ -196,7 +199,8 @@ impl ChildOutcome {
         match &self.report {
             Ok(report) => json!({
                 "agent_id":self.agent_id,"label":self.label,"objective":self.objective,
-                "workspace":self.workspace,"report":report
+                "workspace":self.workspace,"report":report,
+                "pending_files":self.pending_files
             }),
             Err(error) => json!({
                 "agent_id":self.agent_id,"label":self.label,"objective":self.objective,
@@ -225,7 +229,23 @@ async fn run_child(
     };
     session.finish_agent(&agent_id, run).await;
     session.agent_cancels.lock().await.remove(&agent_id);
-    ChildOutcome { agent_id, label, objective, workspace, report }
+    let mut pending_files = Vec::new();
+    let mut pending_patch = String::new();
+    let mut workspace = workspace;
+    if let Some(isolated) = workspace.clone() {
+        let root = &session.config.workspace;
+        if let Ok(files) = crate::integrate::pending_paths(root, &isolated) {
+            if files.is_empty() && !matches!(isolated, AgentWorkspace::Direct) {
+                // Nothing to integrate: do not leave a worktree behind.
+                crate::integrate::discard(root, Some(&isolated));
+                workspace = None;
+            } else {
+                pending_patch = crate::integrate::pending_patch(root, &isolated).unwrap_or_default();
+                pending_files = files;
+            }
+        }
+    }
+    ChildOutcome { agent_id, label, objective, workspace, report, pending_files, pending_patch }
 }
 
 async fn rollback_prepared(
@@ -238,26 +258,7 @@ async fn rollback_prepared(
             .finish_agent(&child.id, Err(ZaalisError::cancelled()))
             .await;
         session.agent_cancels.lock().await.remove(&child.id);
-        cleanup_isolated_workspace(&session.config.workspace, child.workspace.as_ref());
-    }
-}
-
-pub(crate) fn cleanup_isolated_workspace(
-    root_workspace: &Workspace,
-    workspace: Option<&AgentWorkspace>,
-) {
-    match workspace {
-        Some(AgentWorkspace::Worktree { path, .. }) => {
-            if let Ok(repo) = GitRepository::open(root_workspace.root()) {
-                if let Some(name) = Path::new(path).file_name().and_then(|v| v.to_str()) {
-                    let _ = repo.remove_worktree(name);
-                }
-            }
-        }
-        Some(AgentWorkspace::Snapshot { path }) => {
-            let _ = std::fs::remove_dir_all(path);
-        }
-        _ => {}
+        crate::integrate::discard(&session.config.workspace, child.workspace.as_ref());
     }
 }
 
@@ -291,9 +292,17 @@ fn describe_report(outcome: &ChildOutcome) -> String {
         Ok(report) => truncate_report(&report.summary),
         Err(error) => format!("ÉCHEC : {}", error.message),
     };
+    let changes = if outcome.pending_patch.is_empty() {
+        String::new()
+    } else {
+        format!(
+            "\nModifications proposées (pas encore intégrées au projet, donc absentes de tes lectures) :\n<<<\n{}\n>>>",
+            truncate_report(&outcome.pending_patch)
+        )
+    };
     format!(
-        "### Agent {} — {}\nObjectif : {}\nRapport :\n<<<\n{}\n>>>",
-        outcome.agent_id, outcome.label, outcome.objective, body
+        "### Agent {} — {}\nObjectif : {}\nRapport :\n<<<\n{}\n>>>{}",
+        outcome.agent_id, outcome.label, outcome.objective, body, changes
     )
 }
 
@@ -660,37 +669,29 @@ impl Tool for NativeMergeTool {
     ) -> Result<ToolResult> {
         let args: MergeInput = serde_json::from_value(input)?;
         let session = self.session.upgrade().ok_or_else(ZaalisError::cancelled)?;
-        let (child, report) = child_report(&session, &context.agent_id, &args.agent_id).await?;
-        let source = match &child.workspace {
-            Some(AgentWorkspace::Worktree { path, .. })
-            | Some(AgentWorkspace::Snapshot { path }) => Workspace::open(path)?,
-            _ => {
-                return Err(ZaalisError::invalid(
-                    "le sous-agent n'a pas de workspace isolé à fusionner",
-                ))
-            }
+        let (child, _) = child_report(&session, &context.agent_id, &args.agent_id).await?;
+        let Some(isolated) = child
+            .workspace
+            .filter(|workspace| !matches!(workspace, AgentWorkspace::Direct))
+        else {
+            return Err(ZaalisError::invalid(
+                "le sous-agent n'a pas de workspace isolé à fusionner",
+            ));
         };
-        let mut transaction = Transaction::new();
-        for path in &report.files_changed {
-            if cancel.is_cancelled() {
-                return Err(ZaalisError::cancelled());
-            }
-            let source_path = source.resolve(path)?;
-            if !source_path.is_file() {
-                return Err(ZaalisError::not_found(format!(
-                    "résultat du sous-agent absent : {path}"
-                )));
-            }
-            let text = read_text(source_path.absolute(), zaalis_fs::edit::MAX_WRITE_BYTES)?;
-            let target = context.workspace.resolve(path)?;
-            let mut content = text.content;
-            if text.trailing_newline {
-                content.push('\n');
-            }
-            transaction.write(&target, &content)?;
+        if cancel.is_cancelled() {
+            return Err(ZaalisError::cancelled());
         }
-        let edits = transaction.commit()?;
-        for edit in &edits {
+        let root = &session.config.workspace;
+        let paths = crate::integrate::pending_paths(root, &isolated)?;
+        if paths.is_empty() {
+            return Err(ZaalisError::invalid("ce sous-agent n'a rien modifié"));
+        }
+        if let Some(store) = &session.config.checkpoints {
+            store.create(&paths, Some(format!("pre-merge:{}", args.agent_id)))?;
+        }
+        let applied = crate::integrate::apply(root, &isolated)?;
+        crate::integrate::discard(root, Some(&isolated));
+        for edit in &applied.files {
             session.events.emit(zaalis_protocol::Event::DiffAvailable {
                 agent_id: context.agent_id.clone(),
                 path: edit.path.clone(),
@@ -702,10 +703,10 @@ impl Tool for NativeMergeTool {
         Ok(ToolResult {
             summary: format!(
                 "{} fichier(s) du sous-agent {} intégré(s)",
-                edits.len(),
+                applied.files.len(),
                 args.agent_id
             ),
-            value: serde_json::to_value(edits)?,
+            value: serde_json::to_value(&applied.files)?,
         })
     }
 }
@@ -747,10 +748,21 @@ fn isolate_workspace(workspace: &Workspace, child: &AgentNode) -> Result<AgentWo
         .strip_prefix("agt_")
         .unwrap_or(child.id.as_str());
     let short = &suffix[..suffix.len().min(12)];
-    if let Ok(repository) = GitRepository::open(workspace.root()) {
+    // A repository without any commit cannot hold a worktree: copy it instead.
+    if let Some(repository) = GitRepository::open(workspace.root())
+        .ok()
+        .filter(|repository| repository.head_sha().is_ok())
+    {
         let name = format!("agent-{short}");
         let branch = format!("zaalis/agent/{short}");
         let path = repository.add_worktree(&name, &branch, true)?;
+        if let Err(error) = repository
+            .seed_worktree(&path)
+            .and_then(|()| repository.mark_baseline(&path))
+        {
+            let _ = repository.discard_worktree(&path, &branch);
+            return Err(error);
+        }
         return Ok(AgentWorkspace::Worktree {
             path: path.to_string_lossy().into_owned(),
             branch,
@@ -767,6 +779,7 @@ fn isolate_workspace(workspace: &Workspace, child: &AgentNode) -> Result<AgentWo
         .join(repo_name)
         .join(format!("agent-{short}"));
     copy_snapshot(workspace.root(), &destination)?;
+    crate::integrate::write_manifest(&destination)?;
     Ok(AgentWorkspace::Snapshot {
         path: destination.to_string_lossy().into_owned(),
     })

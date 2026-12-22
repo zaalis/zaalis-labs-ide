@@ -35,6 +35,8 @@ function processAlive(pid) {
   if (!Number.isInteger(pid) || pid <= 0) return false;
   try { process.kill(pid, 0); return true; } catch (error) { return error.code === 'EPERM'; }
 }
+// Long builds and test suites; the default stays at two minutes.
+const MAX_EXEC_MS = 30 * 60 * 1000;
 class VmManager {
   constructor({ appDir, dataDir, docker, sshHosts }) { this.assets = path.join(appDir, 'vm'); if (!fs.existsSync(this.assets)) this.assets = path.join(appDir, 'native', 'vm'); this.root = path.join(dataDir, 'virtual-machines'); fs.mkdirSync(this.root, { recursive: true }); this.sessions = new Map(); this.windowsStarting = false; this.templates = new (require("./vm-templates").VmTemplates)(this.root); this.probe = null;
     this.docker = docker || new DockerBackend(this); this.sshHosts = sshHosts || new SshHosts(this.root);
@@ -205,7 +207,8 @@ class VmManager {
     let report = '';
     try { report = await run('ssh.exe', [...this.sshArgs(s), 'cat /run/zaalis-firewall 2>/dev/null'], { timeout: 15000 }); } catch (error) { report = error.message; }
     s.guestFirewall = /active/.test(report) ? 'active' : 'unavailable';
-    if (s.guestFirewall !== 'active') this.log(s, '\r\nAttention : pare-feu invité indisponible, les services du PC hôte restent joignables depuis cette VM.\r\n');
+    // Without it the VM could reach the services of this PC: do not hand it over.
+    if (s.guestFirewall !== 'active') throw new Error('VM arrêtée : son pare-feu invité n’a pas pu être vérifié, les services de ce PC auraient été joignables. Recréez-la sans réseau (isolated) ou réessayez.');
   }
   guestWorkspace(s) { return s.system === 'ssh' ? `zaalis-workspace/${s.id.slice(SSH_PREFIX.length, SSH_PREFIX.length + 8)}` : '/home/zaalis/workspace'; }
   sshArgs(s) {
@@ -214,7 +217,7 @@ class VmManager {
   }
   async wait(s, test, timeout) { const end = Date.now() + timeout; while (Date.now() < end) { if (s.stopRequested||['stopping','stopped', 'error'].includes(s.status)) throw new Error(s.error || 'VM arrêtée.'); if (await test()) return; await delay(500); } throw new Error('Délai de démarrage ou de commande dépassé.'); }
   exec(s, command, options = {}) {
-    const timeoutMs = Math.max(100, Math.min(120000, options.timeoutMs || 120000));
+    const timeoutMs = Math.max(100, Math.min(MAX_EXEC_MS, options.timeoutMs || 120000));
     if (s.status !== 'ready') return Promise.reject(new Error('La VM n’est pas prête.'));
     if (typeof command !== 'string' || !command.trim() || command.length > 32000) return Promise.reject(new Error('Commande invalide.'));
     const task = s.queue.catch(() => {}).then(async () => {
@@ -381,7 +384,7 @@ class VmManager {
         return { summary: s.status === 'starting' ? 'VM encore en démarrage : rappeler status avec waitMs' : 'État de la VM', machine: this.snapshot(s, 4000) };
       }
       case 'exec': {
-        if (input.timeoutMs != null && (!Number.isInteger(input.timeoutMs) || input.timeoutMs < 1000 || input.timeoutMs > 120000)) throw new Error('timeoutMs invalide : entre 1000 et 120000.');
+        if (input.timeoutMs != null && (!Number.isInteger(input.timeoutMs) || input.timeoutMs < 1000 || input.timeoutMs > MAX_EXEC_MS)) throw new Error(`timeoutMs invalide : entre 1000 et ${MAX_EXEC_MS}.`);
         const result = await this.exec(this.get(input.id, userId), input.command, input.timeoutMs ? { timeoutMs: input.timeoutMs } : {}); return { summary: 'Commande exécutée dans la VM', ...result, output: result.output.slice(-32000), truncated: result.output.length > 32000 }; }
       case 'import_project': return this.importProject(this.get(input.id, userId), projectRoot);
       case 'export_file': return this.exportFile(this.get(input.id,userId),input.path);

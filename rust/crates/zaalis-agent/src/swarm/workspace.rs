@@ -1,5 +1,4 @@
 use crate::session::SessionInner;
-use crate::spawn::cleanup_isolated_workspace;
 use serde::Deserialize;
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
@@ -37,12 +36,19 @@ pub fn provision_member_workspace(
                 .roster_name
                 .as_ref()
                 .map_or("worker", |r| r.as_str());
-            if let Ok(repo) = GitRepository::open(root_workspace.root()) {
+            if let Some(repo) = GitRepository::open(root_workspace.root())
+                .ok()
+                .filter(|repo| repo.head_sha().is_ok())
+            {
                 let wt_name = format!("swarm-{roster}-{short}");
                 let branch = format!("zaalis/swarm/{roster}-{short}");
                 let path = repo.add_worktree(&wt_name, &branch, true)?;
-                if let Err(error) = run_worktree_bootstrap(root_workspace.root(), &path) {
-                    let _ = repo.remove_worktree_opts(&wt_name, true, true);
+                if let Err(error) = repo
+                    .seed_worktree(&path)
+                    .and_then(|()| run_worktree_bootstrap(root_workspace.root(), &path))
+                    .and_then(|()| repo.mark_baseline(&path))
+                {
+                    let _ = repo.discard_worktree(&path, &branch);
                     return Err(error);
                 }
                 return Ok(AgentWorkspace::Worktree {
@@ -83,24 +89,26 @@ pub async fn teardown_member_workspace(
     workspace: Option<&AgentWorkspace>,
     discard_unmerged: bool,
 ) -> Result<()> {
-    match workspace {
-        Some(AgentWorkspace::Worktree { path, .. }) => {
-            let wt_path = Path::new(path);
-            session.tools.kill_workspace_processes(wt_path).await;
-            if let Ok(repo) = GitRepository::open(session.config.workspace.root()) {
-                if let Some(name) = wt_path.file_name().and_then(|v| v.to_str()) {
-                    repo.remove_worktree_opts(name, true, discard_unmerged)?;
-                }
-            }
-            Ok(())
+    let Some(isolated) = workspace else {
+        return Ok(());
+    };
+    let path = match isolated {
+        AgentWorkspace::Worktree { path, .. } | AgentWorkspace::Snapshot { path } => path,
+        AgentWorkspace::Direct => return Ok(()),
+    };
+    session.tools.kill_workspace_processes(Path::new(path)).await;
+    let root = &session.config.workspace;
+    if !discard_unmerged {
+        let pending = crate::integrate::pending_paths(root, isolated)?;
+        if !pending.is_empty() {
+            return Err(ZaalisError::invalid(format!(
+                "modifications non intégrées ({}) : utilise swarm_land, ou discard_unmerged=true pour les abandonner",
+                pending.join(", ")
+            )));
         }
-        Some(AgentWorkspace::Snapshot { path }) => {
-            session.tools.kill_workspace_processes(Path::new(path)).await;
-            cleanup_isolated_workspace(&session.config.workspace, workspace);
-            Ok(())
-        }
-        _ => Ok(()),
     }
+    crate::integrate::discard(root, Some(isolated));
+    Ok(())
 }
 
 /// Clean orphaned `swarm-*` worktrees belonging to terminated sessions if they are clean.
@@ -215,6 +223,7 @@ fn create_snapshot_dir(workspace: &Workspace, folder_name: &str) -> Result<PathB
         let _ = std::fs::remove_dir_all(&destination);
     }
     res?;
+    crate::integrate::write_manifest(&destination)?;
     Ok(destination)
 }
 

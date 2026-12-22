@@ -515,7 +515,7 @@ fn spawn_shell(
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .kill_on_drop(true);
-    for (name, value) in development_environment() {
+    for (name, value) in development_environment(Some(command)) {
         process.env(name, value);
     }
     if let Some((slot, offset)) = worktree_slot_env(root) {
@@ -536,12 +536,25 @@ fn spawn_shell(
     wrapped.spawn().map_err(Into::into)
 }
 
+/// Does this command line run `git` or `gh`?
+fn uses_github_tools(command: &str) -> bool {
+    command
+        .split(|c: char| c.is_whitespace() || ";|&()<>\"'`{}=".contains(c))
+        .any(|word| {
+            let name = word.rsplit(['/', '\\']).next().unwrap_or(word).to_ascii_lowercase();
+            let name = name.strip_suffix(".exe").unwrap_or(&name);
+            name == "git" || name == "gh"
+        })
+}
+
 /// What a developer's own shell would have: the user profile (git identity,
 /// `gh` login, cargo/npm/rustup homes), program folders and toolchain roots.
 /// Without it `git commit` has no author, `cargo` no home and `gh` no login.
 /// API keys of the IDE itself are never copied; the connected GitHub account
-/// is, so `git push` and `gh` work like in the user's terminal.
-pub(crate) fn development_environment() -> Vec<(std::ffi::OsString, std::ffi::OsString)> {
+/// is, for git and gh commands only, so they work like in the user's terminal.
+pub(crate) fn development_environment(
+    command: Option<&str>,
+) -> Vec<(std::ffi::OsString, std::ffi::OsString)> {
     #[cfg(windows)]
     const ALLOWED: &[&str] = &[
         "SystemRoot", "SystemDrive", "windir", "ComSpec", "PATH", "PATHEXT", "TEMP", "TMP",
@@ -564,7 +577,11 @@ pub(crate) fn development_environment() -> Vec<(std::ffi::OsString, std::ffi::Os
         .iter()
         .filter_map(|name| std::env::var_os(name).map(|value| ((*name).into(), value)))
         .collect();
-    if let Some(token) = std::env::var_os("ZAALIS_GITHUB_TOKEN").filter(|token| !token.is_empty()) {
+    // Only for commands that call git or gh themselves: an install script or a
+    // test run has no business reading the account token.
+    if let Some(token) = std::env::var_os("ZAALIS_GITHUB_TOKEN")
+        .filter(|token| !token.is_empty() && command.is_some_and(uses_github_tools))
+    {
         environment.push(("GH_TOKEN".into(), token.clone()));
         environment.push(("GITHUB_TOKEN".into(), token));
         // An empty helper resets the list (the user's credential manager
@@ -1001,5 +1018,20 @@ mod tests {
             .expect("run");
         assert!(output.truncated);
         assert!(output.stdout.len() <= MAX_OUTPUT_BYTES);
+    }
+}
+
+#[cfg(test)]
+mod github_token_tests {
+    use super::uses_github_tools;
+
+    #[test]
+    fn only_git_and_gh_commands_receive_the_account_token() {
+        for yes in ["git push", "cd a && git fetch", "gh pr list", "\"C:\\Git\\bin\\git.exe\" pull", "x=$(git rev-parse HEAD)"] {
+            assert!(uses_github_tools(yes), "{yes}");
+        }
+        for no in ["npm install", "cargo test", "node gitlab.js", "cat .gitignore", "python high.py"] {
+            assert!(!uses_github_tools(no), "{no}");
+        }
     }
 }

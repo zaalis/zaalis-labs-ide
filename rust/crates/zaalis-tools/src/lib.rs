@@ -576,7 +576,6 @@ mod tests {
             names,
             [
                 "apply_patch",
-                "code_search",
                 "edit",
                 "glob",
                 "grep",
