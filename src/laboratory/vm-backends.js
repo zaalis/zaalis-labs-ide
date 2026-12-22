@@ -14,6 +14,7 @@ const path = require('node:path');
 const crypto = require('node:crypto');
 const { execFile } = require('node:child_process');
 const { sanitize } = require('../agent/secrets-mask');
+const { knownHostsFile } = require('../runtime/ssh-options');
 
 const IMAGE_PATTERN = /^[a-z0-9][a-z0-9._/-]{0,199}(?::[A-Za-z0-9._-]{1,128})?(?:@sha256:[a-f0-9]{64})?$/;
 const owner = value => crypto.createHash('sha256').update(String(value)).digest('hex').slice(0, 32);
@@ -143,7 +144,7 @@ class SshHosts {
   }
   args(host, { firstContact = false } = {}) {
     return ['-i', host.identityFile, '-p', String(host.port), '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=6', '-o', 'IdentitiesOnly=yes',
-      '-o', `StrictHostKeyChecking=${firstContact ? 'accept-new' : 'yes'}`, '-o', 'UserKnownHostsFile=' + host.knownHosts, `${host.user}@${host.host}`];
+      '-o', `StrictHostKeyChecking=${firstContact ? 'accept-new' : 'yes'}`, '-o', knownHostsFile(host.knownHosts), `${host.user}@${host.host}`];
   }
   // First contact pins the host key (trust on first use, by the user).
   async verify(user, id) {

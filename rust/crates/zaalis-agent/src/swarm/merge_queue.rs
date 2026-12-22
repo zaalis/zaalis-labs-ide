@@ -229,19 +229,7 @@ fn run_verify_command(root: &Path, command: &str, timeout: std::time::Duration) 
     let stamp = format!("zaalis-verify-{}-{}", std::process::id(), zaalis_core::now_ms());
     let out_path = std::env::temp_dir().join(format!("{stamp}.out"));
     let err_path = std::env::temp_dir().join(format!("{stamp}.err"));
-    #[cfg(target_os = "windows")]
-    let mut process = {
-        let mut process = std::process::Command::new("cmd");
-        process.args(["/d", "/c", command]);
-        process
-    };
-    #[cfg(not(target_os = "windows"))]
-    let mut process = {
-        let mut process = std::process::Command::new("sh");
-        process.args(["-c", command]);
-        process
-    };
-    let mut child = process
+    let mut child = zaalis_exec::shell_command(command)
         .current_dir(root)
         .stdin(std::process::Stdio::null())
         .stdout(std::fs::File::create(&out_path)?)

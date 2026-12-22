@@ -8,6 +8,7 @@ authors.workspace = true
 rust-version.workspace = true
 
 [dependencies]
+zaalis-exec = { path = "../zaalis-exec" }
 zaalis-core = { workspace = true }
 zaalis-store = { workspace = true }
 zaalis-fs = { workspace = true }
@@ -30,7 +31,6 @@ async-trait = { workspace = true }
 tempfile = "3"
 async-trait = { workspace = true }
 futures-util = "0.3"
-zaalis-exec = { path = "../zaalis-exec" }
 
 [lints]
 workspace = true

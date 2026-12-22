@@ -201,8 +201,10 @@ app.post('/api/exec', (req, res) => {
 
     const execCwd = cwd || APP_DIR;
 
-    execFile(process.platform === 'win32' ? 'cmd.exe' : '/bin/sh', [process.platform === 'win32' ? '/c' : '-lc', command], {
-      cwd: execCwd,
+    // As typed: Node's own quoting turns " into \", which cmd does not understand.
+    const windows = process.platform === 'win32';
+    execFile(windows ? 'cmd.exe' : '/bin/sh', windows ? ['/d', '/s', '/c', `"${command}"`] : ['-lc', command], {
+      cwd: execCwd, windowsVerbatimArguments: windows,
       timeout: 30000,
       maxBuffer: 1024 * 1024 * 5,
       windowsHide: true, env: platformRuntime.environment()

@@ -9,6 +9,7 @@ const { seedIso } = require('./vm-seed');
 const { sanitize } = require('../agent/secrets-mask');
 const { cloudConfig } = require('./vm-firewall');
 const { DockerBackend, SshHosts, IMAGE_PATTERN } = require('./vm-backends');
+const { knownHostsFile } = require('../runtime/ssh-options');
 const SYSTEMS = ['linux', 'windows', 'docker', 'ssh'];
 const SSH_PREFIX = 'ssh-';
 const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
@@ -213,7 +214,7 @@ class VmManager {
   guestWorkspace(s) { return s.system === 'ssh' ? `zaalis-workspace/${s.id.slice(SSH_PREFIX.length, SSH_PREFIX.length + 8)}` : '/home/zaalis/workspace'; }
   sshArgs(s) {
     if (s.system === 'ssh') return this.sshHosts.args(s.remote);
-    return ['-i', s.key, '-p', String(s.port), '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=3', '-o', 'StrictHostKeyChecking=accept-new', '-o', 'UserKnownHostsFile=' + path.join(s.dir, 'known_hosts'), 'zaalis@127.0.0.1'];
+    return ['-i', s.key, '-p', String(s.port), '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=3', '-o', 'StrictHostKeyChecking=accept-new', '-o', knownHostsFile(path.join(s.dir, 'known_hosts')), 'zaalis@127.0.0.1'];
   }
   async wait(s, test, timeout) { const end = Date.now() + timeout; while (Date.now() < end) { if (s.stopRequested||['stopping','stopped', 'error'].includes(s.status)) throw new Error(s.error || 'VM arrêtée.'); if (await test()) return; await delay(500); } throw new Error('Délai de démarrage ou de commande dépassé.'); }
   exec(s, command, options = {}) {

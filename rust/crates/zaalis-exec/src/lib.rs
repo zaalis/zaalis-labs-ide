@@ -18,8 +18,10 @@ use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 use zaalis_core::{Result, ZaalisError};
 
+mod capture;
 mod pty;
 mod sandbox;
+use capture::Captured;
 pub use pty::{PtyInfo, PtyPoll, PtyRuntime, PtyStarted};
 pub use sandbox::{SandboxCapabilities, SandboxLevel, SandboxPolicy};
 
@@ -31,7 +33,9 @@ use process_wrap::tokio::{ChildWrapper, CommandWrap, KillOnDrop};
 
 const DEFAULT_TIMEOUT: Duration = Duration::from_secs(120);
 const MAX_TIMEOUT: Duration = Duration::from_secs(60 * 60);
-const MAX_OUTPUT_BYTES: usize = 1024 * 1024;
+/// Once the command itself is over, how long to wait for the end of its output:
+/// a program it left running may hold it open for hours.
+const OUTPUT_GRACE: Duration = Duration::from_secs(2);
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CommandOutput {
@@ -42,6 +46,9 @@ pub struct CommandOutput {
     pub timed_out: bool,
     pub truncated: bool,
     pub duration_ms: u64,
+    /// What the caller should know beyond the exit code.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -74,42 +81,6 @@ pub struct ProcessInfo {
     pub running: bool,
     pub exit_code: Option<i32>,
     pub duration_ms: u64,
-}
-
-#[derive(Debug, Default)]
-struct Captured {
-    stdout: Vec<u8>,
-    stderr: Vec<u8>,
-    truncated: bool,
-}
-
-impl Captured {
-    fn append(&mut self, stderr: bool, bytes: &[u8]) {
-        let used = self.stdout.len() + self.stderr.len();
-        let remaining = MAX_OUTPUT_BYTES.saturating_sub(used);
-        let visible = &bytes[..bytes.len().min(remaining)];
-        if stderr {
-            self.stderr.extend_from_slice(visible);
-        } else {
-            self.stdout.extend_from_slice(visible);
-        }
-        self.truncated |= visible.len() < bytes.len();
-    }
-
-    /// Hand the captured bytes out, with secrets masked.
-    ///
-    /// This is the single place every one-shot and background process output
-    /// leaves the crate, so masking here covers the model, the transcript and
-    /// the UI at once. Masking on the way *out* rather than on the way in keeps
-    /// the byte budget honest: a truncation decision stays about the real
-    /// output size, not the redacted one.
-    fn drain(&mut self) -> (String, String, bool) {
-        let stdout = zaalis_secrets::sanitize(&String::from_utf8_lossy(&self.stdout)).into_owned();
-        let stderr = zaalis_secrets::sanitize(&String::from_utf8_lossy(&self.stderr)).into_owned();
-        self.stdout.clear();
-        self.stderr.clear();
-        (stdout, stderr, self.truncated)
-    }
 }
 
 #[derive(Debug)]
@@ -213,7 +184,10 @@ impl ExecRuntime {
                 _ => SandboxLevel::ProcessTree,
             },
         };
-        sandbox_policy.validate()?;
+        // Probing the strict backends takes time: only when one is asked for.
+        if sandbox_policy.required == SandboxLevel::Strict {
+            sandbox_policy.validate()?;
+        }
         Ok(Self {
             root,
             processes: Arc::new(RwLock::new(HashMap::new())),
@@ -245,37 +219,8 @@ impl ExecRuntime {
             return run_strict(&self.root, command, timeout, cancel).await;
         }
         let started = Instant::now();
-        let mut child = spawn_shell(&self.root, command, &self.network.environment().await)?;
-        let captured = Arc::new(Mutex::new(Captured::default()));
-        let readers = take_readers(&mut child, Arc::clone(&captured))?;
-        let timeout = timeout.unwrap_or(DEFAULT_TIMEOUT).min(MAX_TIMEOUT);
-        let mut timed_out = false;
-
-        let status = tokio::select! {
-            status = child.wait() => status?,
-            () = cancel.cancelled() => {
-                child.start_kill()?;
-                let _ = child.wait().await;
-                join_readers(readers).await;
-                return Err(ZaalisError::cancelled());
-            }
-            () = tokio::time::sleep(timeout) => {
-                timed_out = true;
-                child.start_kill()?;
-                child.wait().await?
-            }
-        };
-        join_readers(readers).await;
-        let (stdout, stderr, truncated) = captured.lock().expect("capture lock poisoned").drain();
-        Ok(CommandOutput {
-            stdout,
-            stderr,
-            exit_code: status.code(),
-            success: status.success() && !timed_out,
-            timed_out,
-            truncated,
-            duration_ms: started.elapsed().as_millis() as u64,
-        })
+        let child = spawn_shell(&self.root, command, &self.network.environment().await)?;
+        finish(child, started, timeout, cancel).await
     }
 
     pub async fn start(&self, command: &str) -> Result<ProcessStarted> {
@@ -322,13 +267,17 @@ impl ExecRuntime {
         let status = session.child.lock().await.try_wait()?;
         if let Some(status) = status {
             *session.exit_code.lock().expect("exit lock poisoned") = status.code();
+            // Nobody polls again once told it is over: the last lines, which
+            // say why it stopped, must be in this answer.
+            let readers = std::mem::take(&mut *session.readers.lock().expect("readers lock poisoned"));
+            join_readers(readers).await;
         }
         let exit_code = *session.exit_code.lock().expect("exit lock poisoned");
         let (stdout, stderr, truncated) = session
             .captured
             .lock()
             .expect("capture lock poisoned")
-            .drain();
+            .drain(status.is_some());
         Ok(ProcessPoll {
             process_id: process_id.into(),
             command: session.command.clone(),
@@ -366,8 +315,6 @@ impl ExecRuntime {
             }
         };
         *session.exit_code.lock().expect("exit lock poisoned") = status.code();
-        let readers = std::mem::take(&mut *session.readers.lock().expect("readers lock poisoned"));
-        join_readers(readers).await;
         self.poll(process_id).await
     }
 
@@ -424,6 +371,12 @@ fn validate_command(command: &str) -> Result<()> {
     }
     if command.contains('\0') || command.len() > 32_768 {
         return Err(ZaalisError::invalid("commande invalide ou trop longue"));
+    }
+    // Running half a command and reporting a success is worse than refusing.
+    if cfg!(windows) && command.trim().contains('\n') {
+        return Err(ZaalisError::invalid(
+            "cmd.exe n'exécute que la première ligne d'une commande. Relier les commandes avec &&, répéter -m pour un message de commit de plusieurs lignes, ou écrire un script dans un fichier puis le lancer.",
+        ));
     }
     Ok(())
 }
@@ -506,7 +459,7 @@ fn spawn_shell(
     command: &str,
     proxy_environment: &[(String, String)],
 ) -> Result<Box<dyn ChildWrapper>> {
-    let mut process = platform_shell(command);
+    let mut process = Command::from(shell_command(command));
     process
         .current_dir(root)
         .env_clear()
@@ -577,6 +530,11 @@ pub(crate) fn development_environment(
         .iter()
         .filter_map(|name| std::env::var_os(name).map(|value| ((*name).into(), value)))
         .collect();
+    // Piped, Python on Windows falls back to an encoding without → or ✓, and
+    // stops with an error at the first one.
+    if cfg!(windows) {
+        environment.push(("PYTHONIOENCODING".into(), "utf-8".into()));
+    }
     // Only for commands that call git or gh themselves: an install script or a
     // test run has no business reading the account token.
     if let Some(token) = std::env::var_os("ZAALIS_GITHUB_TOKEN")
@@ -611,16 +569,22 @@ fn copy_minimal_environment(process: &mut Command) {
     }
 }
 
+/// The system shell, ready to run `command` exactly as typed.
 #[cfg(windows)]
-fn platform_shell(command: &str) -> Command {
-    let mut process = Command::new("cmd.exe");
-    process.args(["/d", "/s", "/c", command]);
+pub fn shell_command(command: &str) -> std::process::Command {
+    use std::os::windows::process::CommandExt;
+    let mut process = std::process::Command::new("cmd.exe");
+    // The usual argument quoting turns `"` into `\"`, which cmd passes on:
+    // `git commit -m "a b"` then received two broken arguments. With /s, cmd
+    // removes the outer pair of quotes and nothing else.
+    process.raw_arg(format!("/d /s /c \"{}\"", command.trim()));
     process
 }
 
+/// The system shell, ready to run `command` exactly as typed.
 #[cfg(not(windows))]
-fn platform_shell(command: &str) -> Command {
-    let mut process = Command::new("sh");
+pub fn shell_command(command: &str) -> std::process::Command {
+    let mut process = std::process::Command::new("sh");
     process.args(["-lc", command]);
     process
 }
@@ -660,10 +624,68 @@ async fn capture_reader<R: AsyncRead + Unpin>(
     }
 }
 
-async fn join_readers(readers: Vec<JoinHandle<()>>) {
-    for reader in readers {
-        let _ = reader.await;
+/// Wait for the end of the output, but not for ever. Returns whether it came.
+async fn join_readers(readers: Vec<JoinHandle<()>>) -> bool {
+    let end = tokio::time::Instant::now() + OUTPUT_GRACE;
+    let mut complete = true;
+    for mut reader in readers {
+        if tokio::time::timeout_at(end, &mut reader).await.is_err() {
+            reader.abort();
+            complete = false;
+        }
     }
+    complete
+}
+
+/// Follow a one-shot command to its end, its timeout or its cancellation.
+async fn finish(
+    mut child: Box<dyn ChildWrapper>,
+    started: Instant,
+    timeout: Option<Duration>,
+    cancel: CancellationToken,
+) -> Result<CommandOutput> {
+    let captured = Arc::new(Mutex::new(Captured::default()));
+    let readers = take_readers(&mut child, Arc::clone(&captured))?;
+    let timeout = timeout.unwrap_or(DEFAULT_TIMEOUT).min(MAX_TIMEOUT);
+    let mut timed_out = false;
+    let status = tokio::select! {
+        // The command itself, not everything it started: waiting for the whole
+        // group would last as long as a build daemon or a window it opened.
+        status = async { child.inner_mut().wait().await } => status?,
+        () = cancel.cancelled() => {
+            child.start_kill()?;
+            let _ = child.wait().await;
+            join_readers(readers).await;
+            return Err(ZaalisError::cancelled());
+        }
+        () = tokio::time::sleep(timeout) => {
+            timed_out = true;
+            child.start_kill()?;
+            child.wait().await?
+        }
+    };
+    let complete = join_readers(readers).await;
+    // On Windows nothing would ever end it, and its open pipe keeps a thread.
+    if cfg!(windows) && !complete {
+        let _ = child.start_kill();
+    }
+    let note = (!complete && !timed_out).then(|| {
+        format!(
+            "La commande est terminée, mais un programme qu'elle a lancé {}. Pour garder un programme ouvert et lire ce qu'il affiche, utiliser process.",
+            if cfg!(windows) { "était encore ouvert : il a été arrêté" } else { "tourne encore ; sa sortie n'est plus lue" }
+        )
+    });
+    let (stdout, stderr, truncated) = captured.lock().expect("capture lock poisoned").drain(true);
+    Ok(CommandOutput {
+        stdout,
+        stderr,
+        exit_code: status.code(),
+        success: status.success() && !timed_out,
+        timed_out,
+        truncated,
+        duration_ms: started.elapsed().as_millis() as u64,
+        note,
+    })
 }
 
 #[cfg(windows)]
@@ -732,8 +754,11 @@ fn run_strict_blocking(
         .map_err(|error| ZaalisError::denied(format!("sandbox strict : {error}")))?;
     let shell = std::env::var_os("ComSpec").unwrap_or_else(|| "cmd.exe".into());
     let mut process = sandbox.command(shell);
+    // This library always quotes its arguments its own way (see `shell_command`):
+    // a command with quotes goes through a variable, which cmd reads verbatim.
+    let through_variable = command.contains('"');
     process
-        .args(["/d", "/s", "/c", command])
+        .args(["/d", "/s", "/c", if through_variable { "%ZAALIS_COMMAND%" } else { command }])
         .current_dir(root)
         .env_clear()
         .env("GIT_TERMINAL_PROMPT", "0")
@@ -744,6 +769,9 @@ fn run_strict_blocking(
         if let Some(value) = std::env::var_os(name) {
             process.env(name, value);
         }
+    }
+    if through_variable {
+        process.env("ZAALIS_COMMAND", command);
     }
     let mut child = process
         .spawn()
@@ -791,7 +819,7 @@ fn run_strict_blocking(
     if cancelled {
         return Err(ZaalisError::cancelled());
     }
-    let (stdout, stderr, truncated) = captured.lock().expect("capture lock poisoned").drain();
+    let (stdout, stderr, truncated) = captured.lock().expect("capture lock poisoned").drain(true);
     Ok(CommandOutput {
         stdout,
         stderr,
@@ -800,6 +828,7 @@ fn run_strict_blocking(
         timed_out,
         truncated,
         duration_ms: started.elapsed().as_millis() as u64,
+        note: None,
     })
 }
 
@@ -828,36 +857,8 @@ async fn run_strict(
     let mut wrapped = CommandWrap::from(process);
     wrapped.wrap(KillOnDrop);
     wrapped.wrap(ProcessGroup::leader());
-    let mut child = wrapped.spawn()?;
-    let captured = Arc::new(Mutex::new(Captured::default()));
-    let readers = take_readers(&mut child, Arc::clone(&captured))?;
-    let timeout = timeout.unwrap_or(DEFAULT_TIMEOUT).min(MAX_TIMEOUT);
-    let mut timed_out = false;
-    let status = tokio::select! {
-        status = child.wait() => status?,
-        () = cancel.cancelled() => {
-            child.start_kill()?;
-            let _ = child.wait().await;
-            join_readers(readers).await;
-            return Err(ZaalisError::cancelled());
-        }
-        () = tokio::time::sleep(timeout) => {
-            timed_out = true;
-            child.start_kill()?;
-            child.wait().await?
-        }
-    };
-    join_readers(readers).await;
-    let (stdout, stderr, truncated) = captured.lock().expect("capture lock poisoned").drain();
-    Ok(CommandOutput {
-        stdout,
-        stderr,
-        exit_code: status.code(),
-        success: status.success() && !timed_out,
-        timed_out,
-        truncated,
-        duration_ms: started.elapsed().as_millis() as u64,
-    })
+    let child = wrapped.spawn()?;
+    finish(child, started, timeout, cancel).await
 }
 
 #[cfg(not(any(windows, unix)))]
@@ -1003,6 +1004,24 @@ mod tests {
         assert!(network.environment().await.is_empty());
     }
 
+    /// `cmd` knows nothing of `\"`: an argument in quotes must reach the program
+    /// whole, without a stray quote.
+    #[tokio::test]
+    async fn quoted_arguments_reach_the_program_untouched() {
+        let dir = TempDir::new().expect("tempdir");
+        std::fs::create_dir(dir.path().join("mon dossier")).expect("folder");
+        std::fs::write(dir.path().join("mon dossier").join("a b.txt"), "CONTENU\n").expect("file");
+        let runtime = ExecRuntime::new(dir.path()).expect("runtime");
+        let command = if cfg!(windows) {
+            r#"type "mon dossier\a b.txt" && echo "fin""#
+        } else {
+            r#"cat "mon dossier/a b.txt" && echo '"fin"'"#
+        };
+        let output = runtime.run(command, None, CancellationToken::new()).await.expect("run");
+        assert!(output.success, "{output:?}");
+        assert_eq!(output.stdout.split_whitespace().collect::<Vec<_>>(), ["CONTENU", "\"fin\""]);
+    }
+
     #[tokio::test]
     async fn output_is_bounded_in_memory() {
         let dir = TempDir::new().expect("tempdir");
@@ -1017,7 +1036,51 @@ mod tests {
             .await
             .expect("run");
         assert!(output.truncated);
-        assert!(output.stdout.len() <= MAX_OUTPUT_BYTES);
+        assert!(output.stdout.len() <= 256 * 1024);
+    }
+
+    #[tokio::test]
+    async fn a_program_left_running_does_not_hold_the_command() {
+        let dir = TempDir::new().expect("tempdir");
+        let runtime = ExecRuntime::new(dir.path()).expect("runtime");
+        let command = if cfg!(windows) {
+            "start /b ping -n 20 127.0.0.1 & echo parti"
+        } else {
+            "sleep 20 & echo parti"
+        };
+        let started = Instant::now();
+        let output = runtime.run(command, None, CancellationToken::new()).await.expect("run");
+        assert!(started.elapsed() < Duration::from_secs(10), "{output:?}");
+        assert!(output.success && output.stdout.contains("parti"), "{output:?}");
+        assert!(output.note.is_some_and(|note| note.contains("process")));
+    }
+
+    #[tokio::test]
+    async fn the_last_poll_holds_the_last_words() {
+        let dir = TempDir::new().expect("tempdir");
+        let runtime = ExecRuntime::new(dir.path()).expect("runtime");
+        for _ in 0..10 {
+            let started = runtime.start(&echo_command("cause")).await.expect("start");
+            let mut seen = String::new();
+            loop {
+                let poll = runtime.poll(&started.process_id).await.expect("poll");
+                seen += &poll.stdout;
+                if !poll.running {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(1)).await;
+            }
+            assert!(seen.contains("cause"));
+        }
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn a_command_on_several_lines_is_refused_rather_than_cut() {
+        let dir = TempDir::new().expect("tempdir");
+        let runtime = ExecRuntime::new(dir.path()).expect("runtime");
+        let error = runtime.run("echo a\necho b", None, CancellationToken::new()).await.expect_err("refused");
+        assert!(error.message.contains("première ligne"));
     }
 }
 

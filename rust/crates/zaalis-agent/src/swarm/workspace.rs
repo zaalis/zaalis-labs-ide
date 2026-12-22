@@ -180,14 +180,7 @@ fn run_worktree_bootstrap(root: &Path, worktree: &Path) -> Result<()> {
                 "les liens symboliques de node_modules sont interdits entre worktrees parallèles",
             ));
         }
-        #[cfg(target_os = "windows")]
-        let output = std::process::Command::new("cmd")
-            .args(["/d", "/c", trimmed])
-            .current_dir(worktree)
-            .output()?;
-        #[cfg(not(target_os = "windows"))]
-        let output = std::process::Command::new("sh")
-            .args(["-c", trimmed])
+        let output = zaalis_exec::shell_command(trimmed)
             .current_dir(worktree)
             .output()?;
         if !output.status.success() {
