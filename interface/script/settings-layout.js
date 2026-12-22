@@ -10,6 +10,7 @@
         skills:{label:'Skills',panes:['skills']},
         hardware:{label:text('Matériel','Hardware'),panes:['hardware']},
         vm:{label:text('Machines virtuelles','Virtual machines'),panes:['vm']},
+        mac:{label:text('Mac de compilation','Build Mac'),panes:['mac']},
         integrations:{label:text('Intégrations','Integrations'),panes:['integrations']},
         tokens:{label:text('Consommation','Usage'),panes:['tokens']},
         project:{label:text('Projet','Project'),panes:['project']},
@@ -36,6 +37,7 @@
         if (key === 'vm') window.ZaalisVM?.settings();
         if (key === 'skills') window.ZaalisSkills?.options?.();
         if (key === 'integrations') window.ZaalisIntegrations?.settings();
+        if (key === 'mac') window.ZaalisMacBuild?.refresh().catch(() => { /* shown by the panel */ });
         if (key === 'tokens') window.ZaalisTokenProfile?.mount();
         return true;
     }

@@ -684,6 +684,16 @@ function isDangerousCommand(cmd) {
 async function confirmAction(desc, detail) {
   if (currentPermission().id === 'auto' && !/DANGEREUSE/i.test(desc)) return true;
   if (!process.stdin.isTTY) return false;
+  const ans = await plainQuestion('Valider ? [o/N] ', () => {
+    console.log('\n' + yellow('? ') + desc);
+    if (detail) console.log(dim(String(detail).slice(0, 1200)));
+  });
+  return /^(o|oui|y|yes)$/i.test(String(ans).trim());
+}
+
+// A question answered with one line of text; '' without a terminal.
+async function plainQuestion(label, before = () => {}) {
+  if (!process.stdin.isTTY) return '';
   const wasRaw = !!(process.stdin.isTTY && process.stdin.isRaw);
   // This drops to a plain (non-raw) readline prompt, which owns stdin/stdout
   // directly — the pinned box must get out of the way for the duration, or
@@ -691,12 +701,11 @@ async function confirmAction(desc, detail) {
   const wasBoxActive = boxActive;
   boxActive = false;
   if (wasRaw) rawOff();
-  console.log('\n' + yellow('? ') + desc);
-  if (detail) console.log(dim(String(detail).slice(0, 1200)));
-  const ans = await prompt('Valider ? [o/N] ');
+  before();
+  const ans = await prompt(label);
   if (wasRaw) rawOn();
   boxActive = wasBoxActive;
-  return /^(o|oui|y|yes)$/i.test(String(ans).trim());
+  return ans;
 }
 
 async function callChat(message, systemPrompt, hist) {
@@ -1057,6 +1066,7 @@ const extraCommands = createExtraCommands({
   get session() { return session; },
   saveSession: (value) => saveSession(value),
   confirmAction: (desc, detail) => confirmAction(desc, detail),
+  question: (label) => plainQuestion(label),
   out: (text) => console.log(text),
   color: { bold, dim, green, brand, yellow },
 });
@@ -2387,7 +2397,7 @@ async function main() {
   }
   if (['tools','tasks','knowledge'].includes(cmd)) { printBlock(cmd, JSON.stringify(await workspaceCommand(cmd, argv.slice(1).join(' '), { request: authed, root: projectRoot(), model: session.model, submodel: session.submodel }), null, 2)); return; }
   if (extraNames.includes(cmd)) {
-    try { await extraCommands.run(cmd, argv.slice(1).join(' '), { history, permission: currentPermission().id }); }
+    try { await extraCommands.run(cmd, argv.slice(1).join(' '), { history, permission: currentPermission().id, oneShot: true }); }
     catch (error) { console.error(brand('✗ ') + error.message); process.exit(1); }
     return;
   }

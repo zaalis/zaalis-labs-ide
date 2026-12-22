@@ -38,6 +38,10 @@ function projectKey(root) {
   return `${name}-${safeKey(sameFolder(root)).slice(0, 10)}`;
 }
 
+// What the user agrees to must be what is run: characters that hide or
+// reorder text on a screen are written out.
+const visible = (text) => String(text).replace(/[\u0000-\u0008\u000b-\u001f\u007f-\u009f\u00ad\u061c\u200b-\u200f\u2028-\u202e\u2060-\u206f\ufeff]/g, (char) => `⟨U+${char.charCodeAt(0).toString(16).toUpperCase().padStart(4, '0')}⟩`);
+
 class Workshop {
   /** @param {{ directory: string, owner: string, options?: any }} input */
   constructor({ directory, owner, options = {} }) {
@@ -216,7 +220,7 @@ class Workshop {
   ask(run, project, mac, plan, reason) {
     return new Promise((resolve) => {
       const changes = this.difference(project, mac, plan);
-      const question = { id: id(), run: run.id, root: project.root, project: path.basename(project.root), mac: mac.name, chip: chip(mac.tools?.arch), label: plan.label, command: plan.command, scripts: Object.keys(plan.covered).filter((name) => name !== 'commande'), changes, digest: plan.digest, trigger: run.trigger, reason, signing: plan.signing };
+      const question = { id: id(), run: run.id, root: project.root, project: path.basename(project.root), mac: mac.name, chip: chip(mac.tools?.arch), label: plan.label, command: visible(plan.command), scripts: Object.keys(plan.covered).filter((name) => name !== 'commande').map(visible), changes: changes && changes.map(visible), digest: plan.digest, trigger: run.trigger, reason, signing: plan.signing };
       this.waiting.set(question.id, { question, plan, project, mac, resolve });
       this.announce();
     });

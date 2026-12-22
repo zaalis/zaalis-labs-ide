@@ -730,6 +730,10 @@
                 <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><rect x="3" y="3" width="18" height="13" rx="2"/><path d="M8 21h8M12 16v5"/></svg>
                 <span>Machines virtuelles</span>
             </button>
+            <button class="settings-nav-item" type="button" data-settings-section="mac">
+                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><path d="M5 5h14a1 1 0 0 1 1 1v9H4V6a1 1 0 0 1 1-1zM2 19h20"/></svg>
+                <span data-ui-fr="Mac de compilation" data-ui-en="Build Mac">Mac de compilation</span>
+            </button>
             <button class="settings-nav-item" type="button" data-settings-section="integrations"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><path d="M8 3v5M16 3v5M5 8h14v3a7 7 0 0 1-14 0zM12 18v4"/></svg><span>Intégrations</span></button>
             <button class="settings-nav-item" type="button" data-settings-section="tokens"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><path d="M4 20V10M12 20V4M20 20v-8"/></svg><span>Consommation</span></button>
             <button class="settings-nav-item" type="button" data-settings-section="project">
@@ -763,6 +767,7 @@
                     <p class="vm-settings-intro">Un terminal pour vous, une API directe pour les agents. L’exécution dans les VM est autonome.</p>
                     <div id="vm-settings-content" role="status">Détection des environnements…</div>
                 </section>
+                <section class="settings-card settings-pane" data-settings-pane="mac"></section>
                 <section class="settings-card settings-pane active" data-settings-pane="general">
                     <h3 data-i18n="settings-general-title">General</h3>
                     <div class="form-group settings-row-group">
@@ -1585,7 +1590,7 @@
 <link rel="stylesheet" href="interaction-polish.css?v=20261015.7">
 <link rel="stylesheet" href="model-picker.css?v=20261216">
 <link rel="stylesheet" href="ant-icons.css?v=20261216">
-<script src="script/settings-layout.js?v=20261113.1" defer></script>
+<script src="script/settings-layout.js?v=20261222" defer></script>
 <script src="script/settings-persistence.js?v=20261120.1" defer></script>
 <link rel="stylesheet" href="memory-transfer.css?v=20261120.1">
 <script src="script/memory-transfer.js?v=20261120.1" defer></script>
@@ -1611,5 +1616,8 @@
 <link rel="stylesheet" href="editor-composer.css?v=20261218">
 <script src="script/editor-composer.js?v=20261217" defer></script>
 <script src="script/drop-to-chat.js?v=20261222" defer></script>
+<link rel="stylesheet" href="mac-build.css?v=20261222">
+<script src="script/mac-build.js?v=20261222" defer></script>
+<script src="script/mac-build-settings.js?v=20261222" defer></script>
 </body>
 </html>

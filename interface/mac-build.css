@@ -1,0 +1,99 @@
+/* « Mac de compilation ». Colours come from the shared tokens, so both
+   appearances follow. */
+.mac-bar{display:flex;align-items:center;gap:6px;min-width:0}
+.mac-bar[hidden],.mac-pill[hidden],.mac-panel [hidden],.mac-panel[hidden]{display:none!important}
+.mac-go{display:inline-flex;align-items:center;gap:6px;height:30px;padding:0 12px;border:0;border-radius:999px;background:var(--accent);color:var(--on-accent);font-size:12px;font-weight:600;white-space:nowrap;cursor:pointer}
+.mac-go:hover:not(:disabled){filter:brightness(1.1)}
+.mac-go:disabled{opacity:.5;cursor:default}
+.mac-select,.mac-input{height:30px;min-width:0;max-width:100%;padding:0 10px;border:1px solid var(--border);border-radius:999px;background:var(--bg-2);color:var(--text-0);font-size:12px}
+.mac-bar .mac-select{max-width:230px;text-overflow:ellipsis}
+.mac-dot{display:inline-block;width:8px;height:8px;flex:none;border-radius:50%;background:var(--text-3)}
+[data-state=ready]>.mac-dot,[data-state=ready] :is(header,.mac-status)>.mac-dot,[data-state=done] .mac-status>.mac-dot,[data-state=done]>.mac-dot{background:var(--green)}
+[data-state=blocked]>.mac-dot,[data-state=blocked] :is(header,.mac-status)>.mac-dot,[data-state=failed] .mac-status>.mac-dot{background:var(--red)}
+[data-state=approval]>.mac-dot,[data-state=approval] .mac-status>.mac-dot{background:var(--yellow)}
+:is([data-state=preparing],[data-state=sending],[data-state=starting],[data-state=waiting],[data-state=building],[data-state=fetching],[data-state=queued]):is(.mac-pill)>.mac-dot,
+:is([data-state=preparing],[data-state=sending],[data-state=starting],[data-state=waiting],[data-state=building],[data-state=fetching],[data-state=queued]) .mac-status>.mac-dot{background:var(--accent-hover);animation:mac-pulse 1.4s ease-in-out infinite}
+@keyframes mac-pulse{50%{opacity:.35}}
+
+.mac-pill{position:fixed;right:16px;bottom:12px;z-index:60;display:inline-flex;align-items:center;gap:8px;height:28px;padding:0 12px;border:1px solid var(--border);border-radius:999px;background:var(--bg-1);color:var(--text-0);font-size:12px;font-weight:500;cursor:pointer;box-shadow:0 2px 8px #0002}
+.mac-pill:hover{background:var(--bg-hover)}
+/* The editor has a status bar at the bottom, and a narrow window has no free
+   corner next to the message field: the pill takes its place in a bar. */
+.editor-statusbar .mac-pill{position:static;height:20px;margin-left:auto;padding:0 8px;border:0;background:transparent;box-shadow:none;font-size:11px}
+.topbar-right .mac-pill{position:static;order:-1;box-shadow:none}
+/* Messages do not cover the pill, nor the buttons of the panel. */
+body.has-mac #toast-stack{bottom:52px}
+@media(min-width:1000px){body.has-mac:has(#mac-panel:not([hidden])) #toast-stack{right:492px;bottom:16px}}
+.mac-panel{position:fixed;right:16px;bottom:48px;z-index:70;display:flex;flex-direction:column;gap:12px;width:min(460px,calc(100vw - 32px));max-height:min(640px,calc(100dvh - 120px));overflow:auto;padding:16px;border:1px solid var(--border);border-radius:var(--radius-card);background:var(--bg-1);color:var(--text-0);font-size:13px;box-shadow:var(--ui-shadow)}
+.mac-head{display:flex;align-items:center;justify-content:space-between;gap:12px}
+.mac-title{margin:0;font-size:15px;font-weight:600;overflow-wrap:anywhere}
+.mac-close{display:grid;place-items:center;width:32px;height:32px;flex:none;border:0;border-radius:var(--radius-sm);background:transparent;color:var(--text-1);cursor:pointer}
+.mac-close:hover{background:var(--bg-hover);color:var(--text-0)}
+.mac-status{display:flex;align-items:center;flex-wrap:wrap;gap:4px 8px;margin:0}
+.mac-status strong{font-weight:600}
+.mac-clock{margin-left:auto;color:var(--text-2);font-size:12px;font-variant-numeric:tabular-nums}
+.mac-track{height:4px;flex:none;border-radius:4px;background:var(--bg-3);overflow:hidden}
+.mac-track i{display:block;height:100%;border-radius:inherit;background:var(--accent);transition:width .2s linear}
+.mac-track.is-unknown i{width:30%;animation:mac-slide 1.6s ease-in-out infinite}
+@keyframes mac-slide{from{transform:translateX(-100%)}to{transform:translateX(340%)}}
+.mac-notes{display:flex;flex-direction:column;gap:8px}
+.mac-notes:empty{display:none}
+.mac-note{padding:10px 12px;border:1px solid var(--border);border-left-width:3px;border-radius:var(--radius-field);background:var(--bg-2)}
+.mac-note p{margin:0;overflow-wrap:anywhere}
+.mac-note small,.mac-extra small{display:block;margin-top:4px;color:var(--text-2);font-size:12px;overflow-wrap:anywhere}
+.mac-note[data-kind=error]{border-left-color:var(--red)}
+.mac-note[data-kind=good]{border-left-color:var(--green)}
+.mac-note[data-kind=ask]{border-left-color:var(--yellow)}
+.mac-note-actions,.mac-actions{display:flex;flex-wrap:wrap;gap:8px}
+.mac-note-actions{margin-top:8px}
+.mac-log{flex:0 0 auto;height:200px;margin:0;padding:10px;overflow:auto;border:1px solid var(--border);border-radius:var(--radius-field);background:var(--bg-0);color:var(--text-0);font:11px/1.5 "JetBrains Mono",Consolas,"Cascadia Code",Menlo,monospace;white-space:pre-wrap;overflow-wrap:anywhere}
+.mac-primary{border-color:transparent;background:var(--accent);color:var(--on-accent)}
+.mac-primary:hover:not(:disabled){background:var(--accent);filter:brightness(1.1)}
+.mac-extra{display:flex;flex-direction:column;gap:4px}
+.mac-extra summary,.mac-question summary,.mac-card summary{padding:6px 0;color:var(--text-1);font-size:12px;cursor:pointer}
+.mac-extra details[open]{display:flex;flex-direction:column;gap:8px;padding-bottom:8px}
+.mac-extra details[open]::details-content{display:flex;flex-direction:column;gap:8px}
+.mac-command{width:100%;padding:10px;border:1px solid var(--border);border-radius:var(--radius-field);background:var(--bg-0);color:var(--text-0);font:11px/1.5 "JetBrains Mono",Consolas,"Cascadia Code",Menlo,monospace;resize:vertical}
+.mac-history{display:flex;flex-direction:column;gap:8px;margin:0;padding:0;list-style:none}
+.mac-history li{display:flex;align-items:center;flex-wrap:wrap;gap:4px 8px;padding:8px 10px;border-radius:var(--radius-field);background:var(--bg-2)}
+.mac-history li>span{flex:1 1 100%;overflow-wrap:anywhere}
+.mac-history small{flex:1;margin:0}
+.mac-history li[data-state=failed] small{color:var(--red)}
+.mac-history .ui-button{min-height:28px;padding:4px 10px;font-size:12px}
+
+.mac-question{overflow:auto;max-height:calc(100dvh - 48px);font-size:13px}
+.mac-question h2{margin:0;font-size:17px}
+.mac-question>p{margin:8px 0;overflow-wrap:anywhere}
+.mac-question-hint{color:var(--text-2);font-size:12px;overflow-wrap:anywhere}
+.mac-question-hint[data-changed]{color:var(--text-0);font-weight:500}
+.mac-question pre.approval-content{max-height:240px;overflow:auto;margin:8px 0;white-space:pre-wrap;overflow-wrap:anywhere}
+.mac-question .ui-approval-actions{flex-wrap:wrap;justify-content:flex-end}
+.mac-wizard>.mac-card{margin:12px 0}
+.mac-wizard{width:min(620px,calc(100vw - 32px))}
+.mac-steps{display:flex;flex-direction:column;gap:6px;margin:12px 0;padding-left:20px;list-style:decimal}
+.mac-found{display:flex;flex-direction:column;gap:8px;margin:12px 0}
+.mac-found-item{justify-content:flex-start}
+.mac-form{display:flex;flex-direction:column;gap:12px;margin-top:12px}
+.mac-form>p{margin:0}
+.mac-form>.mac-primary{align-self:flex-end}
+.mac-check{display:flex;align-items:center;gap:8px;cursor:pointer}
+.mac-check input{width:16px;height:16px;flex:none;margin:0;accent-color:var(--accent)}
+.mac-field{display:flex;flex-direction:column;gap:6px}
+.mac-field .mac-input,.mac-field .mac-select{height:36px;border-radius:var(--radius-field);font-size:13px}
+.mac-field small{color:var(--text-2);font-size:12px}
+.mac-problem{margin:0;color:var(--red)}
+.mac-problem:empty{display:none}
+
+.mac-list{display:flex;flex-direction:column;gap:12px;margin:16px 0}
+.mac-card{display:flex;flex-direction:column;gap:6px;padding:14px;border:1px solid var(--border);border-radius:var(--radius-card);background:var(--bg-2)}
+.mac-card header{display:flex;align-items:center;gap:8px}
+.mac-card p{margin:0}
+.mac-card ul{display:flex;flex-direction:column;gap:6px;margin:4px 0;padding-left:18px;color:var(--text-1);font-size:12px}
+.mac-empty{margin:0;color:var(--text-2)}
+.mac-rules{display:flex;flex-direction:column;gap:16px;margin-top:24px}
+.mac-rules .ui-button{align-self:flex-start}
+
+@media(max-width:1180px){.mac-bar .mac-select{max-width:130px}}
+/* Too narrow for the bar: the panel has the same button. */
+@media(max-width:1000px){.mac-bar .mac-select{display:none}}
+@media(max-width:760px){.mac-panel{right:8px;left:8px;width:auto}}

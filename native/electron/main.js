@@ -382,8 +382,9 @@ function createWindow(port) {
     const url = webContents.getURL();
     const allowedOrigin = url.startsWith(baseUrl);
     // Writing to the clipboard ("Copier le lien", copy buttons) is allowed for
-    // the IDE itself; reading it stays refused.
-    callback(allowedOrigin && ['media', 'audioCapture', 'clipboard-sanitized-write'].includes(permission));
+    // the IDE itself; reading it stays refused. Notifications tell that a long
+    // build is over while the window is behind another one.
+    callback(allowedOrigin && ['media', 'audioCapture', 'clipboard-sanitized-write', 'notifications'].includes(permission));
   });
 
   mainWindow = new BrowserWindow({

@@ -6,6 +6,7 @@
 const fs = require('fs');
 const path = require('path');
 const { spawn } = require('child_process');
+const macCommands = require('./mac-build-command');
 
 const SPECS = [
   { name: 'mcp', category: 'tools', desc: 'serveurs MCP : list, add, search, connect, read, prompt', usage: '[action]', args: true },
@@ -25,6 +26,7 @@ const SPECS = [
   { name: 'fetch', category: 'git', desc: 'récupérer l état du dépôt distant' },
   { name: 'pull', category: 'git', desc: 'mettre la branche à jour (avance rapide)' },
   { name: 'ci', category: 'git', desc: 'exécutions CI de la branche et journal d échec' },
+  ...macCommands.SPECS,
   { name: 'keybindings', category: 'general', desc: 'raccourcis clavier du terminal' },
 ];
 
@@ -73,6 +75,7 @@ function createExtraCommands(deps) {
   const rows = (title, list) => { out('\n' + bold(title)); for (const [k, v] of list) out(`  ${dim(String(k).padEnd(18))} ${v}`); out(''); };
   const ok = (text) => out(green('✓ ') + text);
   const fail = (text) => out(brand('✗ ') + text);
+  const mac = macCommands.createMacCommands({ get, post, projectRoot, question: deps.question || (async () => ''), out, color });
 
   // A short answer with no tools: /btw and the drafted commit message.
   async function ask(system, message) {
@@ -474,6 +477,8 @@ function createExtraCommands(deps) {
         if (r.log) out(dim(r.log.slice(-3000)));
         break;
       }
+      case 'mac':
+      case 'build-mac': await mac.run(name, arg, { follow: ctx.oneShot }); break;
       case 'keybindings': rows('Raccourcis clavier', KEYS); break;
       default: return false;
     }
