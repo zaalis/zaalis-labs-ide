@@ -25,7 +25,8 @@ const PROGRAMS = {
   // Enough of `ditto -c -k --keepParent`: a real archive that keeps the modes.
   ditto: 'for last; do :; done; n=$#; eval "src=\\${$((n-1))}"; tar -cf "$last" -C "$(dirname "$src")" "$(basename "$src")"',
   security: 'case "$*" in *find-identity*) cat "$FAKE_MAC/identities" 2>/dev/null;; esac',
-  codesign: 'echo "codesign $*" >> "$FAKE_MAC/calls"; if [ -f "$FAKE_MAC/keychain-locked" ]; then echo "probe: errSecInternalComponent" >&2; exit 1; fi',
+  // The ad hoc signature « - » never opens the keychain.
+  codesign: 'echo "codesign $*" >> "$FAKE_MAC/calls"; case " $* " in *" - "*) exit 0;; esac; if [ -f "$FAKE_MAC/keychain-locked" ]; then echo "probe: errSecInternalComponent" >&2; exit 1; fi',
   hdiutil: 'echo "hdiutil $*" >> "$FAKE_MAC/calls"; for last; do :; done; echo dmg > "$last"',
   cargo: 'case "$1" in -V) echo "cargo 1.90.0";; *) echo "cargo $*" >> "$FAKE_MAC/calls";; esac',
   rustup: 'case "$*" in *--installed*) cat "$FAKE_MAC/rust-targets";; *) echo "rustup $*" >> "$FAKE_MAC/calls";; esac',
