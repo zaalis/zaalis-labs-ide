@@ -35,8 +35,10 @@ impl WorkspaceTool {
         let token = std::env::var("ZAALIS_WORKSPACE_TOKEN")
             .map_err(|_| ZaalisError::invalid("jeton workspace absent"))?;
         if token.len() < 32 { return Err(ZaalisError::invalid("jeton workspace trop court")); }
+        // Installing a skill or pushing a branch is a download or an upload: at 30 s
+        // the agent was told it had failed while it was being done.
         let client = reqwest::Client::builder().redirect(reqwest::redirect::Policy::none())
-            .timeout(Duration::from_secs(30)).build().map_err(|error| ZaalisError::io(error.to_string()))?;
+            .timeout(Duration::from_secs(300)).build().map_err(|error| ZaalisError::io(error.to_string()))?;
         Ok(Some(Self { endpoint, token: SecretValue::new(token), client }))
     }
 }
