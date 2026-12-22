@@ -2096,7 +2096,7 @@ if (confirmUpdateBtn) {
                         };
                     } else if (pData.progress < 0) {
                         clearInterval(interval);
-                        statusText.textContent = uiText("Erreur lors du telechargement.");
+                        statusText.textContent = pData.error || uiText("Erreur lors du telechargement.");
                         confirmUpdateBtn.disabled = false;
                         if (cancelBtn) cancelBtn.disabled = false;
                     }

@@ -24,6 +24,7 @@ const claudeCode = require('../accounts/claude-code');
 const antigravity = require('../accounts/antigravity-cli');
 const claudeFallback = require('../accounts/claude-fallback');
 const passwordReset = require('../services/password-reset');
+const { loadInstallSecret } = require('../services/install-secret');
 const chatgptSubscription = require('../accounts/chatgpt-subscription');
 const { beginSignIn } = require('../accounts/chatgpt-sign-in');
 const { SkillsStore } = require('../agent/skills-store');
@@ -163,13 +164,7 @@ fs.mkdirSync(CHATS_DIR, { recursive: true });
 conversationStore.recoverInterrupted();
 
 // Persisted signing secret so sessions survive server restarts.
-let SESSION_SECRET;
-try {
-  SESSION_SECRET = fs.readFileSync(SECRET_FILE, 'utf-8');
-} catch {
-  SESSION_SECRET = crypto.randomBytes(32).toString('hex');
-  fs.writeFileSync(SECRET_FILE, SESSION_SECRET);
-}
+const SESSION_SECRET = loadInstallSecret(SECRET_FILE, { report: (code, message) => { console.error(message); errorJournal.record({ source: 'vault', code, message }); } });
 
 // ---------------------------------------------------------------------------
 // API key vault — keys are encrypted at rest (AES-256-GCM) with a key derived
@@ -717,6 +712,7 @@ app.post('/api/auth/logout', (req, res) => {
 // No e-mail: the IDE opens a temporary page in the default browser of this
 // computer. Accounts and the server are local to this PC, so whoever can use
 // it can already reach the data; the page is single-use and expires.
+const RESET_LINK_FILE = path.join(DATA_DIR, 'reinitialiser-mot-de-passe.html');
 function resetLink(token, language) {
   const query = language === 'en' ? '?lang=en' : '';
   return `http://127.0.0.1:${PORT}/reset-password.html${query}#token=${token}`;
@@ -741,8 +737,10 @@ app.post('/api/auth/password-reset/request', (req, res) => {
   const opened = process.env.ZAALIS_NO_EXTERNAL_BROWSER === '1' ? false : openInExternalBrowser(url);
   if (!opened) {
     errorJournal.record({ source: 'password-reset', code: 'browser_not_opened', message: 'Le navigateur du PC n’a pas pu être ouvert automatiquement.', userId: user.id });
-    // The interface opens the page itself as a fallback.
-    return res.json({ ok: true, opened: false, url, message: 'Ouvrez la fenêtre de réinitialisation pour choisir un nouveau mot de passe (valable 30 minutes).' });
+    // Never hand the link to the caller: whoever reaches this route would own
+    // the account. Only someone with access to this PC's files can open it.
+    passwordReset.writeLinkFile(RESET_LINK_FILE, url);
+    return res.json({ ok: true, opened: false, file: RESET_LINK_FILE, message: 'Le navigateur n’a pas pu s’ouvrir. Double-cliquez sur ce fichier pour choisir un nouveau mot de passe (valable 30 minutes) :' });
   }
   res.json({ ok: true, opened: true, message: 'Une fenêtre vient de s’ouvrir dans votre navigateur : choisissez-y votre nouveau mot de passe (valable 30 minutes).' });
 });
@@ -765,6 +763,7 @@ app.post('/api/auth/password-reset/confirm', (req, res) => {
   user.sessionEpoch = (Number(user.sessionEpoch) || 0) + 1;
   user.passwordChangedAt = new Date().toISOString();
   saveUsers(users);
+  fs.rmSync(RESET_LINK_FILE, { force: true });
   errorJournal.record({ source: 'password-reset', code: 'password_changed', message: 'Mot de passe réinitialisé.', userId: user.id });
   res.json({ ok: true, message: 'Votre mot de passe a été modifié. Vous pouvez vous connecter dans zaalis IDE.' });
 });
@@ -5289,238 +5288,9 @@ app.post('/api/history', (req, res) => {
   }
 });
 
-// ---------------------------------------------------------------------------
-// Auto-Updater API
-// ---------------------------------------------------------------------------
-const https = require('https');
-
-function parseVersionTag(tag) {
-  const match = String(tag || '').trim().match(/v?(\d+)\.(\d+)\.(\d+)/i);
-  if (!match) return null;
-  return match.slice(1).map(n => parseInt(n, 10));
-}
-
-function compareVersionTags(a, b) {
-  const va = parseVersionTag(a);
-  const vb = parseVersionTag(b);
-  if (!va || !vb) return String(a || '').toLowerCase().localeCompare(String(b || '').toLowerCase());
-  for (let i = 0; i < 3; i++) {
-    if (va[i] !== vb[i]) return va[i] - vb[i];
-  }
-  return 0;
-}
-
-// Proxy endpoint: check GitHub releases server-side (no CSP/CORS issues)
-app.get('/api/check-update', async (req, res) => {
-  try {
-    const ghRes = await fetch('https://api.github.com/repos/zaalis/zaalis-labs-ide/releases/latest', {
-      headers: { 'User-Agent': 'zaalis-ide-updater', Accept: 'application/vnd.github.v3+json' }
-    });
-    if (!ghRes.ok) return res.status(502).json({ error: 'GitHub API error ' + ghRes.status });
-    const release = await ghRes.json();
-    const asset = (release.assets || []).find(a => platformRuntime.updateAsset(a.name));
-    const latestVersion = release.tag_name || null;
-    const updateAvailable = latestVersion ? compareVersionTags(latestVersion, APP_VERSION) > 0 : false;
-    // We already installed this exact tag, yet we still report an older version:
-    // the published zaalis-setup.exe was built from a different version than the
-    // tag claims. Without saying so, the app just re-offers the same update
-    // forever and the update looks broken when it actually succeeded.
-    res.json({
-      tag_name: latestVersion,
-      name: release.name || latestVersion || null,
-      currentVersion: APP_VERSION,
-      updateAvailable,
-      tagMismatch: updateAvailable && !!latestVersion && readLastUpdateTag() === latestVersion,
-      downloadUrl: asset ? asset.browser_download_url : null
-    });
-  } catch (err) {
-    res.status(502).json({ error: err.message });
-  }
-});
-let downloadProgress = 0;
-let downloadedInstallerPath = null;
-let pendingUpdateTag = null;
-
-// Remember which release tag we last installed, so /api/check-update can tell a
-// genuine new version from a tag whose asset was built at another version.
-const LAST_UPDATE_TAG_FILE = path.join(DATA_DIR, 'last-update-tag');
-function tagFromUpdateUrl(raw) {
-  const m = String(raw || '').match(/\/releases\/download\/([^/]+)\//);
-  return m ? decodeURIComponent(m[1]) : null;
-}
-function readLastUpdateTag() {
-  try { return fs.readFileSync(LAST_UPDATE_TAG_FILE, 'utf8').trim() || null; } catch { return null; }
-}
-
-// Only accept installer URLs from GitHub (where releases are published) so the
-// endpoint can't be used to download and launch an arbitrary binary.
-function isTrustedUpdateUrl(raw) {
-  try {
-    const u = new URL(String(raw || ''));
-    if (u.protocol !== 'https:') return false;
-    const h = u.hostname.toLowerCase();
-    return h === 'github.com' || h.endsWith('.github.com') || h.endsWith('.githubusercontent.com');
-  } catch { return false; }
-}
-
-app.post('/api/update/download', (req, res) => {
-  try {
-    const dlUrl = req.body.url;
-    if (!dlUrl) return res.status(400).json({ error: 'Missing URL' });
-    if (!isTrustedUpdateUrl(dlUrl)) return res.status(400).json({ error: 'URL de mise a jour non autorisee.' });
-    pendingUpdateTag = tagFromUpdateUrl(dlUrl);
-
-    const downloadsDir = path.join(os.homedir(), 'Downloads');
-    const dest = path.join(fs.existsSync(downloadsDir) ? downloadsDir : os.tmpdir(), 'zaalis-update' + platformRuntime.updateExtension(dlUrl));
-    downloadProgress = 0;
-    downloadedInstallerPath = null;
-    try { fs.unlinkSync(dest); } catch {}
-
-    // Use plain https with manual redirect following (most compatible with pkg).
-    function doDownload(fileUrl, redirects) {
-      if (redirects > 10) { downloadProgress = -1; return; }
-      const mod = fileUrl.startsWith('https') ? https : require('http');
-      mod.get(fileUrl, { headers: { 'User-Agent': 'zaalis-updater' } }, (response) => {
-        if (response.statusCode === 301 || response.statusCode === 302 || response.statusCode === 307) {
-          return doDownload(response.headers.location, redirects + 1);
-        }
-        if (response.statusCode !== 200) {
-          downloadProgress = -1;
-          return;
-        }
-        const totalSize = parseInt(response.headers['content-length'] || '0', 10);
-        let downloadedSize = 0;
-        const file = fs.createWriteStream(dest);
-        response.on('data', (chunk) => {
-          downloadedSize += chunk.length;
-          if (totalSize > 0) downloadProgress = Math.round((downloadedSize / totalSize) * 100);
-        });
-        response.pipe(file);
-        file.on('finish', () => {
-          file.close();
-          downloadedInstallerPath = dest;
-          downloadProgress = 100;
-        });
-      }).on('error', () => { downloadProgress = -1; fs.unlink(dest, () => {}); });
-    }
-
-    doDownload(dlUrl, 0);
-    res.json({ success: true, dest });
-  } catch (err) {
-    downloadProgress = -1;
-    res.status(500).json({ error: err.message });
-  }
-});
-
-app.get('/api/update/progress', (req, res) => {
-  res.json({ progress: downloadProgress, dest: downloadedInstallerPath });
-});
-
-// Silent in-place update: replace every installed file and bring the IDE back
-// up, without a single wizard page — the way a desktop app is expected to
-// update itself. The installer already does the hard part (it reinstalls over
-// {app} with `ignoreversion`); we only drive it with /VERYSILENT.
-app.post('/api/update/install', (req, res) => {
-  try {
-    if (process.platform !== 'win32') {
-      const result = platformRuntime.installPosixUpdate(downloadedInstallerPath, APP_DIR);
-      if (pendingUpdateTag) fs.writeFileSync(LAST_UPDATE_TAG_FILE, pendingUpdateTag, 'utf8');
-      res.json(result);
-      if (result.silent) setTimeout(() => { try { if (engineProc) engineProc.kill(); } catch {} process.exit(0); }, 600);
-      return;
-    }
-    const installerPath = downloadedInstallerPath || path.join(os.homedir(), 'Downloads', 'zaalis-update.exe');
-    if (!fs.existsSync(installerPath)) {
-      return res.status(409).json({ error: 'Installer not downloaded yet.' });
-    }
-
-    // The update can't be driven from here: the installer has to overwrite
-    // zaalis-server.exe, which is *this* process. So we hand the job to a
-    // detached script that outlives us.
-    //
-    // The script kills the zaalis processes itself instead of letting the
-    // installer do it: installer.iss runs `taskkill /F /T`, and /T walks the
-    // process tree — this script is spawned from zaalis-server.exe, so it
-    // would be killed along with its parent, mid-update.
-    const appExe = path.join(APP_DIR, 'zaalis.exe');
-    // Setup writes its own install log here. Nothing reads it at runtime, but
-    // it is the only trace left if a silent update goes wrong (the UI is gone
-    // by then), so it is what to look at when diagnosing a failed update.
-    const updateLog = path.join(os.tmpdir(), 'zaalis-update.log');
-    const scriptPath = path.join(os.tmpdir(), 'zaalis-update-runner.bat');
-    const vbsPath = path.join(os.tmpdir(), 'zaalis-update-runner.vbs');
-    const script = [
-      '@echo off',
-      'rem Generated by zaalis IDE to install an update. Deletes itself when done.',
-      // Let the HTTP response reach the UI before the app goes down.
-      'ping -n 2 127.0.0.1 >nul',
-      'taskkill /F /IM zaalis.exe >nul 2>nul',
-      'taskkill /F /IM zaalis-server.exe >nul 2>nul',
-      // zaalis-agentd.exe keeps a lock on its own file, and installer.iss does
-      // not close it — without this the silent install fails to overwrite it.
-      'taskkill /F /IM zaalis-agentd.exe >nul 2>nul',
-      // Give Windows time to release the file handles on the exes.
-      'ping -n 4 127.0.0.1 >nul',
-      // `start /wait` matters: Setup can hand control back before it is done
-      // copying (it re-launches a copy of itself). Without waiting we would
-      // relaunch the IDE mid-install, and Setup would kill it right after.
-      `start /wait "" "${installerPath}" /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /LOG="${updateLog}"`,
-      'if not "%ERRORLEVEL%"=="0" goto fallback',
-      fs.existsSync(appExe) ? `start "" "${appExe}"` : 'rem no GUI shell installed to relaunch',
-      'goto done',
-      ':fallback',
-      // Silent install refused (SmartScreen, antivirus, a leftover lock...).
-      // Open the normal wizard so the user is never stranded with a closed app
-      // that was never updated. Its own [Run] entry offers to relaunch.
-      `start "" "${installerPath}"`,
-      ':done',
-      `del "${vbsPath}"`,
-      'del "%~f0"',
-      ''
-    ].join('\r\n');
-
-    fs.writeFileSync(scriptPath, script, 'ascii');
-
-    // Record the tag we are installing. If the next check still offers it, the
-    // published asset does not match its tag (see /api/check-update).
-    try {
-      if (pendingUpdateTag) fs.writeFileSync(LAST_UPDATE_TAG_FILE, pendingUpdateTag, 'utf8');
-    } catch {}
-
-    // Launching that script needs two things at once, and cmd.exe cannot give
-    // both:
-    //   - it must outlive this server (it is about to kill us), which needs
-    //     `detached`;
-    //   - it must stay invisible — but Windows IGNORES CREATE_NO_WINDOW when
-    //     DETACHED_PROCESS is set, so cmd.exe would run with no console and
-    //     every console command inside (ping, taskkill) would allocate its own
-    //     VISIBLE window. That is what opened a burst of terminals.
-    //
-    // WScript.Shell.Run with window style 0 gives the script a real console
-    // that is merely hidden, which its children inherit. Detached wscript.exe
-    // then survives our death. Verified: silent AND surviving.
-    fs.writeFileSync(vbsPath,
-      `CreateObject("WScript.Shell").Run "cmd /c ""${scriptPath}""", 0, False\r\n`, 'ascii');
-
-    const child = spawn('wscript.exe', ['//B', '//Nologo', vbsPath], {
-      detached: true,
-      stdio: 'ignore',
-      windowsHide: true
-    });
-    child.unref();
-
-    res.json({ success: true, installerPath, silent: true, log: updateLog });
-
-    // Shut ourselves down cleanly so the GGUF engine stops with us. Closing the
-    // GUI shell is left to the script: it kills zaalis.exe a moment later, and
-    // doing it here too would only add a second, redundant taskkill.
-    setTimeout(() => {
-      try { if (engineProc) engineProc.kill(); } catch {}
-      process.exit(0);
-    }, 600);
-  } catch (err) {
-    res.status(500).json({ error: err.message });
-  }
+require('./update-routes').register(app, {
+  appDir: APP_DIR, dataDir: DATA_DIR, version: APP_VERSION,
+  stopEngine: () => { if (engineProc) engineProc.kill(); },
 });
 
 // ---------------------------------------------------------------------------

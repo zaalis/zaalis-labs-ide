@@ -1529,7 +1529,7 @@ function setupAuth() {
     $('#forgot-back')?.addEventListener('click', e => { e.preventDefault(); showAuthForm('login-form'); });
 
     // Forgotten password: the server opens a temporary page in this PC's
-    // browser; if it cannot, the interface opens it itself.
+    // browser; if it cannot, it leaves a file to open on this PC.
     $('#forgot-form')?.addEventListener('submit', e => {
         e.preventDefault();
         hideAuthError();
@@ -1543,14 +1543,10 @@ function setupAuth() {
                 const data = await res.json().catch(() => ({}));
                 if (!res.ok) return showAuthError(data.error || uiText('Ouverture impossible pour le moment.'));
                 showAuthNotice(data.message);
-                if (!data.opened && data.url) {
-                    // Same origin page: no noopener, so a blocked pop-up can be detected.
-                    const win = window.open(data.url, '_blank');
-                    if (!win) {
-                        const link = Object.assign(document.createElement('a'), { href: data.url, target: '_blank', textContent: uiText('Ouvrir la fenêtre de réinitialisation') });
-                        link.className = 'auth-notice-link';
-                        $('#auth-notice').append(document.createElement('br'), link);
-                    }
+                if (!data.opened && data.file) {
+                    // The link stays on disk: only this PC's user can open it.
+                    const file = Object.assign(document.createElement('code'), { textContent: data.file });
+                    $('#auth-notice').append(document.createElement('br'), file);
                 }
             } catch { showAuthError(uiText('Erreur de connexion au serveur.')); }
         });

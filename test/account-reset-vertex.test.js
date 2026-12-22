@@ -77,7 +77,7 @@ const json = (method, body, cookie) => ({ method, headers: { 'content-type': 'ap
 
 test('server: Vertex only on beta, names at sign-up, password reset in the browser', async () => {
   const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'zaalis-reset-'));
-  // No real browser in tests: the server hands the page address back instead.
+  // No real browser in tests: the server leaves the link in a file.
   const child = await startServer(dataDir, { ZAALIS_NO_EXTERNAL_BROWSER: '1' });
   try {
     // Sign-up: names validated, strong password when the form sends them.
@@ -117,13 +117,17 @@ test('server: Vertex only on beta, names at sign-up, password reset in the brows
     const answer = await asked.json();
     assert.equal(answer.opened, false);
     assert.equal((await fetch(`${base}/api/auth/password-reset/request`, json('POST', { email: 'ana@example.test' }))).status, 429);
-    const link = String(answer.url).match(/^http:\/\/127\.0\.0\.1:\d+\/reset-password\.html#token=([A-Za-z0-9_-]+)$/);
+    assert.ok(!JSON.stringify(answer).includes('token='), 'the caller never receives the reset link');
+    const linkFile = path.join(dataDir, 'reinitialiser-mot-de-passe.html');
+    assert.equal(answer.file, linkFile);
+    const link = fs.readFileSync(linkFile, 'utf8').match(/url=(http[^"]+)"/)[1].match(/^http:\/\/127\.0\.0\.1:\d+\/reset-password\.html#token=([A-Za-z0-9_-]+)$/);
     assert.ok(link, 'reset page address');
     const page = await fetch(`${base}/reset-password.html`);
     assert.equal(page.status, 200);
     assert.equal((await fetch(`${base}/api/auth/password-reset/check`, json('POST', { token: link[1] }))).status, 200);
     assert.equal((await fetch(`${base}/api/auth/password-reset/confirm`, json('POST', { token: link[1], password: 'nodigits' }))).status, 400);
     assert.equal((await fetch(`${base}/api/auth/password-reset/confirm`, json('POST', { token: link[1], password: 'newpass42' }))).status, 200);
+    assert.equal(fs.existsSync(linkFile), false, 'the link file goes with the link');
     // Single use, old session ended, new password works, old one does not.
     assert.equal((await fetch(`${base}/api/auth/password-reset/confirm`, json('POST', { token: link[1], password: 'other123' }))).status, 410);
     assert.equal((await (await fetch(`${base}/api/auth/me`, { headers: { cookie } })).json()).authenticated, false);

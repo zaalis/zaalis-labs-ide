@@ -4,6 +4,7 @@
 // valid 30 minutes. The IDE opens a temporary page in the default browser of
 // this PC, where the new password is chosen.
 
+const fs = require('node:fs');
 const crypto = require('node:crypto');
 
 const TTL_MS = 30 * 60 * 1000;
@@ -37,4 +38,10 @@ function passwordProblem(password) {
   return '';
 }
 
-module.exports = { TTL_MS, RESEND_DELAY_MS, MIN_PASSWORD, hashToken, createToken, findByToken, passwordProblem };
+// A page on disk that opens the reset address, readable by this account only.
+function writeLinkFile(file, url) {
+  fs.rmSync(file, { force: true });
+  fs.writeFileSync(file, `<!doctype html><meta charset="utf-8"><title>zaalis IDE</title><meta http-equiv="refresh" content="0;url=${url}"><a href="${url}">Choisir un nouveau mot de passe</a>\n`, { mode: 0o600 });
+}
+
+module.exports = { writeLinkFile, TTL_MS, RESEND_DELAY_MS, MIN_PASSWORD, hashToken, createToken, findByToken, passwordProblem };
