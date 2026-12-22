@@ -3,13 +3,12 @@
 
 // Vault, users and sessions.
 
-const fs = require('fs');
-const path = require('path');
 const crypto = require('crypto');
 const { registerSecret } = require('../../agent/secrets-mask');
 const { loadInstallSecret } = require('../../services/install-secret');
+const { openStorage } = require('../../services/storage');
 
-const { CHATS_DIR, SECRET_FILE, USERS_FILE, errorJournal } = require('./environment');
+const { DATA_DIR, SECRET_FILE, errorJournal } = require('./environment');
 
 const COOKIE_NAME = 'zaalis_session';
 // Persisted signing secret so sessions survive server restarts.
@@ -58,27 +57,11 @@ function apiKeysStatus(user) {
   return st;
 }
 
-// users.json is consulted on every authenticated request (currentUser), so it
-// is cached in memory and re-read only when the file actually changed on disk.
-let _usersCache = null;
-let _usersMtimeMs = -1;
-function loadUsers() {
-  try {
-    const st = fs.statSync(USERS_FILE);
-    if (_usersCache && st.mtimeMs === _usersMtimeMs) return _usersCache;
-    let raw = fs.readFileSync(USERS_FILE, 'utf-8');
-    if (raw.charCodeAt(0) === 0xFEFF) raw = raw.slice(1); // tolerate a UTF-8 BOM
-    const d = JSON.parse(raw);
-    _usersCache = Array.isArray(d) ? d : [d];             // tolerate a single object
-    _usersMtimeMs = st.mtimeMs;
-    return _usersCache;
-  } catch { return []; }
-}
-function saveUsers(users) {
-  fs.writeFileSync(USERS_FILE, JSON.stringify(users, null, 2));
-  _usersCache = users;
-  try { _usersMtimeMs = fs.statSync(USERS_FILE).mtimeMs; } catch { _usersMtimeMs = -1; }
-}
+// Accounts and conversations: see services/storage.js. loadUsers is called on
+// every authenticated request and answers from memory while nothing changed.
+const storage = openStorage(DATA_DIR, { report: (code, message) => { console.error(message); errorJournal.record({ source: 'storage', code, message }); } });
+const loadUsers = () => storage.readUsers();
+const saveUsers = (users) => storage.writeUsers(users);
 function hashPassword(password, salt) {
   return crypto.scryptSync(String(password), salt, 64).toString('hex');
 }
@@ -121,11 +104,6 @@ function currentUser(req) {
   if (!userId) return null;
   return users.find((u) => u.id === userId) || null;
 }
-function chatsFile(userId, kind) {
-  // kind: 'chat' (single chat) or 'agents' (multi-agent). Kept in separate files.
-  const k = kind === 'agents' ? 'agents' : 'chat';
-  return path.join(CHATS_DIR, `${userId}__${k}.json`);
-}
 // ---------------------------------------------------------------------------
 // AUTH API (public)
 // ---------------------------------------------------------------------------
@@ -134,7 +112,7 @@ const NAME_RE = /^\p{L}[\p{L}\p{M}' .-]{0,59}$/u;
 const cleanName = (value) => String(value || '').normalize('NFC').replace(/\s+/g, ' ').trim();
 
 module.exports = {
-  EMAIL_RE, KEY_PROVIDERS, NAME_RE, SESSION_SECRET, apiKeysStatus, chatsFile, cleanName, clearSessionCookie, currentUser,
-  decryptSecret, encryptSecret, hashPassword, loadUsers, makeToken, parseCookies, safeEqual, saveUsers, setSessionCookie,
+  EMAIL_RE, KEY_PROVIDERS, NAME_RE, SESSION_SECRET, apiKeysStatus, cleanName, clearSessionCookie, currentUser,
+  decryptSecret, encryptSecret, hashPassword, loadUsers, makeToken, parseCookies, safeEqual, saveUsers, storage, setSessionCookie,
   userApiKeys,
 };

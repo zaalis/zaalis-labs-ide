@@ -8,7 +8,7 @@ const path = require('node:path');
 const { ConversationStore } = require('../src/services/conversation-store');
 const { MemoryStore } = require('../src/services/memory-store');
 const { TaskService } = require('../src/services/task-service');
-const { safeKey } = require('../src/services/json-store');
+const { openStorage } = require('../src/services/storage');
 const { workspaceServiceAction } = require('../src/services/workspace-services');
 
 function fixture(t) {
@@ -16,8 +16,8 @@ function fixture(t) {
   const close = [];
   const root = path.join(directory, 'project-a'), otherRoot = path.join(directory, 'project-b');
   fs.mkdirSync(root); fs.mkdirSync(otherRoot);
-  const conversations = new ConversationStore({ directory: path.join(directory, 'chats'),
-    file: (user, kind) => path.join(directory, 'chats', `${safeKey(user)}-${kind}.json`) });
+  const conversations = new ConversationStore({ storage: openStorage(directory) });
+  close.push(() => conversations.storage.close());
   const memory = new MemoryStore(path.join(directory, 'memories'));
   t.after(async () => { for (const fn of close) await fn(); fs.rmSync(directory, { recursive: true, force: true }); });
   return { directory, root, otherRoot, conversations, memory, close };

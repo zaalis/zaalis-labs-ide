@@ -1,4 +1,5 @@
 'use strict';
+const { storedUsers } = require('./fixtures/stored-users');
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
@@ -52,7 +53,7 @@ test('tunnel and mobile identities cannot acquire desktop capabilities', async (
       body: JSON.stringify({ email: 'mobile@zaalis.local', password: 'password123' }),
     });
     assert.equal(register.status, 200);
-    const users = JSON.parse(fs.readFileSync(path.join(dataDir, 'users.json'), 'utf8'));
+    const users = JSON.parse(storedUsers(dataDir));
     const secret = fs.readFileSync(path.join(dataDir, 'secret'), 'utf8');
     const payload = `${users[0].id}|1`;
     const signature = crypto.createHmac('sha256', secret).update(`mobile:${payload}`).digest('hex');

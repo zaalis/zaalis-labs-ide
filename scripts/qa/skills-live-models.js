@@ -11,11 +11,12 @@ const report=[];
 let child,temp;
 const decode=(key,blob)=>{const [iv,data,tag]=blob.split('.').map(v=>Buffer.from(v,'base64'));const d=crypto.createDecipheriv('aes-256-gcm',key,iv);d.setAuthTag(tag);return Buffer.concat([d.update(data),d.final()]).toString();};
 const encode=(key,text)=>{const iv=crypto.randomBytes(12),c=crypto.createCipheriv('aes-256-gcm',key,iv);const enc=Buffer.concat([c.update(text),c.final()]);return [iv,enc,c.getAuthTag()].map(b=>b.toString('base64')).join('.');};
+const {readUsers,writeUsers,readSecret}=require('../local-data');
 async function main(){
- const users=JSON.parse(fs.readFileSync(path.join(source,'users.json'),'utf8'));
+ const users=readUsers(source);
  const selected=users.find(u=>u.apiKeys?.mistral||u.chatgptAuth);
  if(!selected)throw Error('Aucun accès Mistral ou ChatGPT configuré.');
- const key=crypto.scryptSync(fs.readFileSync(path.join(source,'secret'),'utf8'),'zaalis-api-key-vault',32);
+ const key=crypto.scryptSync(readSecret(source),'zaalis-api-key-vault',32);
  temp=fs.mkdtempSync(path.join(os.tmpdir(),'zaalis-live-skills-'));
  const project=path.join(temp,'project'),data=path.join(temp,'data');fs.mkdirSync(project);fs.mkdirSync(data);
  fs.writeFileSync(path.join(project,'package.json'),JSON.stringify({name:'reverse-fixture',main:'index.js',type:'commonjs'}));
@@ -28,12 +29,12 @@ async function main(){
  for(let i=0;i<160;i++){try{if((await fetch(base)).ok)break;}catch{}await pause(50);}
  const registration=await fetch(base+'/api/auth/register',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({email:'live-skills@example.test',password:crypto.randomBytes(20).toString('hex')})});
  const headers={'Content-Type':'application/json',cookie:registration.headers.get('set-cookie').split(';')[0]};
- const file=path.join(data,'users.json'),testUsers=JSON.parse(fs.readFileSync(file,'utf8')),target=testUsers[0];
- const targetKey=crypto.scryptSync(fs.readFileSync(path.join(data,'secret'),'utf8'),'zaalis-api-key-vault',32);
+ const testUsers=readUsers(data),target=testUsers[0];
+ const targetKey=crypto.scryptSync(readSecret(data),'zaalis-api-key-vault',32);
  target.apiKeys={};
  if(selected.apiKeys?.mistral)target.apiKeys.mistral=encode(targetKey,decode(key,selected.apiKeys.mistral));
  if(selected.chatgptAuth){const session=JSON.parse(decode(key,selected.chatgptAuth));session.refreshToken='';session.expiresAt=0;target.chatgptAuth=encode(targetKey,JSON.stringify(session));}
- fs.writeFileSync(file,JSON.stringify(testUsers));
+ writeUsers(data,testUsers);
  const models=[{label:'Mistral',model:'mistral',submodel:'mistral-small-latest',available:!!target.apiKeys.mistral},{label:'GPT Luna',model:'compat:chatgpt',submodel:'gpt-6-luna',available:!!target.chatgptAuth}];
  for(const model of models){
   if(process.env.ZAALIS_LIVE_MODELS && !process.env.ZAALIS_LIVE_MODELS.split(',').includes(model.label))continue;

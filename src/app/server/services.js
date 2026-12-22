@@ -19,8 +19,8 @@ const { MemoryStore } = require('../../services/memory-store');
 const { TaskService } = require('../../services/task-service');
 const { runAgentRequest } = require('../../services/agent-request');
 
-const { APP_DIR, CHATS_DIR, DATA_DIR, PORT } = require('./environment');
-const { chatsFile, decryptSecret, encryptSecret, loadUsers, saveUsers } = require('./accounts');
+const { APP_DIR, DATA_DIR, PORT } = require('./environment');
+const { decryptSecret, encryptSecret, loadUsers, saveUsers, storage } = require('./accounts');
 
 const workspaceTokens = new Map();
 // Le pont de contrôle du bureau tourne dans ce processus (WPF + PowerShell).
@@ -64,7 +64,7 @@ const { Laboratory } = require('../../laboratory/laboratory');
 const laboratory = new Laboratory({ dataDir: DATA_DIR, vm: vmManager, terminals: terminalManager });
 const { CorrectionMemory } = require('../../agent/correction-memory');
 const correctionMemory = new CorrectionMemory(DATA_DIR);
-const conversationStore = new ConversationStore({ directory: CHATS_DIR, file: chatsFile });
+const conversationStore = new ConversationStore({ storage });
 const conversationEvents = new ConversationEvents(path.join(DATA_DIR, 'conversation-events'));
 const generalMemory = new MemoryStore(path.join(DATA_DIR, 'memory'));
 const taskService = new TaskService({ directory: path.join(DATA_DIR, 'tasks'), run: async (userId, task, onEvent, signal) => {
@@ -92,7 +92,7 @@ const { MessengerIntegrations } = require('../../integrations/messenger-integrat
 const githubBrowserAuth = new GitHubBrowserAuth({ appDir: APP_DIR, dataDir: DATA_DIR });
 const githubIntegration = new GitHubIntegration({ loadUsers, saveUsers, encrypt: encryptSecret, decrypt: decryptSecret, browserAuth: githubBrowserAuth });
 const { MessengerContinuation } = require('../../integrations/messenger-continuation');
-const continuation = new MessengerContinuation({ file: chatsFile, run: async (id, input, onEvent) => {
+const continuation = new MessengerContinuation({ store: conversationStore, run: async (id, input, onEvent) => {
   const { EventEmitter } = require('node:events');
   const req = /** @type {any} */ (new EventEmitter());
   Object.assign(req, { user: loadUsers().find(u => u.id === id), body: { ...input, stream: true }, headers: {}, messengerContinuation: true });

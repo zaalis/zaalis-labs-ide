@@ -1,13 +1,15 @@
 'use strict';
 const test = require('node:test'), assert = require('node:assert/strict'), fs = require('node:fs'), os = require('node:os'), path = require('node:path');
 const { MessengerContinuation } = require('../src/integrations/messenger-continuation');
+const { ConversationStore } = require('../src/services/conversation-store');
+const { JsonStorage } = require('../src/services/storage');
 const { MessengerIntegrations } = require('../src/integrations/messenger-integrations');
 function fixture(t, run) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'zaalis-continuation-test-'));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
-  const file = (id, kind) => path.join(dir, `${id}-${kind}.json`);
-  const c = new MessengerContinuation({ file, run });
-  fs.writeFileSync(file('alice', 'chat'), JSON.stringify([{ id: 'conversation', title: 'Project work', projectPath: dir, execution: { model: 'ollama', submodel: 'fixture', permissionMode: 'plan' }, messages: [{ type: 'user', text: 'Existing project task' }, { type: 'ai', text: 'Existing plan' }] }]));
+  const storage = new JsonStorage(dir), store = new ConversationStore({ storage });
+  const c = new MessengerContinuation({ store, run });
+  store.write('alice', 'chat', [{ id: 'conversation', title: 'Project work', projectPath: dir, execution: { model: 'ollama', submodel: 'fixture', permissionMode: 'plan' }, messages: [{ type: 'user', text: 'Existing project task' }, { type: 'ai', text: 'Existing plan' }] }]);
   return { c, dir, binding: { kind: 'chat', conversationId: 'conversation' } };
 }
 test('continuation uses the owned project, model, permissions and full IDE history; persists replies', async t => {
@@ -37,7 +39,7 @@ test('both transports reject simultaneous runs on the same conversation and rele
 test('missing or legacy conversation cannot silently become an unrelated messenger chat', t => {
   const { c, binding } = fixture(t, async () => ({}));
   assert.throws(() => c.bind('alice', { ...binding, conversationId: 'missing' }), /introuvable/);
-  const list = c.read('alice', 'chat'); delete list[0].execution; fs.writeFileSync(c.file('alice', 'chat'), JSON.stringify(list));
+  const list = c.read('alice', 'chat'); delete list[0].execution; c.store.write('alice', 'chat', list);
   assert.throws(() => c.bind('alice', binding), /Ouvrez/);
 });
 test('messenger sends plan approval immediately and accepts the paired answer without waiting in the turn queue', async t => {
@@ -97,7 +99,7 @@ for (const mode of ['supervised', 'plan']) test(`real Rust ${mode} continuation 
   c.run = (id, input, onEvent) => bridge.run({ ...input, model: 'compat', submodel: 'custom::fixture', userId: id, keys: {}, runtimeConfig }, onEvent);
   const projectDir = path.join(dir, 'project'); fs.mkdirSync(projectDir);
   const list = c.read('alice', 'chat'); list[0].projectPath = projectDir; list[0].execution = { model: 'compat:custom', submodel: 'fixture', permissionMode: mode };
-  fs.writeFileSync(c.file('alice', 'chat'), JSON.stringify(list));
+  c.store.write('alice', 'chat', list);
   const users = [{ id: 'alice', messengers: { telegram: { binding, token: 'fixture', chatId: '7' } } }]; const sent = [];
   const m = new MessengerIntegrations({ loadUsers: () => users, saveUsers: () => {}, encrypt: x => x, decrypt: x => x, continuation: c,
     decide: (id, body) => bridge.decide(id, body), fetchImpl: async (url, opts) => { sent.push(JSON.parse(opts.body).text); return { ok: true, json: async () => ({ ok: true, result: {} }) }; } });

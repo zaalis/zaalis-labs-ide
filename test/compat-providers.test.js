@@ -1,4 +1,5 @@
 'use strict';
+const { storedUsers } = require('./fixtures/stored-users');
 
 // OpenAI-compatible providers are served by zaalis alone: the key is stored in
 // the local vault and the Rust core calls the endpoint directly. A fake
@@ -102,7 +103,7 @@ test('keys stay in the zaalis vault and chat goes straight to the endpoint', asy
     assert.equal(custom.configured, true);
     assert.equal(custom.key.last4, secret.slice(-4));
     assert.equal(custom.baseUrl, `http://127.0.0.1:${fake.port}/v1`);
-    assert.equal(fs.readFileSync(path.join(data, 'users.json'), 'utf8').includes(secret), false, 'clé chiffrée au repos');
+    assert.equal(storedUsers(data).includes(secret), false, 'clé chiffrée au repos');
     assert.equal(JSON.stringify(await (await api('/api/compat/providers', { headers })).json()).includes(secret), false);
 
     const models = await (await api('/api/compat/models?provider=custom', { headers })).json();

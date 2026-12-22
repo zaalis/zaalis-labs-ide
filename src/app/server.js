@@ -5,6 +5,8 @@
 // domain. The order below is the order the routes are registered in: what is
 // before session-guard answers without a session.
 
+if (process.argv.includes('--export-json')) process.exit(require('./export-data').run(process.argv));
+
 require('./server/environment');
 require('./server/accounts');
 require('./server/services');
@@ -50,7 +52,8 @@ const claudeCode = require('../accounts/claude-code');
 const antigravity = require('../accounts/antigravity-cli');
 const platformRuntime = require('../runtime/platform-runtime');
 
-const { APP_DIR, APP_VERSION, DATA_DIR, PORT, app } = require('./server/environment');
+const { APP_DIR, APP_VERSION, DATA_DIR, PORT, app, errorJournal } = require('./server/environment');
+const { storage } = require('./server/accounts');
 const { githubBrowserAuth, laboratory, messengers, taskService, terminalManager, vmManager } = require('./server/services');
 // Read through the module: these processes start and stop while we run.
 const gguf = require('./server/gguf-engine');
@@ -141,6 +144,13 @@ const server = app.listen(PORT, '127.0.0.1', (error) => {
   antigravity.status().catch(() => {});
   messengers.restore();
   taskService.start();
+  // Away from the start-up work, then checked every hour: one copy a day.
+  const backup = () => {
+    try { storage.backup(); }
+    catch (err) { errorJournal.record({ source: 'storage', code: 'backup_failed', message: 'La copie quotidienne de la base a échoué.', detail: err.message }); }
+  };
+  setTimeout(backup, 60_000).unref();
+  setInterval(backup, 3_600_000).unref();
 });
 
 // Stop advertising a bridge that is going away. `exit` covers the normal path;

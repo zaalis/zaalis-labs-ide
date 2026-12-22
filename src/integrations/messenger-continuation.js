@@ -1,11 +1,11 @@
 'use strict';
-const fs = require('node:fs'), crypto = require('node:crypto');
+const crypto = require('node:crypto');
 
 // The IDE and both messenger transports share these same owned conversations.
 class MessengerContinuation {
-  constructor({ file, run }) { this.file = file; this.run = run; this.active = new Set(); this.execution = new Map(); }
+  constructor({ store, run }) { this.store = store; this.run = run; this.active = new Set(); this.execution = new Map(); }
   key(id, kind, conversationId) { return JSON.stringify([id, kind, conversationId]); }
-  read(id, kind) { try { const list = JSON.parse(fs.readFileSync(this.file(id, kind), 'utf8')); return Array.isArray(list) ? list : []; } catch { return []; } }
+  read(id, kind) { return this.store.read(id, kind); }
   find(id, binding) { const conv = this.read(id, binding.kind).find(c => c.id === binding.conversationId); if (!conv) throw Error('Conversation introuvable. Choisissez une conversation dans les intégrations.'); return conv; }
   choices(id) { return ['chat', 'agents'].flatMap(kind => this.read(id, kind).map(c => ({ kind, conversationId: c.id, title: c.title || 'Conversation', projectPath: c.projectPath || '', project: c.project || '' }))); }
   capture(id, kind, conversationId, config) { if (conversationId) this.execution.set(this.key(id, kind, conversationId), config); }
@@ -16,7 +16,7 @@ class MessengerContinuation {
     if (!execution && input.execution) {
       execution = this.validateExecution(input.execution);
       const list = this.read(id, input.kind); list.find(c => c.id === conv.id).execution = execution;
-      fs.writeFileSync(this.file(id, input.kind), JSON.stringify(list, null, 2));
+      this.store.write(id, input.kind, list);
     }
     if (!execution?.model && !execution?.team) throw Error('Ouvrez cette conversation dans l’IDE, puis choisissez « Utiliser la conversation active ».');
     return binding;
@@ -35,7 +35,7 @@ class MessengerContinuation {
     const projectPath = template ? this.find(id, template).projectPath : config.projectPath;
     list.push({ id: conversationId, title: provider === 'whatsapp' ? 'WhatsApp' : 'Telegram', date: new Date().toLocaleDateString('fr-FR'), projectPath: projectPath || null,
       project: projectPath ? require('node:path').basename(projectPath) : null, execution: config, messages: [], gateway: provider });
-    fs.writeFileSync(this.file(id, 'chat'), JSON.stringify(list, null, 2));
+    this.store.write(id, 'chat', list);
     return { kind: 'chat', conversationId };
   }
   merge(id, kind, incoming) {
@@ -63,7 +63,7 @@ class MessengerContinuation {
       saved.messages ||= []; if (text) saved.messages.push({ type, text, label: type === 'user' ? input.provider : 'Zaalis', remoteId: crypto.randomUUID() });
       if (running) saved.remoteRunning = input.provider; else delete saved.remoteRunning;
       saved.remoteRevision = crypto.randomUUID(); delete saved.apiHistory;
-      fs.writeFileSync(this.file(id, binding.kind), JSON.stringify(list, null, 2));
+      this.store.write(id, binding.kind, list);
     };
     try {
       const history = (conv.messages || []).filter(m => m.type === 'user' || (m.type === 'ai' && !m.activity)).map(m => ({ role: m.type === 'user' ? 'user' : 'assistant', content: m.markdown || m.text || '' }));
@@ -83,7 +83,7 @@ class MessengerContinuation {
       const reply = result.response || 'L’IA n’a pas renvoyé de réponse.';
       append('ai', reply);
       const list = this.read(id, binding.kind), saved = list.find(c => c.id === conv.id);
-      if (saved) { saved.sessionId = result.sessionId; fs.writeFileSync(this.file(id, binding.kind), JSON.stringify(list, null, 2)); }
+      if (saved) { saved.sessionId = result.sessionId; this.store.write(id, binding.kind, list); }
       return reply;
     } finally { this.active.delete(key); }
   }

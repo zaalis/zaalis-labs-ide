@@ -1,10 +1,8 @@
 'use strict';
 
-const path = require('node:path');
 const crypto = require('node:crypto');
 const { rank } = require('./text-search');
-const fs = require('node:fs');
-const { readJson, writeJson, safeKey, fail, copy } = require('./json-store');
+const { fail, copy } = require('./json-store');
 
 const kindOf = value => value === 'agents' ? 'agents' : 'chat';
 const searchable = conversation => [conversation.id, conversation.title, conversation.projectPath,
@@ -12,22 +10,13 @@ const searchable = conversation => [conversation.id, conversation.title, convers
   ...(conversation.messages || []).map(item => item.text)].join('\n').toLocaleLowerCase();
 
 class ConversationStore {
-  constructor({ directory, file }) { this.directory = directory; this.file = file; }
-  read(user, kind = 'chat') {
-    let file = this.file(user, kindOf(kind));
-    if (kindOf(kind) === 'chat' && !fs.existsSync(file)) {
-      const legacy = path.join(this.directory, `${user}.json`);
-      if (fs.existsSync(legacy)) file = legacy;
-    }
-    const list = readJson(file, []);
-    if (!Array.isArray(list)) throw fail('Historique de conversations invalide.', 500);
-    return list;
-  }
-  write(user, kind, list) { writeJson(this.file(user, kindOf(kind)), list); }
-  tombstoneFile(user, kind) { return path.join(this.directory, `${safeKey(user)}__${kindOf(kind)}.deleted.json`); }
-  tombstones(user, kind) { return readJson(this.tombstoneFile(user, kind), []); }
+  // storage: see ./storage.js.
+  constructor({ storage }) { this.storage = storage; }
+  read(user, kind = 'chat') { return this.storage.readConversations(user, kindOf(kind)); }
+  write(user, kind, list) { this.storage.writeConversations(user, kindOf(kind), list); }
+  tombstones(user, kind) { return this.storage.deletedIds(user, kindOf(kind)); }
   find(user, id, kind = 'chat') {
-    const conversation = this.read(user, kind).find(item => item.id === id);
+    const conversation = this.storage.getConversation(user, kindOf(kind), id);
     if (!conversation) throw fail('Conversation introuvable.', 404);
     return copy(conversation);
   }
@@ -60,7 +49,7 @@ class ConversationStore {
       projectPath: input.projectPath || input.root || null,
       project: input.project || String(input.projectPath || input.root || '').replace(/[\\/]+$/, '').split(/[\\/]/).pop() || null,
       model: input.model || null, submodel: input.submodel || null, source: input.source || 'ide' };
-    const list = this.read(user, kind); list.push(conversation); this.write(user, kind, list);
+    this.storage.putConversation(user, kind, conversation);
     return copy(conversation);
   }
   ensure(user, id, input = {}) {
@@ -70,9 +59,7 @@ class ConversationStore {
     return this.create(user, input, id);
   }
   update(user, id, input = {}) {
-    const kind = kindOf(input.kind), list = this.read(user, kind), index = list.findIndex(item => item.id === id);
-    if (index < 0) throw fail('Conversation introuvable.', 404);
-    const current = list[index];
+    const kind = kindOf(input.kind), current = this.find(user, id, kind);
     if ('title' in input) {
       const title = String(input.title).trim(); if (!title) throw fail('Le titre est requis.');
       current.title = title.slice(0, 200);
@@ -80,34 +67,27 @@ class ConversationStore {
     if ('archived' in input) current.archived = Boolean(input.archived);
     if ('pinned' in input) current.pinned = Boolean(input.pinned);
     current.metadataRevision = (current.metadataRevision || 0) + 1;
-    current.updatedAt = Date.now(); this.write(user, kind, list); return copy(current);
+    current.updatedAt = Date.now(); this.storage.putConversation(user, kind, current); return copy(current);
   }
   fork(user, id, input = {}) {
     const original = this.find(user, id, input.kind), kind = kindOf(input.kind);
     const created = this.create(user, { ...original, ...input, title: input.title || `${original.title} · branche`, kind });
-    const list = this.read(user, kind), index = list.findIndex(item => item.id === created.id);
     // A fork owns a new runtime. Its context starts from the copied transcript;
     // sharing the old sessionId would mutate the parent's model history.
     const branch = { ...created, messages: copy(original.messages || []), apiHistory: copy(original.apiHistory || []),
       parentId: original.id, forkedAt: Date.now(), contextTokens: original.contextTokens || null };
-    list[index] = branch; this.write(user, kind, list); return copy(branch);
+    this.storage.putConversation(user, kind, branch); return copy(branch);
   }
   remove(user, id, kind = 'chat') {
     if (this.find(user, id, kind).status === 'running') throw fail('Arrêtez la réponse en cours avant de supprimer cette conversation.', 409);
-    const deleted = this.tombstones(user, kind); deleted.push(id);
-    writeJson(this.tombstoneFile(user, kind), [...new Set(deleted)]);
-    this.write(user, kind, this.read(user, kind).filter(item => item.id !== id));
+    this.storage.deleteConversation(user, kindOf(kind), id);
   }
   clear(user, kind) { for (const item of this.read(user, kind)) this.remove(user, item.id, kind); }
   recoverInterrupted() {
-    fs.mkdirSync(this.directory, { recursive: true });
-    for (const name of fs.readdirSync(this.directory).filter(name => /__(chat|agents)\.json$/.test(name))) {
-      const file = path.join(this.directory, name), list = readJson(file, []); let changed = false;
-      for (const item of list) if (item.status === 'running' || item.status === 'waiting') {
-        item.status = 'interrupted'; item.activeTurnId = null;
-        item.lastError = 'Tour interrompu par le redémarrage. La conversation peut être reprise.'; changed = true;
-      }
-      if (changed) writeJson(file, list);
+    for (const { user, kind, conversation } of this.storage.unfinishedConversations()) {
+      Object.assign(conversation, { status: 'interrupted', activeTurnId: null,
+        lastError: 'Tour interrompu par le redémarrage. La conversation peut être reprise.' });
+      this.storage.putConversation(user, kind, conversation);
     }
   }
   mergeLegacy(user, kind, incoming) {
@@ -131,9 +111,9 @@ class ConversationStore {
     this.write(user, kind, merged); return copy(merged);
   }
   mutate(user, id, kind, change) {
-    const list = this.read(user, kind), index = list.findIndex(item => item.id === id);
-    if (index < 0) throw fail('Conversation introuvable.', 404);
-    change(list[index]); list[index].updatedAt = Date.now(); this.write(user, kind, list); return copy(list[index]);
+    const conversation = this.find(user, id, kind);
+    change(conversation); conversation.updatedAt = Date.now();
+    this.storage.putConversation(user, kindOf(kind), conversation); return copy(conversation);
   }
   beginTurn(user, id, kind, body, turnId) {
     return this.mutate(user, id, kind, conversation => {

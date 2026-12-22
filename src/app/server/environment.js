@@ -43,19 +43,18 @@ function resolveDataDir() { return platformRuntime.dataDir(APP_DIR, !!process.pk
 const DATA_DIR = resolveDataDir();
 const errorJournal = new ErrorJournal(DATA_DIR);
 const USERS_FILE = path.join(DATA_DIR, 'users.json');
-const CHATS_DIR = path.join(DATA_DIR, 'chats');
 const SECRET_FILE = path.join(DATA_DIR, 'secret');
 // One-time migration: copy data from the old location (next to the exe)
 // so existing accounts and chats are kept.
 const LEGACY_DATA_DIR = path.join(APP_DIR, 'server-data');
 if (!process.env.ZAALIS_DATA_DIR && path.resolve(DATA_DIR) !== path.resolve(LEGACY_DATA_DIR) &&
-    !fs.existsSync(USERS_FILE) && fs.existsSync(path.join(LEGACY_DATA_DIR, 'users.json'))) {
+    !fs.existsSync(USERS_FILE) && !fs.existsSync(path.join(DATA_DIR, 'zaalis.db')) && fs.existsSync(path.join(LEGACY_DATA_DIR, 'users.json'))) {
   try { fs.cpSync(LEGACY_DATA_DIR, DATA_DIR, { recursive: true, force: false }); } catch (error) { console.error("Reprise des anciennes données impossible : " + error.message); }
 }
 
-fs.mkdirSync(CHATS_DIR, { recursive: true });
+fs.mkdirSync(DATA_DIR, { recursive: true });
 
 module.exports = {
-  APP_DIR, APP_VERSION, CHATS_DIR, DATA_DIR, PORT, SECRET_FILE, TUNNEL_HEADER, TUNNEL_ORIGIN_TOKEN, USERS_FILE, app,
+  APP_DIR, APP_VERSION, DATA_DIR, PORT, SECRET_FILE, TUNNEL_HEADER, TUNNEL_ORIGIN_TOKEN, app,
   errorJournal,
 };

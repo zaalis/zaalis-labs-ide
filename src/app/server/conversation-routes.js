@@ -8,8 +8,8 @@ const path = require('path');
 const workspaceContext = require('../../agent/workspace-context');
 const { registerParityRoutes } = require('../../services/parity-routes');
 
-const { CHATS_DIR, DATA_DIR, app } = require('./environment');
-const { chatsFile, loadUsers, saveUsers, userApiKeys } = require('./accounts');
+const { DATA_DIR, app } = require('./environment');
+const { loadUsers, saveUsers, userApiKeys } = require('./accounts');
 const { continuation, conversationEvents, conversationStore, generalMemory, rustAgentBridge, taskService } = require('./services');
 const { agentMcpServersFor } = require('./mcp-routes');
 
@@ -18,14 +18,10 @@ const { agentMcpServersFor } = require('./mcp-routes');
 // ---------------------------------------------------------------------------
 app.get('/api/chats', (req, res) => {
   const kind = req.query.kind === 'agents' ? 'agents' : 'chat';
-  let file = chatsFile(req.user.id, kind);
-  // Migration: older versions stored the single chat as "<id>.json".
-  if (kind === 'chat' && !fs.existsSync(file)) {
-    const legacy = path.join(CHATS_DIR, req.user.id + '.json');
-    if (fs.existsSync(legacy)) file = legacy;
-  }
-  try { res.json(JSON.parse(fs.readFileSync(file, 'utf-8'))); }
-  catch { res.json([]); }
+  // An unreadable history is an error: answered as empty, the window would
+  // then save that emptiness over it.
+  try { res.json(conversationStore.read(req.user.id, kind)); }
+  catch (error) { res.status(500).json({ error: error.message }); }
 });
 
 app.put('/api/chats', (req, res) => {

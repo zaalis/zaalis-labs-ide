@@ -1,4 +1,5 @@
 'use strict';
+const { storedUsers } = require('./fixtures/stored-users');
 
 // The ChatGPT subscription is reached through a loopback adapter that turns
 // the Rust core's chat-completions into the Codex backend's Responses API.
@@ -271,7 +272,7 @@ test('sign-in with a code, encrypted session, renewal and chat through the Rust 
     assert.deepEqual(exchange, { grant_type: 'authorization_code', code: 'code-1', code_verifier: 'verifier-1',
       client_id: chatgpt.CLIENT_ID, redirect_uri: `${fakeUrl}/deviceauth/callback` });
 
-    const stored = fs.readFileSync(path.join(data, 'users.json'), 'utf8');
+    const stored = storedUsers(data);
     for (const secret of [fake.tokens.first, 'refresh-1']) assert.equal(stored.includes(secret), false, 'session chiffrée au repos');
     const listed = JSON.stringify(await (await api('/api/compat/providers', { headers })).json());
     assert.equal(listed.includes(fake.tokens.first) || listed.includes('refresh-1'), false);
@@ -283,7 +284,7 @@ test('sign-in with a code, encrypted session, renewal and chat through the Rust 
     const catalogue = fake.seen.find((r) => r.url.startsWith('/models'));
     assert.equal(catalogue.headers.authorization, `Bearer ${fake.tokens.second}`);
     assert.equal(catalogue.headers['chatgpt-account-id'], 'acct-test');
-    assert.equal(fs.readFileSync(path.join(data, 'users.json'), 'utf8').includes('refresh-2'), false);
+    assert.equal(storedUsers(data).includes('refresh-2'), false);
 
     const caps = await (await api('/api/model-capabilities?provider=compat%3Achatgpt&model=gpt-a', { headers })).json();
     assert.equal(caps.ready, true);
@@ -322,7 +323,7 @@ test('sign-in with a code, encrypted session, renewal and chat through the Rust 
     const out = await (await api('/api/chatgpt/session', { method: 'DELETE', headers })).json();
     assert.deepEqual(out.account, { connected: false });
     assert.equal(out.providers.find((p) => p.id === 'chatgpt').configured, false);
-    assert.equal(fs.readFileSync(path.join(data, 'users.json'), 'utf8').includes('chatgptAuth'), false);
+    assert.equal(storedUsers(data).includes('chatgptAuth'), false);
   } finally {
     child.kill();
     await new Promise((resolve) => child.once('exit', resolve));
