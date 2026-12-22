@@ -7,6 +7,7 @@ const TARGETS = [
   'rust',
   'src/app/cli.js',
   'src/app/server.js',
+  'src/app/server',
   'src/accounts/model-catalog.js',
   'README.md',
   'interface',
