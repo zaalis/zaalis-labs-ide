@@ -80,8 +80,10 @@ const CAT_LABELS = {
 const CAT_ORDER = ['core', 'tools', 'review', 'context', 'mode', 'project', 'misc'];
 
 // ---- Small shared helpers -------------------------------------------------
-function _sysMsg(out, text) { addMsg(out, 'system', null, text); }
-function _sysHTML(out, html) { addMsg(out, 'system', null, html, true); }
+// A command's answer stays, even alone: the greeting only replaces notices.
+function _keep(body) { body.closest('.msg').dataset.keep = 'true'; }
+function _sysMsg(out, text) { _keep(addMsg(out, 'system', null, text)); }
+function _sysHTML(out, html) { _keep(addMsg(out, 'system', null, html, true)); }
 function _esc(s) { return (typeof escapeHTML === 'function') ? escapeHTML(s) : String(s == null ? '' : s); }
 function _lang() { return state.language || 'fr'; }
 

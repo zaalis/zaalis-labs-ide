@@ -10,6 +10,7 @@
     "test": "node --test \"test/*.test.js\"",
     "lint": "eslint src eslint.config.js test/fixtures",
     "typecheck": "tsc -p .",
+    "check:large-files": "node scripts/check-large-files.js",
     "check:mojibake": "node scripts/check-mojibake.js",
     "build:server": "npm run check:mojibake && node scripts/stage-connectors.js && pkg . --targets node22-win-x64 --no-bytecode --public --output native/dist/zaalis-server.exe",
     "build:rust": "cargo build --manifest-path rust/Cargo.toml --workspace --release && powershell -NoProfile -ExecutionPolicy Bypass -File scripts/stage-rust-binaries.ps1",

@@ -46,6 +46,9 @@ jobs:
       - name: Encoding check
         run: npm run check:mojibake
 
+      - name: No new large file
+        run: npm run check:large-files
+
       - name: Lint
         run: npm run lint
 

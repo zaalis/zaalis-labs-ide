@@ -24,7 +24,7 @@
     }
     function welcome() {
         const chat=document.getElementById('chat-messages');
-        if(chat && (!chat.children.length || chat.children.length===1 && chat.firstElementChild.classList.contains('msg-system'))) {
+        if(chat && (!chat.children.length || chat.children.length===1 && chat.firstElementChild.matches('.msg-system:not([data-keep])'))) {
             chat.replaceChildren(); const greeting=node('div','launch-welcome'),message=window.ZaalisWelcome?.message();greeting.dataset.launchWelcome='true';greeting.append(node('h2','',message?.title||text('Bonjour','Hello')),node('p','',message?.text||text('Une nouvelle journée pour créer.','A new day to create.')));chat.append(greeting);
             window.ZaalisWelcome?.render();
         }
