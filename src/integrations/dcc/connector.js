@@ -9,7 +9,7 @@ const net = require('net');
 const os = require('os');
 const path = require('path');
 const crypto = require('crypto');
-const { execFile, spawn } = require('child_process');
+const { execFile } = require('child_process');
 const apps = require('./apps');
 const { validateInput } = require('../blender-connector');
 
@@ -59,14 +59,17 @@ function toolText(payload, isError) {
 }
 
 // One request per connection: a JSON line, answered by a JSON line.
-function send(request, { port, token, timeoutMs = TOOL_TIMEOUT_MS } = {}) {
+function send(request, { port, token, signal, timeoutMs = TOOL_TIMEOUT_MS } = {}) {
   return new Promise((resolve, reject) => {
     const socket = net.connect({ host: '127.0.0.1', port });
     const chunks = [];
     let size = 0;
     let connected = false;
     let settled = false;
-    const finish = (error, value) => { if (settled) return; settled = true; socket.destroy(); if (error) reject(error); else resolve(value); };
+    const leave = () => finish(failure('bridge-stopped', 'Demande arrêtée par l’utilisateur.', 499));
+    const finish = (error, value) => { if (settled) return; settled = true; signal?.removeEventListener('abort', leave); socket.destroy(); if (error) reject(error); else resolve(value); };
+    signal?.addEventListener('abort', leave, { once: true });
+    if (signal?.aborted) leave();
     socket.setTimeout(timeoutMs, () => finish(failure('bridge-timeout', 'Pas de réponse à temps (opération longue ou fenêtre de dialogue ouverte ?). La commande peut encore s’exécuter : vérifiez la scène avant de réessayer.', 504)));
     // Nothing was sent when the connection itself failed: such a call can be replayed.
     socket.once('error', (error) => finish(failure(connected ? 'bridge-closed' : 'bridge-unreachable', `Connexion impossible : ${error.message}`, 503)));
@@ -135,21 +138,27 @@ function create(id, options = {}) {
   const installations = remember(20_000, () => app.installations(env, query));
   let installing = null;
   let chosen = 0;   // pid of the session the tools drive: it only changes when it closes
+  let left = '';    // scene of the driven session that closed while another one stays open
 
   // The session in use stays the same when another one is opened meanwhile.
   async function connection() {
     const open = await sessions(id, env);
     const live = open.find((item) => item.pid === chosen) || open[0] || null;
-    chosen = live ? live.pid : 0;
+    const before = known.get(chosen);
+    if (chosen && live && live.pid !== chosen && before !== (live.scene || 'sans nom')) left = before || 'sans nom';
+    for (const item of open) known.set(item.pid, item.scene || 'sans nom');
+    // Kept when none is open: the application may just be restarting.
+    if (live) chosen = live.pid;
     return { live, open };
   }
+  const known = new Map(); // pid -> last scene seen
   const describeSession = (item, live) => ({
     pid: item.pid, port: item.port, scene: item.scene, version: item.release, busy: item.busy, active: !!live && item.pid === live.pid,
   });
   const select = async (pid) => {
     const { open } = await connection();
     if (!open.some((item) => item.pid === pid)) throw failure(`${id}-session`, `Aucune session ${app.label} ouverte avec le pid ${pid}.`, 404);
-    chosen = pid;
+    chosen = pid; left = '';
   };
 
   function payload() {
@@ -176,20 +185,39 @@ function create(id, options = {}) {
     const base = { id, label: app.label, bundled: !!bundle };
     if (!installs.length) return { ...base, state: 'missing', found: false };
     const registrations = await app.registrations(root(), installs, env, query);
-    let stamp = '';
-    try { stamp = fs.readFileSync(path.join(root(), 'zaalis.stamp'), 'utf8').trim(); } catch { /* missing or unreadable: skipped */ }
+    const readStamp = () => { try { return fs.readFileSync(path.join(root(), 'zaalis.stamp'), 'utf8').trim(); } catch { return ''; } };
+    let stamp = readStamp();
     const declared = registrations.every(({ file, content }) => { try { return fs.readFileSync(file, 'utf8') === content; } catch { return false; } });
     const legacy = await app.legacy(installs, env, query);
-    const ready = declared && !!stamp && (!bundle || stamp === bundle.stamp) && !legacy.length;
     const { live, open } = await connection();
+    // A bridge the user installed follows the updates of the IDE by itself. While
+    // the application is open the old one goes on working: it is replaced later.
+    if (declared && stamp && bundle && stamp !== bundle.stamp && !open.length && !installing && !(await isRunning())) {
+      try { copyBridge(root(), bundle); stamp = readStamp(); } catch { /* next time: the installed bridge still works */ }
+    }
+    const ready = declared && !!stamp && !legacy.length, outdated = !!(stamp && bundle && stamp !== bundle.stamp);
     return {
       ...base, found: true, state: ready ? 'ready' : 'install', version: installs[0].version, versions: installs.map((item) => item.version),
-      exe: installs[0].exe, installed: !!stamp, reachable: !!live, port: live ? live.port : null,
+      exe: installs[0].exe, installed: !!stamp, outdated, reachable: !!live, port: live ? live.port : null,
       scene: live ? live.scene : '', busy: !!(live && live.busy), sessions: open.map((item) => describeSession(item, live)),
       tools: TOOLS.length,
       running: quick || live ? !!live : await isRunning(), legacy: legacy.length > 0,
       files: registrations.map(({ file }) => file),
     };
+  }
+
+  // The whole bridge is written beside the old one, then takes its place: a full
+  // disk or a crash half-way never leaves half a bridge.
+  function copyBridge(target, bundle) {
+    const fresh = `${target}.new`;
+    fs.rmSync(fresh, { recursive: true, force: true });
+    for (const file of [...bundle.files, { target: 'zaalis.stamp', data: bundle.stamp }]) {
+      const destination = path.join(fresh, file.target);
+      fs.mkdirSync(path.dirname(destination), { recursive: true });
+      fs.writeFileSync(destination, file.data);
+    }
+    fs.rmSync(target, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+    fs.renameSync(fresh, target);
   }
 
   // Copies the bridge and declares it to the application. An application that
@@ -202,18 +230,12 @@ function create(id, options = {}) {
       const bundle = payload();
       if (!bundle) throw failure('bridge-missing', `Le pont ${app.label} fourni avec zaalis IDE est introuvable.`);
       const target = root();
-      fs.rmSync(target, { recursive: true, force: true });
-      for (const file of bundle.files) {
-        const destination = path.join(target, file.target);
-        fs.mkdirSync(path.dirname(destination), { recursive: true });
-        fs.writeFileSync(destination, file.data);
-      }
+      copyBridge(target, bundle);
       for (const { file, content } of await app.registrations(target, installs, env, query)) {
         fs.mkdirSync(path.dirname(file), { recursive: true });
         fs.writeFileSync(file, content);
       }
       for (const file of await app.legacy(installs, env, query)) fs.renameSync(file, `${file}.disabled-by-zaalis`);
-      fs.writeFileSync(path.join(target, 'zaalis.stamp'), bundle.stamp);
       return status();
     })().finally(() => { installing = null; });
     return installing;
@@ -222,9 +244,7 @@ function create(id, options = {}) {
   async function open() {
     const found = (await installations())[0];
     if (!found) throw failure(`${id}-missing`, `${app.label} est introuvable sur ce PC.`, 404);
-    const child = spawn(found.exe, [], { detached: true, stdio: 'ignore', cwd: path.dirname(found.exe), env });
-    child.on('error', () => {});
-    child.unref();
+    await apps.launch(found.exe, env);
   }
 
   function takeImage(file) {
@@ -239,7 +259,7 @@ function create(id, options = {}) {
     return image;
   }
 
-  async function callTool(name, args, { readOnly = false } = {}) {
+  async function callTool(name, args, { readOnly = false, signal } = {}) {
     const tool = TOOLS.find((entry) => entry.name === name);
     // A guessed name is answered with the real ones.
     if (!tool) return toolText(`Outil ${app.label} inconnu : ${name}. Outils principaux : ${available(readOnly).filter((entry) => !entry.extended).map((entry) => entry.name).join(', ')}. La skill « ${id} » liste aussi les outils étendus.`, true);
@@ -250,17 +270,20 @@ function create(id, options = {}) {
     if (tool.local) return localTool(tool.name, input, readOnly);
     let { live } = await connection();
     if (!live) return toolText(`${app.label} n’est pas joignable : ouvrez ${app.label} (le pont démarre avec lui ; redémarrez-le s’il était ouvert pendant l’installation), puis réessayez.`, true);
+    // The scene being worked on was closed: another one is never changed instead without a word.
+    if (left && tool.write) return toolText(`La scène « ${left} » a été fermée. Une autre est ouverte : « ${live.scene || 'sans nom'} » (pid ${live.pid}). Rien n’a été modifié. Vérifie avec bridge_sessions que c’est la bonne, demande à l’utilisateur en cas de doute, puis confirme avec select_session.`, true);
     const timeoutMs = tool.slow || LONG_COMMANDS.has(tool.name) ? LONG_TIMEOUT_MS : tool.extended ? EXTENDED_TIMEOUT_MS : TOOL_TIMEOUT_MS;
     const ask = async (command, params) => {
       const request = { command, params, readOnly };
-      const call = () => (options.send || send)(request, { port: live.port, token: live.token, timeoutMs });
+      const call = () => (options.send || send)(request, { port: live.port, token: live.token, timeoutMs, signal });
       let reply;
       try { reply = await call(); }
       catch (error) {
         // The bridge restarted on another port since it was found: look again, once.
         if (error.code !== 'bridge-unreachable') throw error;
+        const pid = live.pid;
         ({ live } = await connection());
-        if (!live) throw error;
+        if (!live || live.pid !== pid) throw error;
         reply = await call();
       }
       if (!reply || !reply.ok) throw new Error(String((reply && reply.error) || `Erreur ${app.label}`).slice(-6000));
@@ -274,7 +297,7 @@ function create(id, options = {}) {
         do {
           await new Promise((resolve) => setTimeout(resolve, options.pollMs || 2000));
           result = await ask(tool.wait, { job_id: result.job_id });
-        } while (result.state === 'running' && Date.now() < deadline);
+        } while (result.state === 'running' && Date.now() < deadline && !signal?.aborted);
       }
       let image = null;
       if (result && typeof result === 'object' && result._image) {
@@ -307,7 +330,7 @@ function create(id, options = {}) {
 
   const available = (readOnly) => TOOLS.filter((tool) => !readOnly || !tool.write);
 
-  async function handleRpc(message, { readOnly = false } = {}) {
+  async function handleRpc(message, { readOnly = false, signal } = {}) {
     const rpcId = message && message.id;
     if (!message || typeof message !== 'object' || typeof message.method !== 'string') return { jsonrpc: '2.0', id: rpcId === undefined ? null : rpcId, error: { code: -32600, message: 'Requête invalide.' } };
     if (rpcId === undefined) return null;
@@ -317,7 +340,7 @@ function create(id, options = {}) {
       case 'initialize': return ok({ protocolVersion: '2025-03-26', capabilities: { tools: {} }, serverInfo: { name: `zaalis-${id}`, version: '1.0.0' }, instructions: INSTRUCTIONS.join('\n') });
       case 'ping': return ok({});
       case 'tools/list': return ok({ tools: available(readOnly).map(({ name, description, inputSchema }) => ({ name, description, inputSchema })) });
-      case 'tools/call': return ok(await callTool(String(params.name || ''), params.arguments, { readOnly }));
+      case 'tools/call': return ok(await callTool(String(params.name || ''), params.arguments, { readOnly, signal }));
       default: return { jsonrpc: '2.0', id: rpcId, error: { code: -32601, message: `Méthode inconnue : ${message.method}` } };
     }
   }

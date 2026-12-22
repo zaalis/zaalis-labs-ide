@@ -67,7 +67,9 @@ test('the socket client speaks the add-on protocol: one NUL-ended JSON each way'
 test('the MCP server lists its tools and turns a call into Python for Blender', async () => {
   const sent = [];
   const replies = [{ status: 'ok', result: { scene: 'Scene' } }, { status: 'ok', result: { matched: 0 }, stdout: 'x'.repeat(30_000), stderr: 'attention' }, { status: 'error', message: 'Traceback…\nRuntimeError: boom' }];
-  const blender = connector.create({ send: async (code, target) => { sent.push({ code, target }); return replies[sent.length - 1]; } });
+  // The call travels inside a wrapper that keeps its outcome: see `kept`.
+  const inner = (code) => JSON.parse(JSON.parse(/^_zaalis_source = json\.loads\((".*")\)$/m.exec(code)[1]));
+  const blender = connector.create({ send: async (code, { signal: _signal, ...target }) => { sent.push({ code: inner(code), target }); return replies[sent.length - 1]; } });
   const rpc = (method, params, id = 7) => blender.handleRpc({ jsonrpc: '2.0', id, method, params });
 
   const init = await rpc('initialize', {});
@@ -181,4 +183,45 @@ test('execute_python_background refuses a bad path and a save without a file', a
   assert.equal((await call({ code: '  ' })).isError, true);
   assert.equal((await call({ code: 'result = 1', path: 'relative.blend' })).isError, true);
   assert.equal((await call({ code: 'result = 1', save: true })).isError, true);
+});
+
+test('a call that outlasts the add-on is waited for, never lost nor run twice', async () => {
+  const late = { status: 'error', message: 'Execution timed out; queued work cancelled, running Python cannot be interrupted' };
+  const run = async (replies, options = {}) => {
+    const sent = [], blender = connector.create({ ...options, send: async (code) => { sent.push(code); return replies.length > 1 ? replies.shift() : replies[0]; } });
+    return { answer: await blender.callTool('execute_python', { code: 'result = 1' }), sent };
+  };
+  const done = await run([late, late, { status: 'ok', result: { error: null, result: { frames: 3 }, stdout: 'ok' } }]);
+  assert.deepEqual(JSON.parse(done.answer.content[0].text), { result: { frames: 3 }, stdout: 'ok' });
+  assert.equal(done.sent.length, 3); assert.equal(done.sent.filter((code) => code.includes('_zaalis_source')).length, 1);
+  const id = /_zaalis_jobs\["(\w+)"\]/.exec(done.sent[0])[1]; assert.ok(done.sent[1].includes(`pop("${id}"`));
+  const broken = await run([late, { status: 'ok', result: { error: 'RuntimeError: boom', result: null, stdout: '' } }]);
+  assert.equal(broken.answer.isError, true); assert.match(broken.answer.content[0].text, /boom/);
+  assert.match((await run([late, { status: 'ok', result: null }])).answer.content[0].text, /n’a pas été exécutée/);
+  assert.match((await run([late], { longMs: -1 })).answer.content[0].text, /Ne la relance pas/);
+});
+
+test('stopping the agent hangs up at once', async (t) => {
+  const server = net.createServer(() => {}); await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve)); t.after(() => server.close());
+  const halt = new AbortController(), from = Date.now(); setTimeout(() => halt.abort(), 50);
+  await assert.rejects(connector.send('x', { port: server.address().port, signal: halt.signal }), { code: 'blender-stopped' });
+  assert.ok(Date.now() - from < 1000);
+});
+
+test('a folder whose accents were lost by the registry is found on the disk', (t) => {
+  const { realPath } = require('../src/integrations/dcc/apps');
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'zaalis-accent-')); t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  fs.mkdirSync(path.join(root, 'Zoé Élan', 'Documents'), { recursive: true });
+  assert.equal(realPath(path.join(root, 'Zo\ufffd \ufffdlan', 'Documents')), path.join(root, 'Zoé Élan', 'Documents'));
+  assert.equal(realPath(path.join(root, 'plain')), path.join(root, 'plain'));
+  fs.mkdirSync(path.join(root, 'Zoè Élan')); // two could match: nothing is guessed
+  assert.match(realPath(path.join(root, 'Zo\ufffd \ufffdlan')), /\ufffd/);
+});
+
+test('Blender from a Steam library or a portable folder is looked for', async (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'zaalis-steam-')); t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  fs.mkdirSync(path.join(root, 'steamapps')); fs.writeFileSync(path.join(root, 'steamapps', 'libraryfolders.vdf'), '"libraryfolders"\n{\n "1" { "path"\t\t"E:\\\\Jeux" }\n}');
+  const places = await connector.otherPlaces(async ([key]) => key.includes('Steam') ? `    SteamPath    REG_SZ    ${root}\r\n` : key.startsWith('HKCU') ? `    (par défaut)    REG_SZ    "${root}/portable/blender-launcher.exe" "%1"\r\n` : '');
+  assert.deepEqual(places, [path.join(root, 'portable', 'blender.exe'), path.join(root, 'steamapps', 'common', 'Blender', 'blender.exe'), path.join('E:\\Jeux', 'steamapps', 'common', 'Blender', 'blender.exe')]);
+  await assert.rejects(require('../src/integrations/dcc/apps').launch(path.join(root, 'none.exe'), process.env), /n’a pas pu démarrer/);
 });

@@ -15,7 +15,8 @@ const net = require('net');
 const os = require('os');
 const path = require('path');
 const crypto = require('crypto');
-const { execFile, spawn } = require('child_process');
+const { execFile } = require('child_process');
+const { launch, realPath, registry } = require('./dcc/apps');
 const { TOOLS, HELPERS, FILE_SUMMARIES } = require('./blender-tools');
 
 const SERVER_ID = 'blender';
@@ -23,11 +24,28 @@ const MIN_VERSION = [5, 1];
 // The add-on shipped in native/blender, unmodified (see the README there).
 const ADDON = require('./blender-bridge-release');
 const DEFAULT_PORT = 9877;
+// The add-on answers « timed out » after 105 s, but the work goes on in Blender:
+// its result is then asked for, up to an hour (final render, bake, simulation).
 const TOOL_TIMEOUT_MS = 110_000;
+const LONG_TIMEOUT_MS = 3_600_000;
 const MAX_TOOL_TEXT = 100_000;
 const MARKER = 'ZAALIS_BLENDER ';
 
 const windows = process.platform === 'win32';
+// What a program receives in its environment is limited to 32 767 characters on
+// Windows: a longer text travels in a private file, removed afterwards.
+async function withVariables(values, work) {
+  const extra = {}, files = [];
+  try {
+    for (const [name, value] of Object.entries(values)) {
+      if (value.length <= 30_000) { extra[name] = value; continue; }
+      const file = path.join(os.tmpdir(), `zaalis-blender-${crypto.randomBytes(12).toString('hex')}.txt`);
+      fs.writeFileSync(file, value, { mode: 0o600, flag: 'wx' }); files.push(file);
+      extra[`${name}_FILE`] = file;
+    }
+    return await work(extra);
+  } finally { for (const file of files) fs.rmSync(file, { force: true }); }
+}
 const isFile = (target) => { try { return fs.statSync(target).isFile(); } catch { return false; } };
 function compareVersions(a, b) {
   for (let i = 0; i < Math.max(a.length, b.length); i++) { const d = (a[i] || 0) - (b[i] || 0); if (d) return d; }
@@ -70,7 +88,24 @@ async function reportedVersion(exe) {
 }
 
 // Every blender executable found on this PC, newest first: { exe, version }.
-async function installations(env = process.env) {
+// Blender installed elsewhere: another drive, a Steam library, a portable copy.
+// Windows knows which program opens a .blend, and Steam lists its libraries.
+async function otherPlaces(query) {
+  const [opener, steam] = await Promise.all([
+    Promise.all(['HKCU', 'HKLM'].map((hive) => query([`${hive}\\Software\\Classes\\blendfile\\shell\\open\\command`, '/ve']))),
+    query(['HKCU\\Software\\Valve\\Steam', '/v', 'SteamPath']),
+  ]);
+  const found = opener.map((out) => /REG_(?:EXPAND_)?SZ\s+"?([^"\r\n]+?\.exe)"?/i.exec(out)?.[1]).filter(Boolean)
+    .map((exe) => path.join(path.dirname(realPath(exe)), 'blender.exe'));
+  const root = /SteamPath\s+REG_SZ\s+(.+)/i.exec(steam)?.[1]?.trim();
+  if (!root) return found;
+  let libraries = '';
+  try { libraries = fs.readFileSync(path.join(realPath(root), 'steamapps', 'libraryfolders.vdf'), 'utf8'); } catch { /* Steam without a library */ }
+  const folders = [realPath(root), ...[...libraries.matchAll(/"path"\s+"([^"]+)"/g)].map((match) => match[1].replace(/\\\\/g, '\\'))];
+  return [...found, ...folders.map((folder) => path.join(folder, 'steamapps', 'common', 'Blender', 'blender.exe'))];
+}
+
+async function installations(env = process.env, query = registry) {
   const candidates = [];
   if (windows) {
     const local = variable(env, 'LOCALAPPDATA');
@@ -81,6 +116,7 @@ async function installations(env = process.env) {
       for (const entry of entries) candidates.push({ exe: path.join(base, entry, 'blender.exe'), version: parseVersion(entry) });
     }
     if (variable(env, 'ProgramFiles(x86)')) candidates.push({ exe: path.join(variable(env, 'ProgramFiles(x86)'), 'Steam', 'steamapps', 'common', 'Blender', 'blender.exe'), version: null });
+    for (const exe of await otherPlaces(query)) candidates.push({ exe, version: null });
   } else if (process.platform === 'darwin') {
     candidates.push({ exe: '/Applications/Blender.app/Contents/MacOS/Blender', version: null });
   }
@@ -141,7 +177,11 @@ const BACKGROUND_SCRIPT = [
   'out = {"status": "ok"}',
   'try:',
   '    with contextlib.redirect_stdout(buf):',
-  '        exec(compile(os.environ["ZAALIS_USER_CODE"], "<zaalis-background>", "exec"), ns)',
+  '        source = os.environ.get("ZAALIS_USER_CODE")',
+  '        if source is None:',
+  '            with open(os.environ["ZAALIS_USER_CODE_FILE"], encoding="utf-8") as stream:',
+  '                source = stream.read()',
+  '        exec(compile(source, "<zaalis-background>", "exec"), ns)',
   '    value = ns.get("result")',
   '    try:',
   '        json.dumps(value)',
@@ -214,7 +254,7 @@ function reachable(host, port, timeoutMs = 800, token = '') {
 // ---------------------------------------------------------------------------
 // One request per connection: a JSON object ended by a NUL byte, answered the
 // same way. The code runs on Blender's main thread and hands back `result`.
-function send(code, { host, port, token, timeoutMs = TOOL_TIMEOUT_MS } = {}) {
+function send(code, { host, port, token, signal, timeoutMs = TOOL_TIMEOUT_MS } = {}) {
   return new Promise((resolve, reject) => {
     const request = JSON.stringify({ type: 'execute', code: String(code), ...(token ? { token } : {}), strict_json: false }) + '\0';
     if (Buffer.byteLength(request) > 4 * 1024 * 1024) return reject(connectError('blender-request', 'Requête Blender trop volumineuse.'));
@@ -222,7 +262,10 @@ function send(code, { host, port, token, timeoutMs = TOOL_TIMEOUT_MS } = {}) {
     const chunks = [];
     let receivedBytes = 0;
     let settled = false;
-    const finish = (error, value) => { if (settled) return; settled = true; socket.destroy(); if (error) reject(error); else resolve(value); };
+    const leave = () => finish(connectError('blender-stopped', 'Demande arrêtée par l’utilisateur.', 499));
+    const finish = (error, value) => { if (settled) return; settled = true; signal?.removeEventListener('abort', leave); socket.destroy(); if (error) reject(error); else resolve(value); };
+    signal?.addEventListener('abort', leave, { once: true });
+    if (signal?.aborted) leave();
     socket.setTimeout(timeoutMs, () => finish(connectError('blender-timeout', 'Blender n’a pas répondu à temps (opération trop longue ?).', 504)));
     socket.once('error', (error) => finish(connectError('blender-closed', error.code === 'ECONNREFUSED'
       ? 'Blender n’est pas joignable : ouvrez Blender (l’add-on MCP démarre avec lui), puis réessayez.'
@@ -239,6 +282,42 @@ function send(code, { host, port, token, timeoutMs = TOOL_TIMEOUT_MS } = {}) {
     });
     socket.once('end', () => finish(connectError('blender-reply', 'Blender a fermé la connexion sans répondre.')));
   });
+}
+
+// The code of a call, with its outcome kept in Blender under `id` (the last
+// eight only): a call longer than the add-on's own limit is not lost.
+const kept = (id, code) => [
+  'import sys, json, traceback',
+  `_zaalis_source = json.loads(${JSON.stringify(JSON.stringify(code))})`,
+  '_zaalis_error = None',
+  'try:',
+  '    exec(compile(_zaalis_source, "<zaalis>", "exec"), globals())',
+  'except BaseException:',
+  '    _zaalis_error = traceback.format_exc()[-12000:]',
+  '    raise',
+  'finally:',
+  '    _zaalis_jobs = sys.__dict__.setdefault("_zaalis_jobs", {})',
+  `    _zaalis_jobs["${id}"] = {"error": _zaalis_error, "result": globals().get("result"), "stdout": getattr(sys.stdout, "getvalue", str)()[-20000:]}`,
+  '    while len(_zaalis_jobs) > 8:',
+  '        _zaalis_jobs.pop(next(iter(_zaalis_jobs)))',
+].join('\n');
+const collect = (id) => `import sys\nresult = sys.__dict__.get("_zaalis_jobs", {}).pop("${id}", None)`;
+const cutShort = (reply) => !!reply && reply.status !== 'ok' && /^Execution timed out/.test(String(reply.message || ''));
+
+// Runs a call and, when it outlasts the add-on's limit, waits for its outcome.
+async function execute(code, target, { sender = send, signal, longMs = LONG_TIMEOUT_MS } = {}) {
+  const id = crypto.randomBytes(8).toString('hex'), limit = Date.now() + longMs;
+  let reply = await sender(kept(id, code), { ...target, signal });
+  if (!cutShort(reply)) return reply;
+  while (cutShort(reply)) {
+    if (Date.now() > limit) return { status: 'error', message: 'Blender travaille encore sur cette commande après une heure. Ne la relance pas : vérifie la scène quand il aura fini.' };
+    // Answered as soon as Blender's main thread is free again.
+    reply = await sender(collect(id), { ...target, signal });
+  }
+  if (!reply || reply.status !== 'ok') return reply;
+  const outcome = reply.result;
+  if (!outcome) return { status: 'error', message: 'Blender était occupé : la commande a attendu trop longtemps et n’a pas été exécutée. Réessaie.' };
+  return outcome.error ? { status: 'error', message: outcome.error, stdout: outcome.stdout } : { status: 'ok', result: outcome.result, stdout: outcome.stdout };
 }
 
 // ---------------------------------------------------------------------------
@@ -391,9 +470,7 @@ function create(options = {}) {
     const found = await blender();
     if (!found) throw connectError('blender-missing', 'Blender est introuvable sur ce PC.', 404);
     const launcher = path.join(path.dirname(found.exe), 'blender-launcher.exe');
-    const child = spawn(windows && isFile(launcher) ? launcher : found.exe, [], { detached: true, stdio: 'ignore', cwd: path.dirname(found.exe), env });
-    child.on('error', () => {});
-    child.unref();
+    await launch(windows && isFile(launcher) ? launcher : found.exe, env);
   }
 
   // Where the add-on listens, from the last preferences read (default port
@@ -419,7 +496,7 @@ function create(options = {}) {
 
   // execute_python_background: arbitrary Python in a windowless Blender, on a
   // given .blend or an empty scene. The user's open Blender is never touched.
-  async function runBackground(input) {
+  async function runBackground(input, signal) {
     const code = String(input.code || '');
     if (!code.trim()) return toolText('Le paramètre `code` est requis.', true);
     const file = input.path ? String(input.path) : '';
@@ -430,8 +507,8 @@ function create(options = {}) {
     const timeout = Math.min(600, Math.max(5, Number(input.timeout_seconds) || 120)) * 1000;
     const started = Date.now();
     try {
-      const output = await run(found.exe, ['--background', ...(file ? ['--disable-autoexec', file] : ['--factory-startup']), '--python-expr', "import os;exec(os.environ['ZAALIS_BLENDER_SCRIPT'])"],
-        { timeout, env: { ...env, ZAALIS_BLENDER_SCRIPT: BACKGROUND_SCRIPT, ZAALIS_USER_CODE: code, ZAALIS_SAVE: input.save ? '1' : '' } });
+      const output = await withVariables({ ZAALIS_USER_CODE: code }, (extra) => run(found.exe, ['--background', ...(file ? ['--disable-autoexec', file] : ['--factory-startup']), '--python-expr', "import os;exec(os.environ['ZAALIS_BLENDER_SCRIPT'])"],
+        { timeout, signal, env: { ...env, ZAALIS_BLENDER_SCRIPT: BACKGROUND_SCRIPT, ...extra, ZAALIS_SAVE: input.save ? '1' : '' } }));
       const line = output.split(/\r?\n/).reverse().find((entry) => entry.startsWith(MARKER));
       if (!line) return toolText({ error: 'Blender n’a pas renvoyé de résultat.', stdout: output.slice(-4000) }, true);
       const reply = JSON.parse(line.slice(MARKER.length));
@@ -460,13 +537,13 @@ function create(options = {}) {
     }
   }
 
-  async function callTool(name, args, { readOnly = false } = {}) {
+  async function callTool(name, args, { readOnly = false, signal } = {}) {
     const tool = TOOLS.find((entry) => entry.name === name);
     if (!tool) return toolText(`Outil Blender inconnu : ${name}`, true);
     if (readOnly && !READ_TOOLS.has(name)) return toolText(`Mode lecture seule : « ${name} » modifie la scène ou écrit des fichiers et a été refusé. L’utilisateur peut le désactiver dans Paramètres → MCP.`, true);
     const input = args && typeof args === 'object' ? args : {};
     try { validateInput(input, tool.inputSchema); } catch (error) { return toolText(error.message, true); }
-    if (tool.name === 'execute_python_background') return runBackground(input);
+    if (tool.name === 'execute_python_background') return runBackground(input, signal);
     if (tool.local) return inspectFile(input);
     if (tool.raw && !String(input.code || '').trim()) return toolText('Le paramètre `code` est requis.', true);
     // Arguments reach Python as JSON text: a JSON string literal is also a
@@ -474,7 +551,7 @@ function create(options = {}) {
     const code = tool.raw ? String(input.code) + (tool.after || '')
       : `import json\nparams = json.loads(${JSON.stringify(JSON.stringify(input))})\n${tool.helpers ? HELPERS + '\n' : ''}${tool.code}`;
     let reply;
-    try { reply = await (options.send || send)(code, target()); } catch (error) { return toolText(error.message, true); }
+    try { reply = await execute(code, target(), { sender: options.send, signal, longMs: options.longMs }); } catch (error) { return toolText(error.message, true); }
     if (!reply || reply.status !== 'ok') return toolText({ error: String((reply && reply.message) || 'Erreur Blender').slice(-6000), ...(reply && reply.stdout ? { stdout: String(reply.stdout).slice(-4000) } : {}) }, true);
     let result = reply.result === undefined ? null : reply.result;
     let images = [];
@@ -493,7 +570,7 @@ function create(options = {}) {
   }
 
   // One JSON-RPC message of the MCP protocol; null for a notification.
-  async function handleRpc(message, { readOnly = false } = {}) {
+  async function handleRpc(message, { readOnly = false, signal } = {}) {
     const id = message && message.id;
     if (!message || typeof message !== 'object' || typeof message.method !== 'string') return { jsonrpc: '2.0', id: id === undefined ? null : id, error: { code: -32600, message: 'Requête invalide.' } };
     if (id === undefined) return null;
@@ -503,7 +580,7 @@ function create(options = {}) {
       case 'initialize': return ok({ protocolVersion: '2025-03-26', capabilities: { tools: {} }, serverInfo: { name: 'zaalis-blender', version: ADDON.version }, instructions: INSTRUCTIONS });
       case 'ping': return ok({});
       case 'tools/list': return ok({ tools: offered(readOnly).map(({ name, description, inputSchema }) => ({ name, description, inputSchema })) });
-      case 'tools/call': return ok(await callTool(String(params.name || ''), params.arguments, { readOnly }));
+      case 'tools/call': return ok(await callTool(String(params.name || ''), params.arguments, { readOnly, signal }));
       default: return { jsonrpc: '2.0', id, error: { code: -32601, message: `Méthode inconnue : ${message.method}` } };
     }
   }
@@ -513,7 +590,7 @@ function create(options = {}) {
   async function mcpServer({ endpoint, token, readOnly = false }) {
     const current = await status({ quick: true }).catch(() => null);
     if (!current || current.state !== 'ready') return null;
-    return { id: SERVER_ID, name: 'Blender', endpoint, token, enabled: true, allow: [], deny: [], timeoutMs: TOOL_TIMEOUT_MS + 10_000, skill: skill(current, readOnly) };
+    return { id: SERVER_ID, name: 'Blender', endpoint, token, enabled: true, allow: [], deny: [], timeoutMs: LONG_TIMEOUT_MS, skill: skill(current, readOnly) };
   }
 
   return { status, install, open, handleRpc, callTool, mcpServer, addonArchive };
@@ -554,4 +631,4 @@ function skill(current, readOnly = false) {
   return { name: SERVER_ID, description: description.slice(0, 236), instructions: lines.join('\n') };
 }
 
-module.exports = { SERVER_ID, ADDON, MIN_VERSION, TOOLS, READ_TOOLS, validateInput, create, send, installations, addonOnDisk, profileDir, compareVersions, parseVersion, skill, IMAGE_FILE };
+module.exports = { otherPlaces, SERVER_ID, ADDON, MIN_VERSION, TOOLS, READ_TOOLS, validateInput, create, send, installations, addonOnDisk, profileDir, compareVersions, parseVersion, skill, IMAGE_FILE };

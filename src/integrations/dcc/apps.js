@@ -6,7 +6,7 @@
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
-const { execFile } = require('child_process');
+const { execFile, spawn } = require('child_process');
 
 const windows = process.platform === 'win32';
 const mac = process.platform === 'darwin';
@@ -20,6 +20,27 @@ function variable(env, name) {
 const registry = (args) => new Promise((resolve) => {
   if (!windows) return resolve('');
   execFile('reg', ['query', ...args], { windowsHide: true, timeout: 10_000, maxBuffer: 1024 * 1024 }, (error, stdout) => resolve(error ? '' : String(stdout)));
+});
+// `reg` writes in the console's own alphabet: « Zoé » arrives as « Zo\ufffd ». The
+// folder is then looked up on the disk, where its real name is.
+function realPath(raw) {
+  if (!raw.includes('\ufffd')) return raw;
+  const [first, ...rest] = raw.split(/[\\/]/);
+  let at = first + path.sep;
+  for (const part of rest.filter(Boolean)) {
+    if (!part.includes('\ufffd')) { at = path.join(at, part); continue; }
+    const like = new RegExp(`^${part.split('\ufffd').map((text) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('.')}$`, 'i');
+    const names = entries(at).filter((name) => like.test(name.normalize('NFC')));
+    if (names.length !== 1) return raw;
+    at = path.join(at, names[0]);
+  }
+  return at;
+}
+// Starts a program for the user, and says when it could not be started.
+const launch = (exe, env) => new Promise((resolve, reject) => {
+  const child = spawn(exe, [], { detached: true, stdio: 'ignore', cwd: path.dirname(exe), env });
+  child.once('error', (error) => reject(Object.assign(new Error(`${path.basename(exe)} n’a pas pu démarrer (${error.code || error.message}).`), { status: 500, code: 'launch-failed' })));
+  child.once('spawn', () => { child.unref(); resolve(); });
 });
 // Every file of a folder the IDE ships, at any depth (the bridges bundle
 // third-party tools in sub-folders).
@@ -49,7 +70,7 @@ async function documents(env, query) {
   if (windows) {
     const out = await query(['HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\User Shell Folders', '/v', 'Personal']);
     const raw = /Personal\s+REG_(?:EXPAND_)?SZ\s+(.+)/.exec(out)?.[1]?.trim();
-    if (raw) return raw.replace(/%([^%]+)%/g, (all, name) => variable(env, name) || all);
+    if (raw) return realPath(raw.replace(/%([^%]+)%/g, (all, name) => variable(env, name) || all));
   }
   return path.join(os.homedir(), 'Documents');
 }
@@ -67,7 +88,7 @@ const maya = {
         const key = /\\Maya\\(\d{4}(?:\.\d+)?)\\Setup\\InstallPath/i.exec(line);
         if (key) { version = key[1]; continue; }
         const value = /MAYA_INSTALL_LOCATION\s+REG_SZ\s+(.+)/.exec(line);
-        if (value && version) add(version, value[1].trim().replace(/[\\/]+$/, ''));
+        if (value && version) add(version, realPath(value[1].trim().replace(/[\\/]+$/, '')));
       }
       const base = path.join(variable(env, 'ProgramFiles') || 'C:\\Program Files', 'Autodesk');
       for (const name of entries(base)) { const match = /^Maya(\d{4})$/.exec(name); if (match) add(match[1], path.join(base, name)); }
@@ -114,7 +135,7 @@ const houdini = {
       const out = await query(['HKLM\\SOFTWARE\\Side Effects Software\\Houdini']);
       for (const line of out.split(/\r?\n/)) {
         const match = /^\s*(\d+\.\d+)\.0\.(\d+)\s+REG_SZ\s+(.+)$/.exec(line);
-        if (match) add(`${match[1]}.${match[2]}`, match[3].trim().replace(/[\\/]+$/, ''));
+        if (match) add(`${match[1]}.${match[2]}`, realPath(match[3].trim().replace(/[\\/]+$/, '')));
       }
       const base = path.join(variable(env, 'ProgramFiles') || 'C:\\Program Files', 'Side Effects Software');
       for (const name of entries(base)) { const match = /^Houdini (\d+\.\d+\.\d+)$/.exec(name); if (match) add(match[1], path.join(base, name)); }
@@ -165,4 +186,4 @@ const houdini = {
   },
 };
 
-module.exports = { maya, houdini, documents, registry };
+module.exports = { maya, houdini, documents, registry, realPath, launch };

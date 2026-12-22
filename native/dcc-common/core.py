@@ -166,7 +166,9 @@ class Bridge(object):
                 line = data.split(b"\n", 1)[0]
                 if not line.strip():
                     return
-                reply = self.handle(json.loads(line.decode("utf-8")))
+                reply = self.handle(json.loads(line.decode("utf-8")), lambda: self._gone(connection))
+                if reply is None:
+                    return
             except Exception as exc:
                 reply = {"ok": False, "error": "%s: %s" % (type(exc).__name__, exc)}
             try:
@@ -174,7 +176,23 @@ class Bridge(object):
             except OSError:
                 pass
 
-    def handle(self, request):
+    @staticmethod
+    def _gone(connection):
+        """The IDE hung up (the user stopped the agent): nobody waits any more."""
+        try:
+            connection.setblocking(False)
+            return connection.recv(1, socket.MSG_PEEK) == b""
+        except (BlockingIOError, InterruptedError):
+            return False
+        except OSError:
+            return True
+        finally:
+            try:
+                connection.settimeout(30.0)
+            except OSError:
+                pass
+
+    def handle(self, request, gone=None):
         if not isinstance(request, dict) or not hmac.compare_digest(str(request.get("token", "")), self.token):
             return {"ok": False, "error": "Bad token"}
         name = request.get("command")
@@ -199,6 +217,9 @@ class Bridge(object):
                 return {"ok": False, "error": detail}
 
         with self._lock:
+            # It waited behind another command and was given up meanwhile.
+            if gone is not None and gone():
+                return None
             if name in self.direct:
                 return call()
             return self.dispatch(call)

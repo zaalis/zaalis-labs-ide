@@ -130,6 +130,11 @@ test('real Blender: authenticated bridge and advanced tools, including export ro
     // Authenticated network bridge must remain usable after opening a file.
     assert.equal((await send('result=42')).result, 42);
   });
+  await t.test('code longer than a Windows environment variable runs in a separate Blender', async () => {
+    const background = connector.create({ env: { ...process.env, PATH: path.dirname(process.env.BLENDER_TEST_EXE) } });
+    const reply = await background.callTool('execute_python_background', { code: `text = ${JSON.stringify('é'.repeat(60_000))}\nresult = len(text)` });
+    assert.equal(JSON.parse(reply.content[0].text).result, 60_000, reply.content[0].text);
+  });
   await fail('place_objects', { objects: ['Box'], action: 'align', apply: 'true' });
   await fail('scene_audit', { profile: 'made-up' });
   await fail('checkpoint', { action: 'restore', id: '../escape', restore: true });
@@ -141,7 +146,7 @@ test('real Blender: authenticated bridge and advanced tools, including export ro
 test('real Blender: packaged extension installs and enables with isolated preferences, no online access change or token leak', { skip: !process.env.BLENDER_TEST_EXE, timeout: 120000 }, async (t) => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'zaalis-blender-install-'));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
-  const env = { ...process.env, BLENDER_USER_RESOURCES: root, BLENDER_USER_CONFIG: path.join(root, 'config'),
+  const env = { ...process.env, PATH: `${path.dirname(process.env.BLENDER_TEST_EXE)}${path.delimiter}${process.env.PATH}`, BLENDER_USER_RESOURCES: root, BLENDER_USER_CONFIG: path.join(root, 'config'),
     BLENDER_USER_EXTENSIONS: path.join(root, 'extensions'), BLENDER_USER_SCRIPTS: path.join(root, 'scripts') };
   const api = connector.create({ env, addonDirs: [path.resolve(__dirname, '../native/blender')],
     // This profile is not used by any open Blender. The production guard

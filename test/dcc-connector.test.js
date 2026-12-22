@@ -8,6 +8,7 @@ const fs = require('fs');
 const net = require('net');
 const os = require('os');
 const path = require('path');
+const { spawn, spawnSync } = require('child_process');
 const dcc = require('../src/integrations/dcc/connector');
 
 const sourceDirs = [path.join(__dirname, '..', 'native')];
@@ -138,6 +139,70 @@ test('the session in use stays until it closes, and can be chosen', async (t) =>
   await call('get_scene_summary');
   assert.deepEqual([seen.at(-1).command, seen.at(-1).params], ['ext', { tool: 'get_scene_summary', arguments: {} }]);
   first.close();
+});
+
+test('when the scene in use closes, the other open one is not changed without a word', async (t) => {
+  const { env } = sandbox(t), seen = [];
+  await fakeBridge(t, env, { started: 200, scene: 'a.hip', seen });
+  const houdini = dcc.create('houdini', { env, sourceDirs });
+  assert.equal((await houdini.callTool('execute_python', { code: '1' })).isError, false);
+  fs.rmSync(path.join(env.ZAALIS_HOME, 'bridges', 'houdini', `${process.pid}.json`));
+  await houdini.status({ quick: true }); // Houdini is closed for a while
+  await fakeBridge(t, env, { pid: process.ppid, started: 300, scene: 'b.hip', seen });
+  const refused = await houdini.callTool('execute_python', { code: '2' });
+  assert.equal(refused.isError, true); assert.match(refused.content[0].text, /« a\.hip » a été fermée.*« b\.hip »/);
+  assert.equal((await houdini.callTool('scene_info', {})).isError, false, 'looking is allowed');
+  assert.equal(seen.filter((call) => call.command === 'execute_python').length, 1);
+  await houdini.callTool('select_session', { pid: process.ppid });
+  assert.equal((await houdini.callTool('execute_python', { code: '3' })).isError, false);
+});
+
+const python = spawnSync(process.env.PYTHON || 'python3', ['--version']).status === 0 ? process.env.PYTHON || 'python3' : '';
+test('the real bridge core: announced, one command at a time, and what was given up is not run', { skip: !python && 'no Python here' }, async (t) => {
+  const { env, root } = sandbox(t), log = path.join(root, 'ran.txt');
+  const child = spawn(python, ['-c', `import sys, time
+sys.path.insert(0, sys.argv[1])
+import core
+def work(name, seconds=0):
+    time.sleep(seconds)
+    open(sys.argv[2], "a").write(name + "\\n")
+    return name
+bridge = core.Bridge("maya", "1", {"work": work}, {"work"}, lambda call: call(), describe=lambda: {"scene": "é.ma"})
+bridge.start()
+sys.stdin.read()
+bridge.stop()
+`, path.join(sourceDirs[0], 'dcc-common'), log], { env: { ...process.env, ...env }, stdio: ['pipe', 'ignore', 'inherit'] });
+  t.after(() => child.kill());
+  let info; for (let i = 0; i < 100 && !info; i++) { await new Promise((resolve) => setTimeout(resolve, 50)); [info] = dcc.announced('maya', env); }
+  assert.equal(info.scene, 'é.ma'); assert.ok(info.port >= 47130 && info.port <= 47149);
+  const ask = (params, more = {}) => dcc.send({ command: 'work', params }, { port: info.port, token: info.token, ...more });
+  assert.deepEqual(await dcc.send({ command: 'work', params: { name: 'x' } }, { port: info.port, token: 'wrong' }), { ok: false, error: 'Bad token' });
+  assert.match((await dcc.send({ command: 'work', params: { name: 'x' }, readOnly: true }, { port: info.port, token: info.token })).error, /Read-only/);
+  const halt = new AbortController(), slow = ask({ name: 'long', seconds: 0.6 }); await new Promise((resolve) => setTimeout(resolve, 100));
+  const given = assert.rejects(ask({ name: 'abandonné' }, { signal: halt.signal }), { code: 'bridge-stopped' }), next = ask({ name: 'suivant' });
+  await new Promise((resolve) => setTimeout(resolve, 100)); halt.abort(); await given;
+  assert.equal((await dcc.send({ command: 'ping' }, { port: info.port, token: info.token })).result.busy, true, 'a long command does not hide the bridge');
+  assert.deepEqual([(await slow).result, (await next).result], ['long', 'suivant']);
+  assert.deepEqual(fs.readFileSync(log, 'utf8').trim().split('\n'), ['long', 'suivant']);
+  child.stdin.end(); await new Promise((resolve) => child.once('exit', resolve)); assert.deepEqual(dcc.announced('maya', env), []);
+});
+
+test('an installed bridge follows the updates of the IDE by itself, and only an installed one', async (t) => {
+  const { root, env, registry } = sandbox(t);
+  // The installed application, whatever the system this test runs on.
+  const apps = require('../src/integrations/dcc/apps'), real = apps.houdini.installations, processes = apps.houdini.processes;
+  apps.houdini.installations = async () => [{ version: '31.5.123', root, exe: path.join(root, 'Houdini 31.5.123', 'bin', 'houdini.exe') }];
+  apps.houdini.processes = ['zaalis-none.exe'];
+  t.after(() => { apps.houdini.installations = real; apps.houdini.processes = processes; });
+  const houdini = dcc.create('houdini', { env, registry, sourceDirs }), home = path.join(env.ZAALIS_HOME, 'dcc', 'houdini'), core = path.join(home, 'scripts', 'python', 'zaalis_houdini_bridge', 'core.py');
+  assert.equal((await houdini.status()).state, 'install'); assert.ok(!fs.existsSync(home));
+  assert.equal((await houdini.install()).state, 'ready');
+  fs.writeFileSync(core, 'old'); fs.writeFileSync(path.join(home, 'zaalis.stamp'), 'old');
+  const bridge = await fakeBridge(t, env, { scene: 'a.hip' });
+  const open = await houdini.status(); assert.deepEqual([open.state, open.outdated, fs.readFileSync(core, 'utf8')], ['ready', true, 'old']);
+  bridge.close(); fs.rmSync(path.join(env.ZAALIS_HOME, 'bridges'), { recursive: true });
+  const after = await houdini.status(); assert.deepEqual([after.state, after.outdated], ['ready', false]);
+  assert.match(fs.readFileSync(core, 'utf8'), /class Bridge/); assert.ok(!fs.existsSync(`${home}.new`));
 });
 
 test('extended tools are documented on demand and hidden when they write in read-only mode', async () => {

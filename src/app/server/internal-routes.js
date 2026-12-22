@@ -109,9 +109,12 @@ app.post(['blender', 'maya', 'houdini'].map((id) => `/api/internal/${id}-mcp`), 
   const raw = String(req.headers.authorization || '').replace(/^Bearer\s+/i, '');
   const readOnly = !!raw && safeEqual(raw, DCC_TOKENS[id].readOnly);
   if (!readOnly && (!raw || !safeEqual(raw, DCC_TOKENS[id].full))) return res.status(401).json({ error: 'Jeton invalide.' });
+  // The agent was stopped: what it asked and has not begun is dropped.
+  const gone = new AbortController();
+  res.once('close', () => { if (!res.writableEnded) gone.abort(); });
   try {
     // A notification has no reply; an empty JSON object keeps strict clients happy.
-    res.json((await dccServers[id].handleRpc(req.body, { readOnly })) || {});
+    res.json((await dccServers[id].handleRpc(req.body, { readOnly, signal: gone.signal })) || {});
   } catch (error) {
     res.status(500).json({ jsonrpc: '2.0', id: (req.body && req.body.id) || null, error: { code: -32603, message: error.message || String(error) } });
   }
