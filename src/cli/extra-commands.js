@@ -230,6 +230,7 @@ function createExtraCommands(deps) {
       out(dim('Installation…'));
       const data = await post('/api/skills/install', { source, scope: project ? 'project' : 'user', root: projectRoot() });
       ok('Installée : ' + (data.installed || []).map((s) => `${s.name} (${s.files} fichiers)`).join(', '));
+      for (const item of data.failed || []) out(dim(`Non installée : ${item.name} — ${item.error}\n`));
       return;
     }
     if (action === 'remove' || action === 'delete') {

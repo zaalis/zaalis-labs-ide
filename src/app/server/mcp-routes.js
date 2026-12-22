@@ -69,7 +69,11 @@ function storeMcpServer(input, previous) {
 // while it is refreshed, a silent server is only retried after a short pause.
 const MCP_DESCRIBE_TTL_MS = 5 * 60_000;
 const MCP_DESCRIBE_RETRY_MS = 30_000;
+// How long a run waits for a server it does not know yet. A local program may
+// first be downloaded (npx, uvx): that goes on in the background, and the next
+// message has it.
 const MCP_DESCRIBE_TIMEOUT_MS = 8_000;
+const MCP_FIRST_START_MS = 120_000;
 const mcpDescriptions = new Map();
 function mcpDescriptionKey(server) {
   return crypto.createHash('sha256').update(JSON.stringify([server.id, mcpRegistry.transportOf(server), server.endpoint, server.token, server.command, server.args, server.env])).digest('hex');
@@ -84,7 +88,7 @@ function refreshMcpDescription(server) {
   if (entry.pending) return entry.pending;
   if (mcpDescriptions.size > 128) mcpDescriptions.clear();
   mcpDescriptions.set(key, entry);
-  entry.pending = mcpRegistry.describe(server, { timeoutMs: MCP_DESCRIBE_TIMEOUT_MS })
+  entry.pending = mcpRegistry.describe(server, { timeoutMs: mcpRegistry.transportOf(server) === 'stdio' ? MCP_FIRST_START_MS : MCP_DESCRIBE_TIMEOUT_MS })
     .then((info) => { entry.info = info; }, () => {})
     .finally(() => { entry.at = Date.now(); entry.pending = null; });
   return entry.pending;
@@ -92,8 +96,11 @@ function refreshMcpDescription(server) {
 async function mcpDescription(server) {
   const entry = mcpDescriptions.get(mcpDescriptionKey(server));
   const age = entry ? Date.now() - entry.at : Infinity;
-  if (!entry || (!entry.info && (entry.pending || age > MCP_DESCRIBE_RETRY_MS))) await refreshMcpDescription(server);
-  else if (entry.info && age > MCP_DESCRIBE_TTL_MS) refreshMcpDescription(server);
+  if (!entry || (!entry.info && (entry.pending || age > MCP_DESCRIBE_RETRY_MS))) {
+    let timer;
+    await Promise.race([refreshMcpDescription(server), new Promise((resolve) => { timer = setTimeout(resolve, MCP_DESCRIBE_TIMEOUT_MS); })]);
+    clearTimeout(timer);
+  } else if (entry.info && age > MCP_DESCRIBE_TTL_MS) refreshMcpDescription(server);
   const known = mcpDescriptions.get(mcpDescriptionKey(server));
   return (known && known.info) || null;
 }
@@ -131,7 +138,7 @@ app.post('/api/mcp/test', async (req, res) => {
   try {
     const previous = new Map(storedMcpServers(req.user).map((server) => [server.id, server]));
     const server = await withOAuthToken(req.user, runnableMcpServer(storeMcpServer(req.body && req.body.server, previous)));
-    const [info, target] = await Promise.all([mcpRegistry.describe(server, { timeoutMs: 20_000 }), mcpRegistry.probe(server)]);
+    const [info, target] = await Promise.all([mcpRegistry.describe(server, { timeoutMs: mcpRegistry.transportOf(server) === 'stdio' ? MCP_FIRST_START_MS : 20_000 }), mcpRegistry.probe(server)]);
     rememberMcpDescription(server, info);
     const tools = info.tools.filter((tool) => tool && typeof tool.name === 'string').map((tool) => ({ name: tool.name.slice(0, 128), allowed: mcpRegistry.allowed(server, tool.name) }));
     res.json({

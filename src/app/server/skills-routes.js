@@ -28,8 +28,8 @@ app.delete('/api/skills/:name', (req, res) => {
 app.post('/api/skills/install', async (req, res) => {
   if (req.isMobile || req.isBrowser || req.isTunnel) return res.status(403).json({ error: 'Installation réservée au desktop.' });
   try {
-    const installed = await skillsStore.install(req.user.id, req.body?.source, { project: skillProject(req), scope: req.body?.scope === 'project' ? 'project' : 'user', token: githubIntegration.token(req.user.id) || undefined });
-    res.status(201).json({ installed });
+    const outcome = await skillsStore.install(req.user.id, req.body?.source, { project: skillProject(req), scope: req.body?.scope === 'project' ? 'project' : 'user', token: githubIntegration.token(req.user.id) || undefined });
+    res.status(201).json(outcome);
   } catch (e) { res.status(e.status || 400).json({ error: e.message }); }
 });
 // Skills worth installing, and what a given repository offers.

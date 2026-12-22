@@ -11,6 +11,7 @@ const path = require('path');
 const crypto = require('crypto');
 const { execFile } = require('child_process');
 const apps = require('./apps');
+const { replaceDir } = require('../../services/replace-dir');
 const { validateInput } = require('../blender-connector');
 
 const { tool: defineTool } = require('./schema');
@@ -216,8 +217,7 @@ function create(id, options = {}) {
       fs.mkdirSync(path.dirname(destination), { recursive: true });
       fs.writeFileSync(destination, file.data);
     }
-    fs.rmSync(target, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
-    fs.renameSync(fresh, target);
+    replaceDir(fresh, target);
   }
 
   // Copies the bridge and declares it to the application. An application that

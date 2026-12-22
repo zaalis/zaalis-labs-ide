@@ -206,10 +206,31 @@ test('the runtime entry of a stdio server names its secrets instead of carrying 
 
   const httpEnv = {};
   assert.deepEqual(runtimeMcpEntry({ id: 'web', name: 'Web', endpoint: 'http://127.0.0.1:8000/mcp', token: 'abc', allow: ['read'], deny: [] }, 1, httpEnv),
-    { transport: 'streamable_http', endpoint: 'http://127.0.0.1:8000/mcp', oauth_env: 'ZAALIS_MCP_TOKEN_1', name: 'Web', allow: ['read'], deny: [] });
+    { transport: 'streamable_http', endpoint: 'http://127.0.0.1:8000/mcp', oauth_env: 'ZAALIS_MCP_TOKEN_1', timeout_ms: 180000, name: 'Web', allow: ['read'], deny: [] });
   assert.deepEqual(httpEnv, { ZAALIS_MCP_TOKEN_1: 'abc' });
   // A server whose calls run long asks for more than the runtime's 15 s, up to its maximum.
   assert.equal(runtimeMcpEntry({ id: 'slow', endpoint: 'http://127.0.0.1:8000/mcp', timeoutMs: 90000 }, 0, {}).timeout_ms, 90000);
   assert.equal(runtimeMcpEntry({ id: 'slow', endpoint: 'http://127.0.0.1:8000/mcp', timeoutMs: 9000000 }, 0, {}).timeout_ms, 3600000);
   assert.equal(runtimeMcpEntry({ id: 'bad', endpoint: 'ftp://example.com' }, 2, {}), null);
+});
+
+test('a local server that stops says why, without its secrets', async (t) => {
+  const dir = fixtureDir(t); fs.writeFileSync(path.join(dir, 'broken.js'), "console.error('\\u001b[31mError: Cannot find module x\\u001b[0m\\nkey ' + process.env.KEY); process.exit(3)");
+  await assert.rejects(mcpRegistry.describe(stdioServer(dir, { args: [path.join(dir, 'broken.js')], env: { KEY: 'sk-123456' } })),
+    (error) => /code 3/.test(error.message) && /Cannot find module x · key •••/.test(error.message) && !/123456|\u001b/.test(error.message));
+});
+
+test('a stream left open is answered, and every page of tools is read', async (t) => {
+  const server = http.createServer((req, res) => {
+    let body = ''; req.on('data', (chunk) => { body += chunk; }); req.on('end', () => {
+      const message = JSON.parse(body); if (message.id === undefined) return res.writeHead(202).end();
+      const second = message.params?.cursor === 'p2';
+      const result = message.method === 'initialize' ? { capabilities: {} } : { tools: [{ name: second ? 'deux' : 'un' }], ...(second ? {} : { nextCursor: 'p2' }) };
+      res.writeHead(200, { 'Content-Type': 'text/event-stream' });
+      res.write(`data: {"jsonrpc":"2.0","method":"notifications/progress"}\n\ndata: ${JSON.stringify({ jsonrpc: '2.0', id: message.id, result })}\n\ndata: {"jsonrpc":"2.0","method":"notifications/message"}\n\n`); // never ended
+    });
+  });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve)); t.after(() => { server.closeAllConnections(); server.close(); });
+  const from = Date.now(), info = await mcpRegistry.describe({ id: 'web', transport: 'http', endpoint: `http://127.0.0.1:${server.address().port}/mcp` }, { timeoutMs: 5000 });
+  assert.deepEqual(info.tools.map((tool) => tool.name), ['un', 'deux']); assert.ok(Date.now() - from < 2000);
 });

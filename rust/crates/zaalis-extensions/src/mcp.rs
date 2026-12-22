@@ -119,12 +119,51 @@ impl McpServer {
     }
 }
 
+/// Why a request failed, which decides what becomes of the connection.
+#[derive(Debug)]
+enum Failure {
+    /// The server answered with an error.
+    Refused(ZaalisError),
+    /// HTTP 404 for a session: the server no longer knows it.
+    SessionLost(ZaalisError),
+    /// No usable answer: the connection is dropped.
+    Broken(ZaalisError),
+}
+impl From<ZaalisError> for Failure {
+    fn from(error: ZaalisError) -> Self {
+        Self::Broken(error)
+    }
+}
+impl From<Failure> for ZaalisError {
+    fn from(failure: Failure) -> Self {
+        match failure {
+            Failure::Refused(error) | Failure::SessionLost(error) | Failure::Broken(error) => error,
+        }
+    }
+}
+
+/// The result carried by a reply, or the error the server gave instead.
+fn outcome(reply: &Value) -> std::result::Result<Value, Failure> {
+    if let Some(error) = reply.get("error") {
+        return Err(Failure::Refused(ZaalisError::io(format!(
+            "MCP: {}",
+            error
+                .get("message")
+                .and_then(Value::as_str)
+                .unwrap_or("erreur")
+        ))));
+    }
+    Ok(reply.get("result").cloned().unwrap_or(Value::Null))
+}
+
 #[derive(Debug)]
 enum Connection {
     Stdio(Box<StdioConnection>),
     Http(HttpConnection),
 }
 
+/// Pages of tools read from one server at most.
+const MAX_TOOL_PAGES: usize = 20;
 const RUG_PULL_DENIED_MESSAGE: &str =
     "schéma de l'outil MCP modifié en cours de session (rug pull bloqué)";
 
@@ -229,15 +268,30 @@ impl McpRegistry {
     }
     pub async fn tools(&self, server: &str, cancel: CancellationToken) -> Result<Vec<Value>> {
         let state = self.server(server)?;
-        let value = self
-            .request_state(&state, "tools/list", json!({}), cancel)
-            .await?;
-        let tools = value
-            .get("tools")
-            .and_then(Value::as_array)
-            .cloned()
-            .unwrap_or_default();
-        verify_and_pin_tools(&state, &tools)?;
+        self.listed_tools(&state, cancel).await
+    }
+    /// Every tool the server announces, page after page, checked against the
+    /// pinned ones.
+    async fn listed_tools(
+        &self,
+        state: &Arc<ServerState>,
+        cancel: CancellationToken,
+    ) -> Result<Vec<Value>> {
+        let mut tools = Vec::new();
+        let mut params = json!({});
+        for _ in 0..MAX_TOOL_PAGES {
+            let value = self
+                .request_state(state, "tools/list", params, cancel.clone())
+                .await?;
+            if let Some(page) = value.get("tools").and_then(Value::as_array) {
+                tools.extend(page.iter().cloned());
+            }
+            match value.get("nextCursor").and_then(Value::as_str) {
+                Some(cursor) if !cursor.is_empty() => params = json!({ "cursor": cursor }),
+                _ => break,
+            }
+        }
+        verify_and_pin_tools(state, &tools)?;
         Ok(tools)
     }
     pub async fn call(
@@ -258,15 +312,7 @@ impl McpRegistry {
             .get(tool)
             .cloned();
         if let Some(expected_hash) = pinned {
-            let listed = self
-                .request_state(&state, "tools/list", json!({}), cancel.clone())
-                .await?;
-            let tools = listed
-                .get("tools")
-                .and_then(Value::as_array)
-                .cloned()
-                .unwrap_or_default();
-            verify_and_pin_tools(&state, &tools)?;
+            let tools = self.listed_tools(&state, cancel.clone()).await?;
             let current_hash = tools
                 .iter()
                 .find(|entry| entry.get("name").and_then(Value::as_str) == Some(tool))
@@ -330,26 +376,45 @@ impl McpRegistry {
         params: Value,
         cancel: CancellationToken,
     ) -> Result<Value> {
-        let mut connection = state.connection.lock().await;
-        if connection.is_none() {
-            *connection = Some(connect(&state.config, cancel.clone()).await?);
-        }
-        let result = match connection.as_mut().expect("MCP connection initialized") {
-            Connection::Stdio(client) => {
-                client
-                    .request(method, params, state.config.timeout, cancel)
-                    .await
-            }
-            Connection::Http(client) => {
-                client
-                    .request(method, params, state.config.timeout, cancel)
-                    .await
-            }
+        // Another agent may hold the connection for a long render.
+        let mut connection = tokio::select! {
+            connection = state.connection.lock() => connection,
+            () = cancel.cancelled() => return Err(ZaalisError::cancelled()),
         };
-        if result.is_err() {
-            *connection = None;
+        let mut reused = connection.is_some();
+        loop {
+            if connection.is_none() {
+                *connection = Some(connect(&state.config, cancel.clone()).await?);
+            }
+            let result = match connection.as_mut().expect("MCP connection initialized") {
+                Connection::Stdio(client) => {
+                    client
+                        .request(method, params.clone(), state.config.timeout, cancel.clone())
+                        .await
+                }
+                Connection::Http(client) => {
+                    client
+                        .request(method, params.clone(), state.config.timeout, cancel.clone())
+                        .await
+                }
+            };
+            match result {
+                Ok(value) => return Ok(value),
+                // The server is fine, it only refused this request: a local
+                // program keeps what it had open.
+                Err(Failure::Refused(error)) => return Err(error),
+                // The server forgot the session (it was restarted), so nothing
+                // was run: once, on a new session.
+                Err(Failure::SessionLost(_)) if reused => {
+                    reused = false;
+                    *connection = None;
+                }
+                Err(Failure::SessionLost(error) | Failure::Broken(error)) => {
+                    *connection = None;
+                    return Err(error);
+                }
+            }
         }
-        result
     }
 }
 
@@ -614,7 +679,7 @@ impl StdioConnection {
         params: Value,
         timeout: Duration,
         cancel: CancellationToken,
-    ) -> Result<Value> {
+    ) -> std::result::Result<Value, Failure> {
         let id = self.next_id;
         self.next_id = self.next_id.saturating_add(1);
         self.write(&json!({"jsonrpc":"2.0","id":id,"method":method,"params":params}))
@@ -625,24 +690,14 @@ impl StdioConnection {
                     .await?
                     .ok_or_else(|| ZaalisError::io("serveur MCP fermé"))?;
                 if line.len() > MAX_MCP_RESPONSE {
-                    return Err(ZaalisError::invalid("réponse MCP trop volumineuse"));
+                    return Err(ZaalisError::invalid("réponse MCP trop volumineuse").into());
                 }
-                let Some(value) = stdio_reply(&line, id) else {
-                    continue;
-                };
-                if let Some(error) = value.get("error") {
-                    return Err(ZaalisError::io(format!(
-                        "MCP: {}",
-                        error
-                            .get("message")
-                            .and_then(Value::as_str)
-                            .unwrap_or("erreur")
-                    )));
+                if let Some(value) = stdio_reply(&line, id) {
+                    return outcome(&value);
                 }
-                return Ok(value.get("result").cloned().unwrap_or(Value::Null));
             }
         };
-        tokio::select! { result = tokio::time::timeout(timeout, receive) => result.map_err(|_| ZaalisError::timeout("MCP timeout"))?, () = cancel.cancelled() => Err(ZaalisError::cancelled()) }
+        tokio::select! { result = tokio::time::timeout(timeout, receive) => result.map_err(|_| ZaalisError::timeout("MCP timeout"))?, () = cancel.cancelled() => Err(ZaalisError::cancelled().into()) }
     }
     async fn notify(&mut self, method: &str, params: Value) -> Result<()> {
         self.write(&json!({"jsonrpc":"2.0","method":method,"params":params}))
@@ -675,6 +730,7 @@ impl HttpConnection {
         validate_http(&endpoint)?;
         let client = reqwest::Client::builder()
             .redirect(reqwest::redirect::Policy::none())
+            .connect_timeout(Duration::from_secs(15))
             .build()
             .map_err(|error| ZaalisError::io(error.to_string()))?;
         Ok(Self {
@@ -691,7 +747,7 @@ impl HttpConnection {
         params: Value,
         timeout: Duration,
         cancel: CancellationToken,
-    ) -> Result<Value> {
+    ) -> std::result::Result<Value, Failure> {
         let id = self.next_id;
         self.next_id = self.next_id.saturating_add(1);
         let response = self
@@ -701,16 +757,7 @@ impl HttpConnection {
                 cancel,
             )
             .await?;
-        if let Some(error) = response.get("error") {
-            return Err(ZaalisError::io(format!(
-                "MCP: {}",
-                error
-                    .get("message")
-                    .and_then(Value::as_str)
-                    .unwrap_or("erreur")
-            )));
-        }
-        Ok(response.get("result").cloned().unwrap_or(Value::Null))
+        outcome(&response)
     }
     async fn notify(&mut self, method: &str, params: Value, timeout: Duration) -> Result<()> {
         self.send(
@@ -718,15 +765,26 @@ impl HttpConnection {
             timeout,
             CancellationToken::new(),
         )
-        .await
-        .map(|_| ())
+        .await?;
+        Ok(())
     }
     async fn send(
         &mut self,
         payload: Value,
         timeout: Duration,
         cancel: CancellationToken,
-    ) -> Result<Value> {
+    ) -> std::result::Result<Value, Failure> {
+        tokio::select! {
+            result = self.exchange(payload, timeout) => result,
+            () = cancel.cancelled() => Err(ZaalisError::cancelled().into()),
+        }
+    }
+    async fn exchange(
+        &mut self,
+        payload: Value,
+        timeout: Duration,
+    ) -> std::result::Result<Value, Failure> {
+        let id = payload.get("id").and_then(Value::as_u64);
         let mut request = self
             .client
             .post(self.endpoint.clone())
@@ -739,7 +797,20 @@ impl HttpConnection {
         if let Some(token) = &self.token {
             request = request.bearer_auth(token.expose());
         }
-        let mut response = tokio::select! { response = request.send() => response.map_err(|error| ZaalisError::io(error.to_string()))?, () = cancel.cancelled() => return Err(ZaalisError::cancelled()) };
+        let io = |error: reqwest::Error| {
+            if error.is_timeout() {
+                ZaalisError::timeout("MCP timeout")
+            } else {
+                ZaalisError::io(error.to_string())
+            }
+        };
+        let mut response = request.send().await.map_err(io)?;
+        let status = response.status();
+        if status == reqwest::StatusCode::NOT_FOUND && self.session.is_some() {
+            return Err(Failure::SessionLost(ZaalisError::io(format!(
+                "MCP HTTP {status}"
+            ))));
+        }
         if let Some(session) = response
             .headers()
             .get("mcp-session-id")
@@ -747,36 +818,77 @@ impl HttpConnection {
         {
             self.session = Some(session.to_owned());
         }
-        let status = response.status();
-        let content_type = response
+        let stream = response
             .headers()
             .get("content-type")
             .and_then(|value| value.to_str().ok())
-            .unwrap_or("")
-            .to_owned();
+            .is_some_and(|value| value.to_ascii_lowercase().contains("text/event-stream"));
         let mut bytes = Vec::new();
-        while let Some(chunk) = response
-            .chunk()
-            .await
-            .map_err(|error| ZaalisError::io(error.to_string()))?
-        {
+        let mut read = 0;
+        while let Some(chunk) = response.chunk().await.map_err(io)? {
             if bytes.len().saturating_add(chunk.len()) > MAX_MCP_RESPONSE {
-                return Err(ZaalisError::invalid("reponse MCP trop volumineuse"));
+                return Err(ZaalisError::invalid("réponse MCP trop volumineuse").into());
             }
             bytes.extend_from_slice(&chunk);
-        }
-        if bytes.len() > MAX_MCP_RESPONSE {
-            return Err(ZaalisError::invalid("réponse MCP trop volumineuse"));
+            // The answer ends the wait, even when the server leaves the stream open.
+            if let (true, true, Some(id)) = (stream, status.is_success(), id) {
+                if let Some(reply) = sse_reply(&bytes, &mut read, id) {
+                    return Ok(reply);
+                }
+            }
         }
         if !status.is_success() {
-            return Err(ZaalisError::io(format!("MCP HTTP {status}")));
+            // Some servers explain the refusal in a JSON-RPC error.
+            let detail = serde_json::from_slice::<Value>(&bytes)
+                .ok()
+                .and_then(|value| {
+                    value
+                        .pointer("/error/message")
+                        .and_then(Value::as_str)
+                        .map(|message| message.chars().take(300).collect::<String>())
+                })
+                .map(|message| format!(" : {message}"))
+                .unwrap_or_default();
+            return Err(ZaalisError::io(format!("MCP HTTP {status}{detail}")).into());
         }
         // A notification is acknowledged with "202 Accepted" and no body.
-        if bytes.iter().all(u8::is_ascii_whitespace) {
+        if id.is_none() || bytes.iter().all(u8::is_ascii_whitespace) {
             return Ok(Value::Null);
         }
-        parse_http(&bytes, &content_type)
+        if stream {
+            // The last event may lack its closing blank line.
+            bytes.extend_from_slice(b"\n\n");
+            return sse_reply(&bytes, &mut read, id.unwrap_or_default())
+                .ok_or_else(|| ZaalisError::invalid("SSE MCP sans réponse").into());
+        }
+        serde_json::from_slice(&bytes).map_err(|error| ZaalisError::from(error).into())
     }
+}
+
+/// The reply to request `id` among the complete events of a stream. `read` is
+/// how far earlier calls went. Progress notifications and the server's own
+/// requests travel on the same stream: they are skipped.
+fn sse_reply(bytes: &[u8], read: &mut usize, id: u64) -> Option<Value> {
+    let mut data = String::new();
+    let mut at = *read;
+    while let Some(length) = bytes[at..].iter().position(|byte| *byte == b'\n') {
+        let line = String::from_utf8_lossy(&bytes[at..at + length]);
+        let line = line.trim_end_matches('\r');
+        at += length + 1;
+        if let Some(value) = line.strip_prefix("data:") {
+            if !data.is_empty() {
+                data.push('\n');
+            }
+            data.push_str(value.strip_prefix(' ').unwrap_or(value));
+        } else if line.is_empty() {
+            *read = at;
+            if let Some(reply) = stdio_reply(&data, id) {
+                return Some(reply);
+            }
+            data.clear();
+        }
+    }
+    None
 }
 
 /// The reply to request `id` carried by one stdout line, if it is one.
@@ -835,21 +947,6 @@ async fn read_bounded_line<R: AsyncBufRead + Unpin>(reader: &mut R) -> Result<Op
     String::from_utf8(bytes)
         .map(Some)
         .map_err(|_| ZaalisError::invalid("reponse MCP non UTF-8"))
-}
-
-fn parse_http(bytes: &[u8], content_type: &str) -> Result<Value> {
-    if content_type.contains("text/event-stream") {
-        let text =
-            std::str::from_utf8(bytes).map_err(|_| ZaalisError::invalid("SSE MCP non UTF-8"))?;
-        let data = text
-            .lines()
-            .rev()
-            .find_map(|line| line.strip_prefix("data:"))
-            .map(str::trim)
-            .ok_or_else(|| ZaalisError::invalid("SSE MCP sans data"))?;
-        return Ok(serde_json::from_str(data)?);
-    }
-    Ok(serde_json::from_slice(bytes)?)
 }
 
 fn validate_transport(transport: &McpTransport) -> Result<()> {
@@ -1079,13 +1176,130 @@ mod tests {
         assert!(!server.allows("delete"));
     }
     #[test]
-    fn streamable_http_parses_last_sse_data_frame() {
-        let parsed = parse_http(
-            b"event: message\ndata: {\"jsonrpc\":\"2.0\",\"result\":{\"ok\":true}}\n\n",
-            "text/event-stream",
+    fn a_stream_yields_the_awaited_reply_and_skips_the_rest() {
+        let stream = concat!(
+            "event: message\r\ndata: {\"jsonrpc\":\"2.0\",\"method\":\"notifications/progress\"}\r\n\r\n",
+            "data: {\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"roots/list\"}\n\n",
+            "data: {\"jsonrpc\":\"2.0\",\ndata: \"id\":3,\"result\":{\"é\":true}}\n\n",
+            "data: {\"jsonrpc\":\"2.0\",\"method\":\"notifications/message\"}\n\n",
         )
-        .unwrap();
-        assert_eq!(parsed["result"]["ok"], true);
+        .as_bytes();
+        let mut read = 0;
+        assert_eq!(sse_reply(stream, &mut read, 3).unwrap()["result"]["é"], true);
+        assert!(sse_reply(stream, &mut 0, 4).is_none());
+        // Cut anywhere, even inside a letter, the reply comes out once complete.
+        for cut in 0..stream.len() {
+            let mut read = 0;
+            let early = sse_reply(&stream[..cut], &mut read, 3);
+            let reply = early.or_else(|| sse_reply(stream, &mut read, 3));
+            assert_eq!(reply.unwrap()["result"]["é"], true, "cut at {cut}");
+        }
+    }
+
+    /// One scripted HTTP exchange: what the client sent, then `reply` raw.
+    /// `None` leaves the connection open without answering.
+    async fn scripted(
+        replies: Vec<Option<String>>,
+    ) -> (McpRegistry, Arc<std::sync::Mutex<Vec<String>>>) {
+        use tokio::io::AsyncReadExt;
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let endpoint = Url::parse(&format!("http://{}/mcp", listener.local_addr().unwrap())).unwrap();
+        let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let log = Arc::clone(&seen);
+        tokio::spawn(async move {
+            let mut open = Vec::new();
+            for reply in replies {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let mut request = Vec::new();
+                loop {
+                    let mut buffer = [0_u8; 4096];
+                    let size = socket.read(&mut buffer).await.unwrap();
+                    request.extend_from_slice(&buffer[..size]);
+                    let text = String::from_utf8_lossy(&request).into_owned();
+                    let Some((head, body)) = text.split_once("\r\n\r\n") else { continue };
+                    let length = head
+                        .lines()
+                        .find_map(|line| line.to_ascii_lowercase().strip_prefix("content-length:").map(str::trim).map(str::to_owned))
+                        .and_then(|value| value.parse::<usize>().ok())
+                        .unwrap_or(0);
+                    if body.len() >= length {
+                        log.lock().unwrap().push(text);
+                        break;
+                    }
+                }
+                if let Some(reply) = reply {
+                    socket.write_all(reply.as_bytes()).await.unwrap();
+                }
+                open.push(socket);
+            }
+            std::future::pending::<()>().await;
+        });
+        let mut server = McpServer::new("web", McpTransport::StreamableHttp { endpoint, oauth_token: None }).unwrap();
+        server.timeout = Duration::from_secs(5);
+        let registry = McpRegistry::new();
+        registry.register(server).unwrap();
+        (registry, seen)
+    }
+    fn reply(status: &str, headers: &str, body: &str) -> Option<String> {
+        Some(format!("HTTP/1.1 {status}\r\ncontent-type: application/json\r\nconnection: close\r\n{headers}content-length: {}\r\n\r\n{body}", body.len()))
+    }
+    fn hello(session: &str) -> Vec<Option<String>> {
+        vec![
+            reply("200 OK", &format!("mcp-session-id: {session}\r\n"), r#"{"jsonrpc":"2.0","id":1,"result":{}}"#),
+            reply("202 Accepted", "", ""),
+        ]
+    }
+
+    #[tokio::test]
+    async fn a_refused_request_keeps_the_session_and_a_forgotten_one_is_renewed() {
+        let mut script = hello("one");
+        script.push(reply("200 OK", "", r#"{"jsonrpc":"2.0","id":2,"error":{"message":"non"}}"#));
+        script.push(reply("404 Not Found", "", ""));
+        script.extend(hello("two"));
+        script.push(reply("200 OK", "", r#"{"jsonrpc":"2.0","id":2,"result":{"ok":1}}"#));
+        script.push(reply("404 Not Found", "", ""));
+        script.extend(hello("three"));
+        script.push(reply("404 Not Found", "", ""));
+        let (registry, seen) = scripted(script).await;
+        let call = || registry.call("web", "x", json!({}), CancellationToken::new());
+        assert!(call().await.unwrap_err().message.contains("non"));
+        assert_eq!(call().await.unwrap()["ok"], 1);
+        assert!(call().await.unwrap_err().message.contains("404"), "one retry only");
+        let seen = seen.lock().unwrap();
+        assert!(seen[3].contains("mcp-session-id: one") && seen[6].contains("mcp-session-id: two"));
+        assert_eq!(seen.len(), 11);
+    }
+
+    #[tokio::test]
+    async fn an_answer_ends_an_open_stream_and_stop_cuts_a_silent_one() {
+        let head = "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\n\r\n";
+        let mut script = hello("one");
+        script.push(Some(format!("{head}data: {{\"id\":2,\"result\":{{\"ok\":1}}}}\n\n")));
+        script.push(Some(format!("{head}: ping\n\n")));
+        let (registry, _) = scripted(script).await;
+        let started = std::time::Instant::now();
+        let cancel = CancellationToken::new();
+        assert_eq!(registry.call("web", "x", json!({}), cancel.clone()).await.unwrap()["ok"], 1);
+        let stop = cancel.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            stop.cancel();
+        });
+        let error = registry.call("web", "x", json!({}), cancel).await.unwrap_err();
+        assert_eq!(error.code, zaalis_core::ErrorCode::Cancelled);
+        assert!(started.elapsed() < Duration::from_secs(3));
+    }
+
+    #[tokio::test]
+    async fn tools_of_every_page_are_listed() {
+        let mut script = hello("one");
+        script.push(reply("200 OK", "", r#"{"id":2,"result":{"tools":[{"name":"a"}],"nextCursor":"p2"}}"#));
+        script.push(reply("200 OK", "", r#"{"id":3,"result":{"tools":[{"name":"b"}]}}"#));
+        let (registry, seen) = scripted(script).await;
+        let tools = registry.tools("web", CancellationToken::new()).await.unwrap();
+        assert_eq!(tools.len(), 2);
+        assert!(registry.pinned_hash("web", "b").is_some());
+        assert!(seen.lock().unwrap()[3].contains(r#""cursor":"p2""#));
     }
 
     #[tokio::test]

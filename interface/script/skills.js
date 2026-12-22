@@ -139,7 +139,8 @@
             const data = await api('/api/skills/install', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ source, scope: scope || $id('skills-install-scope')?.value || 'user', ...query }) });
             await refresh();
             const names = data.installed.map(item => `${item.name} (${item.files} ${t('fichiers', 'files')})`).join(', ');
-            status(t('Installée : ', 'Installed: ') + names);
+            const failed = (data.failed || []).map(item => `${item.name} (${item.error})`).join(', ');
+            status(t('Installée : ', 'Installed: ') + names + (failed ? t(' — non installée : ', ' — not installed: ') + failed : ''), !!failed);
             if ($id('skills-install-source')) $id('skills-install-source').value = '';
             return data.installed;
         } catch (e) { status(e.message, true); return null; }

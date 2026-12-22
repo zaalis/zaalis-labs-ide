@@ -449,6 +449,7 @@
         _sysMsg(out, (lang === 'en' ? 'Installing ' : 'Installation de ') + source + '…');
         const data = await api('/api/skills/install', send('POST', { source, scope, root: root() || undefined }));
         _sysHTML(out, _toolCard(lang === 'en' ? 'Skills installed' : 'Skills installées', String(data.installed.length), data.installed.map(item => `<div class="grep-row"><span class="grep-loc">${_esc(item.name)}</span><span class="grep-text">${_esc(item.description)}<br><span class="tool-more">${item.files} ${lang === 'en' ? 'files' : 'fichiers'} · ${_esc(item.source)}</span></span></div>`).join('')
+            + (data.failed || []).map(item => `<div class="grep-row"><span class="grep-loc">${_esc(item.name)}</span><span class="grep-text">${_esc((lang === 'en' ? 'Not installed: ' : 'Non installée : ') + item.error)}</span></div>`).join('')
             + `<p class="tool-more">${_esc(lang === 'en' ? 'Use them with /skill <name>, or let the AI pick them.' : 'Utilisez-les avec /skill <nom>, ou laissez l’IA les choisir.')}</p>`));
         window.ZaalisSkills?.refresh?.();
     };

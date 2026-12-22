@@ -36,21 +36,21 @@ impl SkillRegistry {
         if let Some(home) = std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME")) {
             let home = PathBuf::from(home);
             for dir in [".agents", ".codex", ".claude"] {
-                let _ = registry.load_root_lenient(&home.join(dir).join("skills"));
+                registry.load_root(&home.join(dir).join("skills"), true);
             }
         }
         if let Some(root) = user_root {
-            registry.load_root(&root.join("skills"))?;
+            registry.load_root(&root.join("skills"), false);
         }
         // Built-in workflows cannot be shadowed by an untrusted project file.
         let builtins: Vec<(String, Skill)> = BUILTIN_SKILLS.iter()
             .filter_map(|name| registry.skills.get(*name).cloned().map(|skill| ((*name).to_owned(), skill)))
             .collect();
         for dir in [".agents", ".claude"] {
-            let _ = registry.load_root_lenient(&workspace.root().join(dir).join("skills"));
+            registry.load_root(&workspace.root().join(dir).join("skills"), false);
         }
         let project = workspace.root().join(".zaalis").join("skills");
-        registry.load_root(&project)?;
+        registry.load_root(&project, false);
         for (name, skill) in builtins { registry.skills.insert(name, skill); }
         if let Some(root) = user_root {
             let file = root.join("disabled-skills.json");
@@ -65,78 +65,55 @@ impl SkillRegistry {
         Ok(registry)
     }
 
-    /// A foreign folder: anything it holds that this registry cannot read is
-    /// ignored instead of failing the whole session.
-    fn load_root_lenient(&mut self, root: &Path) -> Result<()> {
-        let mut scratch = Self::default();
-        if !root.exists() {
-            return Ok(());
+    /// Reads the Skills of one folder, `MAX_SKILLS` at most. Whatever cannot be
+    /// used there (unreadable, too large, badly named, a link leading out) is
+    /// left out: one bad file, possibly from a cloned project, never prevents
+    /// the session from starting. The settings page says which and why.
+    fn load_root(&mut self, root: &Path, links: bool) {
+        let linked = |path: &Path| {
+            fs::symlink_metadata(path).map_or(true, |meta| meta.file_type().is_symlink())
+        };
+        // Only the two folders a project could have replaced by a link: what is
+        // above them is where the user put the project.
+        // The user's own home folder may well be made of links (`links`).
+        if !links && (linked(root) || root.parent().is_some_and(linked)) {
+            return;
         }
-        let Ok(entries) = fs::read_dir(root) else { return Ok(()) };
+        let Ok(root) = dunce::canonicalize(root) else {
+            return;
+        };
+        let Ok(entries) = fs::read_dir(&root) else {
+            return;
+        };
+        let mut found = 0;
         for entry in entries.flatten() {
-            if self.skills.len() + scratch.skills.len() >= MAX_SKILLS {
+            if found >= MAX_SKILLS {
                 break;
             }
-            let Ok(kind) = entry.file_type() else { continue };
-            if kind.is_symlink() || !kind.is_dir() {
+            let folder = entry.file_name().to_string_lossy().into_owned();
+            // An installation under way, or cut short.
+            if folder.contains(".part-") || folder.contains(".old-") {
                 continue;
             }
             let file = entry.path().join("SKILL.md");
-            let Ok(meta) = fs::symlink_metadata(&file) else { continue };
-            if meta.file_type().is_symlink() || !meta.is_file() || meta.len() > MAX_SKILL_BYTES {
+            let usable = entry.file_type().is_ok_and(|kind| kind.is_dir())
+                && fs::symlink_metadata(&file)
+                    .is_ok_and(|meta| meta.is_file() && meta.len() <= MAX_SKILL_BYTES);
+            if !usable {
                 continue;
             }
-            let Ok(text) = fs::read_to_string(&file) else { continue };
-            let instructions = text.trim_start_matches('\u{feff}').replace("\r\n", "\n").replace('\r', "\n");
-            let (name, description) = metadata(&instructions, entry.file_name().to_string_lossy().as_ref());
+            let Ok(text) = fs::read_to_string(&file) else {
+                continue;
+            };
+            let instructions = text
+                .trim_start_matches('\u{feff}')
+                .replace("\r\n", "\n")
+                .replace('\r', "\n");
+            let (name, description) = metadata(&instructions, &folder);
             if !valid_name(&name) {
                 continue;
             }
-            scratch.skills.insert(name.clone(), Skill { name, description, source: file, instructions });
-        }
-        self.skills.extend(scratch.skills);
-        Ok(())
-    }
-
-    fn load_root(&mut self, root: &Path) -> Result<()> {
-        if !root.exists() {
-            return Ok(());
-        }
-        let mut ancestor = Some(root);
-        while let Some(path) = ancestor {
-            if fs::symlink_metadata(path)?.file_type().is_symlink() {
-                return Err(ZaalisError::invalid("dossier de Skills symbolique refusé"));
-            }
-            ancestor = path.parent().filter(|p| !p.as_os_str().is_empty());
-        }
-        let root = dunce::canonicalize(root)?;
-        for entry in fs::read_dir(&root)? {
-            if self.skills.len() >= MAX_SKILLS {
-                return Err(ZaalisError::invalid("trop de Skills"));
-            }
-            let entry = entry?;
-            if entry.file_type()?.is_symlink() || !entry.file_type()?.is_dir() {
-                continue;
-            }
-            let file = entry.path().join("SKILL.md");
-            if !file.is_file() || fs::symlink_metadata(&file)?.file_type().is_symlink() {
-                continue;
-            }
-            let file = dunce::canonicalize(file)?;
-            if !file.starts_with(&root) {
-                continue;
-            }
-            if fs::metadata(&file)?.len() > MAX_SKILL_BYTES {
-                return Err(ZaalisError::invalid("Skill trop volumineuse"));
-            }
-            let instructions = fs::read_to_string(&file)?.trim_start_matches('\u{feff}').replace("\r\n", "\n").replace('\r', "\n");
-            let (name, description) =
-                metadata(&instructions, entry.file_name().to_string_lossy().as_ref());
-            if !valid_name(&name) {
-                return Err(ZaalisError::invalid(format!(
-                    "nom de Skill invalide : {name}"
-                )));
-            }
+            found += 1;
             self.skills.insert(
                 name.clone(),
                 Skill {
@@ -147,7 +124,6 @@ impl SkillRegistry {
                 },
             );
         }
-        Ok(())
     }
 
     pub fn list(&self) -> Vec<&Skill> {
@@ -301,6 +277,30 @@ mod tests {
         assert!(SkillRegistry::load(&workspace, Some(&user)).unwrap().get("review").is_none());
         assert!(!valid_name(".."));
         assert!(!valid_name("../outside"));
+    }
+
+    #[test]
+    fn a_bad_skill_or_too_many_never_prevent_the_session() {
+        let dir = TempDir::new().unwrap();
+        let skills = dir.path().join(".zaalis/skills");
+        let write = |folder: &str, content: &[u8]| {
+            fs::create_dir_all(skills.join(folder)).unwrap();
+            fs::write(skills.join(folder).join("SKILL.md"), content).unwrap();
+        };
+        write("spaced", b"---\nname: My Skill !\n---\n# x");
+        write("binary", &[0xff, 0xfe, 0x00]);
+        write("huge", &vec![b'x'; MAX_SKILL_BYTES as usize + 1]);
+        write("good.part-1-2", b"---\nname: unfinished\n---\n# x");
+        write("good", b"---\nname: good\ndescription: ok\n---\n# x");
+        for index in 0..MAX_SKILLS + 5 {
+            let foreign = dir.path().join(format!(".claude/skills/s{index}"));
+            fs::create_dir_all(&foreign).unwrap();
+            fs::write(foreign.join("SKILL.md"), format!("---\nname: s{index}\n---\n")).unwrap();
+        }
+        let workspace = zaalis_fs::Workspace::open(dir.path()).unwrap();
+        let registry = SkillRegistry::load(&workspace, None).unwrap();
+        assert!(registry.get("good").is_some());
+        assert!(registry.get("unfinished").is_none() && registry.get("My Skill !").is_none());
     }
 
     #[test]

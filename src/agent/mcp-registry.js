@@ -156,13 +156,38 @@ function resolveCommand(command, options = {}) {
 // ---------------------------------------------------------------------------
 // Transports
 // ---------------------------------------------------------------------------
-function parseResponse(response, text) {
+// The reply to request `id` among the events of a stream: progress messages and
+// the server's own requests travel with it. `done` : the stream has ended.
+function sseReply(text, id, done = false) {
+  const events = text.split(/\r?\n\r?\n/);
+  if (!done) events.pop(); // still being received
+  for (const event of events) {
+    const data = event.split(/\r?\n/).filter((line) => line.startsWith('data:')).map((line) => line.slice(5).replace(/^ /, '')).join('\n');
+    let message = null;
+    try { message = data && JSON.parse(data); } catch { continue; }
+    if (message && message.method === undefined && (id === undefined || message.id === id || (message.id === null && message.error))) return message;
+  }
+  return null;
+}
+function parseResponse(response, text, id) {
   const type = String(response.headers.get('content-type') || '').toLowerCase();
   if (type.includes('text/event-stream') || /^(?:event|data|id|retry):/m.test(text)) {
-    let payload = ''; for (const line of text.split(/\r?\n/)) if (line.startsWith('data:')) payload = line.slice(5).trim() || payload;
-    return payload ? JSON.parse(payload) : null;
+    return sseReply(text, id, true);
   }
   return text.trim() ? JSON.parse(text) : null;
+}
+
+// Reads the answer; a stream is left as soon as the reply is in it, because
+// some servers keep it open.
+async function readBody(response, id) {
+  if (!response.body || !/text\/event-stream/i.test(response.headers.get('content-type') || '')) return response.text();
+  const decoder = new TextDecoder(); let text = '';
+  for await (const chunk of response.body) {
+    text += decoder.decode(chunk, { stream: true });
+    if (text.length > MAX_RESPONSE_BYTES) throw new Error('Réponse MCP trop volumineuse.');
+    if (id !== undefined && sseReply(text, id)) break;
+  }
+  return text;
 }
 
 async function request(server, payload, sessionId, timeoutMs = DEFAULT_TIMEOUT_MS) {
@@ -185,8 +210,8 @@ async function request(server, payload, sessionId, timeoutMs = DEFAULT_TIMEOUT_M
     }
     throw Object.assign(new Error('Ce serveur MCP demande une connexion (OAuth) : cliquez sur « Se connecter ».'), { status: 401, authRequired: true, wwwAuthenticate: response.headers.get('www-authenticate') || '' });
   }
-  const text = await response.text(); let data;
-  try { data = parseResponse(response, text); } catch { data = null; if (response.ok) throw new Error('Réponse MCP illisible.'); }
+  const text = await readBody(response, payload.id); let data;
+  try { data = parseResponse(response, text, payload.id); } catch { data = null; if (response.ok) throw new Error('Réponse MCP illisible.'); }
   if (!response.ok || data?.error) throw new Error(data?.error?.message || `MCP HTTP ${response.status}`);
   return { data, sessionId: response.headers.get('mcp-session-id') || sessionId || '' };
 }
@@ -228,26 +253,48 @@ function spawnPlan(executable, args, windows = process.platform === 'win32') {
   return { file: process.env.ComSpec || 'cmd.exe', args: ['/d', '/s', '/c', `"${quoted.join(' ')}"`], options: { windowsVerbatimArguments: true } };
 }
 
+const ANSI = /\u001b\[[0-9;]*[A-Za-z]/g;
+// On Windows `npx` is a script: ending it alone would leave its server running.
+function stopTree(child) {
+  if (process.platform === 'win32' && child.pid && child.exitCode === null) {
+    spawn('taskkill', ['/PID', String(child.pid), '/T', '/F'], { stdio: 'ignore', windowsHide: true }).on('error', () => {});
+    return;
+  }
+  try { child.kill(); } catch { /* already stopped */ }
+}
+
 function connectStdio(server, timeoutMs) {
   const executable = resolveCommand(server.command);
   if (!executable) return Promise.reject(new Error(`Programme MCP introuvable : ${server.command}`));
   let plan;
   try { plan = spawnPlan(executable, Array.isArray(server.args) ? server.args : []); } catch (error) { return Promise.reject(error); }
-  const child = spawn(plan.file, plan.args, { stdio: ['pipe', 'pipe', 'ignore'], windowsHide: true, env: stdioEnv(server.env), ...plan.options });
+  const child = spawn(plan.file, plan.args, { stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true, env: stdioEnv(server.env), ...plan.options });
   const pending = new Map();
   let buffer = Buffer.alloc(0);
   let closed = null;
   let nextId = 1;
+  // What the program says before it gives up ("module not found", a missing key…)
+  // is the only useful explanation. Its own secrets are never repeated.
+  let complaint = '';
+  child.stderr.on('data', (chunk) => { complaint = (complaint + chunk).slice(-4000); });
+  child.stderr.on('error', () => {});
+  const reason = () => {
+    let text = complaint;
+    for (const value of Object.values(server.env || {})) if (String(value).length >= 4) text = text.split(String(value)).join('•••');
+    const lines = text.replace(ANSI, '').split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
+    return lines.length ? ` ${lines.slice(-3).join(' · ').slice(0, 400)}` : '';
+  };
   const fail = (error) => {
     if (closed) return;
     closed = error;
     for (const entry of pending.values()) { clearTimeout(entry.timer); entry.reject(error); }
     pending.clear();
     try { child.stdin.end(); } catch { /* already stopped */ }
-    try { child.kill(); } catch { /* already stopped */ }
+    stopTree(child);
   };
   child.on('error', (error) => fail(new Error(`Lancement du serveur MCP impossible : ${error.message}`)));
-  child.on('exit', () => fail(new Error('Le serveur MCP s’est arrêté.')));
+  // `close` : everything it wrote has been read.
+  child.on('close', (code) => fail(new Error(`Le serveur MCP s’est arrêté${code ? ` (code ${code})` : ''}.${reason()}`)));
   child.stdin.on('error', () => {});
   child.stdout.on('data', (chunk) => {
     buffer = Buffer.concat([buffer, chunk]);
@@ -271,7 +318,7 @@ function connectStdio(server, timeoutMs) {
   const call = (method, params) => new Promise((resolve, reject) => {
     if (closed) return reject(closed);
     const id = nextId++;
-    const timer = setTimeout(() => { pending.delete(id); reject(new Error('Le serveur MCP ne répond pas (délai dépassé).')); }, timeoutMs);
+    const timer = setTimeout(() => { pending.delete(id); reject(new Error(`Le serveur MCP ne répond pas (délai dépassé).${reason()}`)); }, timeoutMs);
     pending.set(id, { resolve, reject, timer });
     write({ jsonrpc: '2.0', id, method, params: params || {} });
   });
@@ -380,9 +427,15 @@ function verifyOrPin(serverId, toolList, store = defaultPinStore) {
 // to a model, and (stdio) the program that was started.
 function describe(server, options) {
   return withConnection(server, options, async (client) => {
-    const listed = await client.request('tools/list', {});
+    const found = [];
+    for (let page = 0, cursor = ''; page < 20; page += 1) {
+      const listed = await client.request('tools/list', cursor ? { cursor } : {});
+      if (Array.isArray(listed.tools)) found.push(...listed.tools);
+      cursor = typeof listed.nextCursor === 'string' ? listed.nextCursor : '';
+      if (!cursor) break;
+    }
     return {
-      tools: Array.isArray(listed.tools) ? listed.tools : [],
+      tools: found,
       instructions: typeof client.info.instructions === 'string' ? client.info.instructions : '',
       serverInfo: client.info.serverInfo && typeof client.info.serverInfo === 'object' ? client.info.serverInfo : {},
       executable: client.executable || '',
