@@ -33,7 +33,7 @@ async function main() {
   assert.match(page, /gguf-install-shortcut/);
   assert.match(page, /chatgpt-sub-connect/);
   assert.match(page, /remote-qr-stage/);
-  const historyScript = await (await fetch(base + '/script/ai.js')).text();
+  const historyScript = await (await fetch(base + '/script/ai-history.js')).text();
   assert.match(historyScript, /'live-agent-body'/);
   const navScript = await (await fetch(base + '/script/workspace.js')).text();
   assert.match(navScript, /createConversationMenu/);
@@ -140,7 +140,7 @@ async function main() {
   // Dictation: the local engine is shipped beside the server, the endpoint
   // exists, and silence costs no transcription. (/api/voice-status is left
   // alone here: it would start the one-time download of the speech model.)
-  const dictation = await (await fetch(base + '/script/ai.js')).text();
+  const dictation = await (await fetch(base + '/script/ai-voice.js')).text();
   assert.match(dictation, /\/api\/stt/);
   assert.ok(fs.statSync(path.join(path.dirname(exe), 'whisper', 'whisper-cli.exe')).size > 0);
   const silence = Buffer.alloc(44 + 16000 * 2);

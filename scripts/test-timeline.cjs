@@ -3,7 +3,7 @@ const { app, BrowserWindow } = require('electron');
 const fs = require('node:fs');
 const path = require('node:path');
 const read = file => fs.readFileSync(path.join(__dirname, '../interface', file), 'utf8');
-const ai = read('script/ai.js'), ui = read('script/ui.js');
+const ai = ['ai', 'ai-chat', 'ai-agents', 'ai-history'].map((name) => read(`script/${name}.js`)).join(''), ui = read('script/layout-controls.js');
 function section(source, from, to) {
     const start = source.indexOf(from), end = source.indexOf(to, start);
     if (start < 0 || end < 0) throw new Error(from);

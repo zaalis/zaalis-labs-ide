@@ -4,7 +4,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
-const source = fs.readFileSync(path.join(__dirname, '../interface/script/ui.js'), 'utf8');
+const source = fs.readFileSync(path.join(__dirname, '../interface/script/profile.js'), 'utf8');
 const initializer = source.slice(source.indexOf('let authenticatedInit = null;'), source.indexOf('function setupAuth()'));
 
 test('all authenticated entries refresh providers before restoring selection and share in-flight initialization', async () => {
