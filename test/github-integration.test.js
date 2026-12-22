@@ -89,6 +89,8 @@ test('real Git validates root, origin and push destination without contacting Gi
  const fs=require('node:fs'),os=require('node:os'),path=require('node:path'),{execFileSync}=require('node:child_process');
  const root=fs.mkdtempSync(path.join(os.tmpdir(),'zaalis-github-identity-')),git=args=>execFileSync('git',['-C',root,...args],{windowsHide:true,stdio:'ignore'});
  git(['init']);git(['remote','add','origin','https://github.com/alice/project.git']);const {g}=fixture();assert.ok(await g.verify(root,'alice/project'));
+ // The short form of the same folder (RUNNER~1 on the CI machines) is the same root.
+ if(process.platform==='win32'){const short=execFileSync('cmd',['/d','/c',`for %I in ("${root}") do @echo %~sI`],{encoding:'utf8',windowsVerbatimArguments:true}).trim();assert.ok(await g.verify(short,'alice/project'));}
  git(['remote','set-url','--push','origin','https://github.com/other/project.git']);await assert.rejects(g.verify(root,'alice/project'),/correspond pas/);
  git(['remote','set-url','--push','origin','https://github.com/alice/project.git']);git(['config','url.https://evil.invalid/.insteadOf','https://github.com/']);await assert.rejects(g.verify(root,'alice/project'),/correspond pas/);
 });

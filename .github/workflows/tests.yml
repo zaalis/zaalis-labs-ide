@@ -55,6 +55,10 @@ jobs:
       - name: Types of the server modules
         run: npm run typecheck
 
+      # Several Node tests drive the real daemon.
+      - name: Build the Rust binaries
+        run: cargo build --manifest-path rust/Cargo.toml --workspace --locked
+
       - name: Node tests
         run: npm test
 

@@ -393,7 +393,7 @@ class RustAgentBridge {
         // revive a daemon session with the old filesystem sandbox.
         const canonical = value => {
           let resolved;
-          try { resolved = fs.realpathSync(value); } catch { resolved = path.resolve(value || ''); }
+          try { resolved = fs.realpathSync.native(value); } catch { resolved = path.resolve(value || ''); }
           return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
         };
         if (!made.workspace || canonical(made.workspace) !== canonical(options.root)) made = null;

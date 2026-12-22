@@ -10,7 +10,8 @@ function repository(url) {
   return match ? `${match[1]}/${match[2]}`.toLowerCase() : null;
 }
 function rootKey(root) {
-  const resolved = fs.realpathSync(root);
+  // native: expands Windows short names (RUNNER~1) the way Git reports paths.
+  const resolved = fs.realpathSync.native(root);
   return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
 }
 class GitHubIntegration {

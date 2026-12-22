@@ -235,7 +235,7 @@ test('un clic irréversible ou un champ mot de passe renvoie un refus clair', as
   const typed = await manager.execute(s, { action: 'type', text: 'bonjour' });
   assert.equal(typed.blocked, true);
   assert.match(typed.text, /mot de passe/);
-  const app = await manager.execute(s, { action: 'activate_app', path: 'notepad' });
+  const app = await manager.execute(s, { action: 'activate_app', path: 'firefox' });
   assert.equal(app.error, true);
   assert.match(app.text, /Noms proches : Blender 5\.2/);
   assert.deepEqual(s.events.filter((e) => e.type === 'sensitive_blocked').length, 2);
