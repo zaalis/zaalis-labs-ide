@@ -14,20 +14,7 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 
-let overlayProcess = null;
-
-// Overlay d'activité du contrôle de bureau : un cadre violet animé autour de
-// chaque écran et la barre de contrôle, sans la brume des éditions macOS et
-// Linux (ses halos formaient un cercle visible en haut à gauche).  C'est un
-// processus WPF séparé et traversant (WS_EX_TRANSPARENT), donc il ne modifie
-// jamais le chemin d'entrée réel utilisé par le pont de contrôle.
-//
-// La barre du bas porte le bouton « Arrêter le travail » : elle est, elle,
-// cliquable, et appelle /api/automation/stop-bridge avec le secret tiré au
-// lancement du serveur — jamais avec la session de l'utilisateur.
-function startOverlay({ port, secret }) {
-  if (overlayProcess && overlayProcess.exitCode == null) return { ok: true, pid: overlayProcess.pid };
-  const script = String.raw`
+const OVERLAY_SCRIPT = String.raw`
 Add-Type -AssemblyName PresentationFramework,PresentationCore,WindowsBase,System.Windows.Forms
 Add-Type @'
 using System; using System.Runtime.InteropServices;
@@ -37,8 +24,17 @@ public static class ZaalisOverlayNative {
   [DllImport("user32.dll", SetLastError=true)] public static extern bool SetWindowPos(IntPtr hWnd, IntPtr insertAfter, int x, int y, int cx, int cy, uint flags);
   [DllImport("shcore.dll")] public static extern int SetProcessDpiAwareness(int value);
   [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
+  [DllImport("user32.dll")] public static extern bool SetWindowDisplayAffinity(IntPtr hWnd, uint affinity);
+  // Leaves the frame and the bar out of screen captures: the animated border
+  // would otherwise make every capture look different. Before Windows 10 2004
+  // the same call paints them black instead, so it is not made there.
+  public static void HideFromCapture(IntPtr hWnd, int build) {
+    if (build >= 19041) SetWindowDisplayAffinity(hWnd, 0x11);
+  }
 }
 '@
+$build = 0
+try { $build = [int](Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion').CurrentBuildNumber } catch {}
 # Un powershell.exe lance depuis un service est DPI-unaware : sur un ecran 4K a
 # 150%, la fenetre ne couvrirait qu'une partie du bureau. On declare donc la
 # conscience par moniteur AVANT de creer la moindre fenetre, puis on positionne
@@ -146,6 +142,7 @@ $window.add_SourceInitialized({
   [void][ZaalisOverlayNative]::SetWindowLong($source.Handle, -20, ($extended -bor 0x20 -bor 0x80000))
   # SWP_NOZORDER (0x4) + SWP_NOACTIVATE (0x10) : on ne fixe que la geometrie.
   [void][ZaalisOverlayNative]::SetWindowPos($source.Handle, [IntPtr]::Zero, $bounds.Left, $bounds.Top, $bounds.Width, $bounds.Height, 0x14)
+  try { [ZaalisOverlayNative]::HideFromCapture($source.Handle, $build) } catch {}
 }.GetNewClosure())
 $window.add_ContentRendered({
   $flow.BeginAnimation([Windows.Media.TranslateTransform]::XProperty, $flowAnim)
@@ -163,7 +160,7 @@ $overlays += $window
       <Ellipse Grid.Column="0" Width="9" Height="9" Fill="#B36CFF" VerticalAlignment="Center">
         <Ellipse.Style><Style TargetType="Ellipse"><Style.Triggers><EventTrigger RoutedEvent="Loaded"><BeginStoryboard><Storyboard AutoReverse="True" RepeatBehavior="Forever"><DoubleAnimation Storyboard.TargetProperty="Opacity" To="0.45" Duration="0:0:0.8"/></Storyboard></BeginStoryboard></EventTrigger></Style.Triggers></Style></Ellipse.Style>
       </Ellipse>
-      <TextBlock Grid.Column="1" Margin="12,0,12,0" VerticalAlignment="Center" Foreground="#F4ECFF" FontSize="12" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" Text="L'IA travaille sur ce PC"/>
+      <TextBlock Grid.Column="1" Margin="12,0,12,0" VerticalAlignment="Center" Foreground="#F4ECFF" FontSize="12" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" x:Name="Label" Text="L'IA travaille sur ce PC"/>
       <Button x:Name="Stop" Grid.Column="2" VerticalAlignment="Center" Foreground="White" FontSize="12" FontWeight="Bold" BorderThickness="0" Padding="12,8,12,8" Cursor="Hand" Content="Arr&#234;ter le travail">
         <Button.Template>
           <ControlTemplate TargetType="Button">
@@ -192,25 +189,50 @@ $dock.add_SourceInitialized({
   $dockX = [int]($work.Left + ($work.Width - $dockW) / 2)
   $dockY = [int]($work.Bottom - $dockH - (34 * $scale))
   [void][ZaalisOverlayNative]::SetWindowPos($source.Handle, [IntPtr]::Zero, $dockX, $dockY, $dockW, $dockH, 0x14)
+  try { [ZaalisOverlayNative]::HideFromCapture($source.Handle, $build) } catch {}
 })
 $dock.FindName('Stop').add_Click({
   try {
     $uri = "http://127.0.0.1:$($env:ZAALIS_OVERLAY_PORT)/api/automation/stop-bridge"
-    Invoke-RestMethod -Method Post -Uri $uri -Headers @{ 'x-zaalis-computer' = $env:ZAALIS_OVERLAY_SECRET } -TimeoutSec 5 | Out-Null
-  } catch {}
-  $app.Shutdown()
+    Invoke-RestMethod -Method Post -Uri $uri -Headers @{ 'x-zaalis-computer' = $env:ZAALIS_OVERLAY_SECRET } -TimeoutSec 8 | Out-Null
+    $app.Shutdown()
+  } catch {
+    # The AI may still be working: the button stays until the stop is done.
+    $dock.FindName('Label').Text = 'Arr' + [char]0xEA + 't sans r' + [char]0xE9 + 'ponse, recliquez'
+  }
 })
+# Zaalis closed or crashed: the frame does not stay on the screen without it.
+$parent = $null
+try { $parent = Get-Process -Id ([int]$env:ZAALIS_OVERLAY_PARENT) } catch {}
+$watch = New-Object Windows.Threading.DispatcherTimer
+$watch.Interval = [TimeSpan]::FromSeconds(2)
+$watch.add_Tick({ if ($null -eq $parent -or $parent.HasExited) { $app.Shutdown() } })
+$watch.Start()
 
 foreach ($overlay in $overlays) { $overlay.Show() }
 $dock.Show()
 $app.Run() | Out-Null
 `;
-  overlayProcess = spawn('powershell.exe', ['-NoProfile', '-Sta', '-ExecutionPolicy', 'Bypass', '-Command', script], {
+
+let overlayProcess = null;
+
+// Overlay d'activité du contrôle de bureau : un cadre violet animé autour de
+// chaque écran et la barre de contrôle, sans la brume des éditions macOS et
+// Linux (ses halos formaient un cercle visible en haut à gauche).  C'est un
+// processus WPF séparé et traversant (WS_EX_TRANSPARENT), donc il ne modifie
+// jamais le chemin d'entrée réel utilisé par le pont de contrôle.
+//
+// La barre du bas porte le bouton « Arrêter le travail » : elle est, elle,
+// cliquable, et appelle /api/automation/stop-bridge avec le secret tiré au
+// lancement du serveur — jamais avec la session de l'utilisateur.
+function startOverlay({ port, secret }) {
+  if (overlayProcess && overlayProcess.exitCode == null) return { ok: true, pid: overlayProcess.pid };
+  overlayProcess = spawn('powershell.exe', ['-NoProfile', '-Sta', '-ExecutionPolicy', 'Bypass', '-Command', OVERLAY_SCRIPT], {
     stdio: 'ignore', windowsHide: true,
-    env: { ...process.env, ZAALIS_OVERLAY_PORT: String(port), ZAALIS_OVERLAY_SECRET: String(secret) },
+    env: { ...process.env, ZAALIS_OVERLAY_PORT: String(port), ZAALIS_OVERLAY_SECRET: String(secret), ZAALIS_OVERLAY_PARENT: String(process.pid) },
   });
-  overlayProcess.once('exit', () => { overlayProcess = null; });
-  overlayProcess.once('error', () => { overlayProcess = null; });
+  const started = overlayProcess, over = () => { if (overlayProcess === started) overlayProcess = null; };
+  started.once('exit', over); started.once('error', over);
   return { ok: true, pid: overlayProcess.pid };
 }
 
@@ -282,10 +304,62 @@ public static class ZaalisInput {
     record.Data.Key.Vk = vk; record.Data.Key.Scan = scan; record.Data.Key.Flags = flags;
     return record;
   }
+  // Windows takes nothing while the session is locked or a UAC question is
+  // up: said as such instead of reporting a gesture that never happened.
   static void Flush(List<ZaalisInputRecord> batch) {
     if (batch.Count == 0) return;
-    SendInput((uint)batch.Count, batch.ToArray(), Marshal.SizeOf(typeof(ZaalisInputRecord)));
+    uint sent = SendInput((uint)batch.Count, batch.ToArray(), Marshal.SizeOf(typeof(ZaalisInputRecord)));
     batch.Clear();
+    if (sent == 0) throw new InvalidOperationException("desktop-locked");
+  }
+  [DllImport("user32.dll")] static extern short GetAsyncKeyState(int vk);
+  // Lifts every mouse button and key still down, after a gesture was cut.
+  public static int ReleaseAll() {
+    int lifted = 0;
+    uint[] up = new uint[] { 0x04, 0x10, 0, 0x40 };
+    for (int b = 0; b < 4; b++) {
+      if (up[b] != 0 && (GetAsyncKeyState(b == 3 ? 4 : b + 1) & 0x8000) != 0) { mouse_event(up[b], 0, 0, 0, UIntPtr.Zero); lifted++; }
+    }
+    List<ZaalisInputRecord> batch = new List<ZaalisInputRecord>();
+    for (int vk = 0x08; vk < 0xFF; vk++) {
+      if ((GetAsyncKeyState(vk) & 0x8000) != 0) batch.Add(KeyRecord((ushort)vk, 0, Extended((ushort)vk) | 2));
+    }
+    lifted += batch.Count;
+    Flush(batch);
+    return lifted;
+  }
+  [StructLayout(LayoutKind.Sequential)] struct ScreenPoint { public int X; public int Y; }
+  [DllImport("user32.dll")] static extern IntPtr WindowFromPoint(ScreenPoint point);
+  public static uint ProcessAt(int x, int y) {
+    ScreenPoint point = new ScreenPoint(); point.X = x; point.Y = y;
+    uint pid = 0;
+    GetWindowThreadProcessId(WindowFromPoint(point), out pid);
+    return pid;
+  }
+  [DllImport("kernel32.dll")] static extern IntPtr OpenProcess(uint access, bool inherit, uint pid);
+  [DllImport("kernel32.dll")] static extern bool CloseHandle(IntPtr handle);
+  [DllImport("advapi32.dll")] static extern bool OpenProcessToken(IntPtr process, uint access, out IntPtr token);
+  [DllImport("advapi32.dll")] static extern bool GetTokenInformation(IntPtr token, int what, out int value, int size, out int needed);
+  // 1: runs as administrator, 0: does not, -1: Windows would not say.
+  static int Elevated(uint pid) {
+    IntPtr process = OpenProcess(0x1000, false, pid);
+    if (process == IntPtr.Zero) return -1;
+    try {
+      IntPtr token;
+      if (!OpenProcessToken(process, 8, out token)) return -1;
+      try { int value, needed; return GetTokenInformation(token, 20, out value, 4, out needed) ? (value != 0 ? 1 : 0) : -1; }
+      finally { CloseHandle(token); }
+    } finally { CloseHandle(process); }
+  }
+  // Windows silently drops what a normal program sends to the window of an
+  // administrator one. Only a certain answer counts.
+  public static bool Unreachable(uint pid) {
+    return pid != 0 && Elevated(pid) == 1 && Elevated((uint)System.Diagnostics.Process.GetCurrentProcess().Id) == 0;
+  }
+  public static bool ForegroundUnreachable() {
+    uint pid = 0;
+    GetWindowThreadProcessId(GetForegroundWindow(), out pid);
+    return Unreachable(pid);
   }
   // Navigation keys live on the extended part of the keyboard: without the
   // flag, some applications read the arrows as the numeric keypad.
@@ -384,7 +458,12 @@ public static class ZaalisInput {
 try { [void][ZaalisInput]::SetProcessDpiAwareness(2) } catch { try { [void][ZaalisInput]::SetProcessDPIAware() } catch {} }
 Add-Type -AssemblyName System.Drawing
 Add-Type -AssemblyName System.Windows.Forms
-$a = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($env:ZAALIS_COMPUTER_ACTION)) | ConvertFrom-Json
+# A long text does not fit in an environment variable: it comes in a file.
+$payload = $env:ZAALIS_COMPUTER_ACTION
+if ($env:ZAALIS_COMPUTER_ACTION_FILE) { $payload = [IO.File]::ReadAllText($env:ZAALIS_COMPUTER_ACTION_FILE) }
+$a = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($payload)) | ConvertFrom-Json
+$script:StopBar = [uint32]0
+if ($env:ZAALIS_OVERLAY_PID) { $script:StopBar = [uint32]$env:ZAALIS_OVERLAY_PID }
 # Inside a batch, a step's result ends that step only: it is handed back to
 # the batch loop instead of ending the process.
 $script:Batching = $false
@@ -439,7 +518,7 @@ function Capture($bounds, $maxDimension) {
   $b = ClampBounds $bounds
   $bmp = New-Object Drawing.Bitmap -ArgumentList @([int]$b.width, [int]$b.height)
   $g = [Drawing.Graphics]::FromImage($bmp)
-  $g.CopyFromScreen([int]$b.x, [int]$b.y, 0, 0, $bmp.Size)
+  try { $g.CopyFromScreen([int]$b.x, [int]$b.y, 0, 0, $bmp.Size) } catch { throw 'desktop-locked' }
   $g.Dispose()
   # A 4K screenshot costs a fortune in tokens for detail no model can use.
   # Downscale past maxDimension; the caller converts click coordinates back to
@@ -604,6 +683,22 @@ function GuardFocus {
   try { Ui; $name = SensitiveName ([System.Windows.Automation.AutomationElement]::FocusedElement) ([string]$a.guard) } catch {}
   if ($name) { Result @{ok=$false;error='sensitive-target';target=$name} }
 }
+# Moves the pointer, or says why nothing under it can be reached.
+function PointAt($x, $y) {
+  $px = [int]$x; $py = [int]$y
+  $under = [uint32]0
+  try { $under = [ZaalisInput]::ProcessAt($px, $py) } catch {}
+  if ($script:StopBar -ne 0 -and $under -eq $script:StopBar) { Result @{ok=$false;error='stop-button'} }
+  $refused = $false
+  try { $refused = [ZaalisInput]::Unreachable($under) } catch {}
+  if ($refused) { Result @{ok=$false;error='elevated-window'} }
+  if (-not [ZaalisInput]::SetCursorPos($px, $py)) { Result @{ok=$false;error='desktop-locked'} }
+}
+function KeysReach {
+  $refused = $false
+  try { $refused = [ZaalisInput]::ForegroundUnreachable() } catch {}
+  if ($refused) { Result @{ok=$false;error='elevated-window'} }
+}
 function ModifierKeys($names) {
   $keys = New-Object 'System.Collections.Generic.List[uint16]'
   foreach ($m in @($names)) {
@@ -747,7 +842,8 @@ if ($a.action -eq 'activate_app' -or $a.action -eq 'open_terminal') {
     $key = ($p -replace '\.exe$','').ToLower()
     if ($known.ContainsKey($key) -and (Test-Path $known[$key])) { $p = $known[$key] }
     try { Start-Process -FilePath $p }
-    catch { Start-Process -FilePath (Join-Path $env:WINDIR 'System32\cmd.exe') -ArgumentList @('/c','start','',$p) -WindowStyle Hidden }
+    # Only for the names above: a path from the model never reaches cmd.
+    catch { if (-not $isKnown -and $a.action -ne 'open_terminal') { throw }; Start-Process -FilePath (Join-Path $env:WINDIR 'System32\cmd.exe') -ArgumentList @('/c','start','',$p) -WindowStyle Hidden }
     $resolved = $p
   } else {
     $found = StartApp $p
@@ -760,14 +856,14 @@ if ($a.action -eq 'activate_app' -or $a.action -eq 'open_terminal') {
   Result @{ok=$true;launched=$true;resolved=$resolved;application=(ActiveTitle)}
 }
 if ($a.action -eq 'move') {
-  [void][ZaalisInput]::SetCursorPos([int]$a.x,[int]$a.y)
+  PointAt $a.x $a.y
   Result @{ok=$true}
 }
 if ($a.action -eq 'click' -or $a.action -eq 'double_click' -or $a.action -eq 'triple_click') {
   GuardPoint $a.x $a.y
   $flags = MouseFlags ([string]$a.button)
   $mods = (ModifierKeys $a.modifiers).ToArray()
-  [void][ZaalisInput]::SetCursorPos([int]$a.x,[int]$a.y)
+  PointAt $a.x $a.y
   Start-Sleep -Milliseconds 40
   [ZaalisInput]::Press($mods, $false)
   $count = 1
@@ -785,7 +881,7 @@ if ($a.action -eq 'drag') {
   $steps = 16
   $pause = 25
   if ($a.duration) { $pause = [Math]::Max(5, [int]([double]$a.duration * 1000 / $steps)) }
-  [void][ZaalisInput]::SetCursorPos([int]$a.x,[int]$a.y)
+  PointAt $a.x $a.y
   Start-Sleep -Milliseconds 60
   [ZaalisInput]::mouse_event(0x02,0,0,0,[UIntPtr]::Zero)
   for ($i = 1; $i -le $steps; $i++) {
@@ -797,20 +893,23 @@ if ($a.action -eq 'drag') {
   Result @{ok=$true}
 }
 if ($a.action -eq 'scroll') {
-  if ($null -ne $a.x -and $null -ne $a.y) { [void][ZaalisInput]::SetCursorPos([int]$a.x,[int]$a.y); Start-Sleep -Milliseconds 40 }
+  if ($null -ne $a.x -and $null -ne $a.y) { PointAt $a.x $a.y; Start-Sleep -Milliseconds 40 }
   # dy > 0 goes down the page, dx > 0 to the right: the wheel's own sign is
   # the opposite for vertical scrolling.
   if ([int]$a.dy -ne 0) { [ZaalisInput]::Wheel((0 - [int]$a.dy), $false) }
   if ([int]$a.dx -ne 0) { [ZaalisInput]::Wheel([int]$a.dx, $true) }
   Result @{ok=$true}
 }
+if ($a.action -eq 'release') { Result @{ok=$true;lifted=[ZaalisInput]::ReleaseAll()} }
 if ($a.action -eq 'type') {
+  KeysReach
   # Never type into a password field, whatever the text.
   if (FocusIsPassword) { Result @{ok=$false;error='password-field'} }
   $typed = [ZaalisInput]::TypeText([string]$a.text)
   Result @{ok=$true;typed=$typed}
 }
 if ($a.action -eq 'key' -or $a.action -eq 'hold_key') {
+  KeysReach
   $k = ([string]$a.key).ToLower()
   $userMods = ModifierKeys $a.modifiers
   $mods = ModifierKeys $a.modifiers
@@ -843,7 +942,7 @@ if ($a.action -eq 'key' -or $a.action -eq 'hold_key') {
 if ($a.action -eq 'mouse_down' -or $a.action -eq 'mouse_up') {
   if ($null -ne $a.x -and $null -ne $a.y) {
     if ($a.action -eq 'mouse_up') { GuardPoint $a.x $a.y }
-    [void][ZaalisInput]::SetCursorPos([int]$a.x,[int]$a.y)
+    PointAt $a.x $a.y
     Start-Sleep -Milliseconds 40
   }
   $flags = MouseFlags ([string]$a.button)
@@ -946,7 +1045,7 @@ if ($a.action -eq 'batch') {
       Start-Sleep -Milliseconds ([Math]::Max(50, [Math]::Min(10000, $ms)))
       $script:StepResult = @{ok=$true}
     } else {
-      try { Dispatch } catch { if ($null -eq $script:StepResult) { $script:StepResult = @{ok=$false;error=('' + $_.Exception.Message)} } }
+      try { Dispatch } catch { if ($null -eq $script:StepResult) { $script:StepResult = @{ok=$false;error=('' + $_.Exception.GetBaseException().Message)} } }
     }
     $r = $script:StepResult
     if ($null -eq $r) { $r = @{ok=$false;error='no-result'} }
@@ -958,7 +1057,9 @@ if ($a.action -eq 'batch') {
   $script:Batching = $false
   Result @{ok=$okAll;steps=$outcomes}
 }
-Dispatch
+$failure = $null
+try { Dispatch } catch { $failure = $_.Exception.GetBaseException() }
+if ($failure) { Result @{ok=$false;error=('' + $failure.Message)} }
 `;
 
 let bridgeFile = null;
@@ -996,21 +1097,29 @@ function timeoutFor(action) {
   return Math.min(85000, 25000 + seconds(action) * 1000);
 }
 
-function call(action, overlayConfig) {
+function call(action, overlayConfig, { signal } = {}) {
   if (process.platform !== 'win32') return Promise.resolve({ ok: false, error: 'unsupported-platform' });
   if (action && action.action === 'overlay_start') return Promise.resolve(startOverlay(overlayConfig || {}));
   if (action && action.action === 'overlay_stop') { stopOverlay(); return Promise.resolve({ ok: true }); }
   const payload = Buffer.from(JSON.stringify(action || {}), 'utf8').toString('base64');
   let file;
   try { file = bridgeScriptFile(); } catch (error) { return Promise.resolve({ ok: false, error: `windows-computer-script: ${error.message}` }); }
-  const timeout = timeoutFor(action);
+  const timeout = timeoutFor(action), env = { ...process.env, ZAALIS_OVERLAY_PID: overlayProcess?.pid ? String(overlayProcess.pid) : '' };
+  let long = '';
+  // Windows refuses an environment variable over 32 767 characters.
+  if (payload.length > 30000) {
+    long = path.join(os.tmpdir(), `zaalis-computer-${crypto.randomBytes(8).toString('hex')}.txt`);
+    try { fs.writeFileSync(long, payload, { mode: 0o600, flag: 'wx' }); } catch (error) { return Promise.resolve({ ok: false, error: `windows-computer-script: ${error.message}` }); }
+    env.ZAALIS_COMPUTER_ACTION_FILE = long;
+  } else env.ZAALIS_COMPUTER_ACTION = payload;
   return new Promise((resolve) => {
     execFile('powershell.exe', ['-NoProfile', '-Sta', '-ExecutionPolicy', 'Bypass', '-File', file], {
-      env: { ...process.env, ZAALIS_COMPUTER_ACTION: payload },
-      timeout, maxBuffer: 32 * 1024 * 1024, windowsHide: true,
+      env, signal, timeout, maxBuffer: 32 * 1024 * 1024, windowsHide: true,
     }, (error, stdout, stderr) => {
+      if (long) fs.rm(long, { force: true }, () => {});
+      if (error && signal?.aborted) return resolve({ ok: false, error: 'stopped', interrupted: true });
       // A timeout kills PowerShell: say so, instead of the whole command line Node puts in its message.
-      if (error && error.killed) return resolve({ ok: false, error: `timeout: the desktop did not answer within ${Math.round(timeout / 1000)} s; inspect again before retrying` });
+      if (error && error.killed) return resolve({ ok: false, error: `timeout: the desktop did not answer within ${Math.round(timeout / 1000)} s; inspect again before retrying`, interrupted: true });
       if (error) return resolve({ ok: false, error: (stderr || error.message || 'windows-computer-failed').slice(0, 1000) });
       try { resolve(JSON.parse(String(stdout || '').trim())); }
       catch { resolve({ ok: false, error: 'windows-computer-invalid-response' }); }
@@ -1022,7 +1131,7 @@ function call(action, overlayConfig) {
 // secret d'arrêt une seule fois, et obtient un gestionnaire d'action utilisable
 // tel quel par AutomationManager.
 function createWindowsComputerAction({ port, secret }) {
-  return function windowsComputerAction(action) { return call(action, { port, secret }); };
+  return function windowsComputerAction(action, options) { return call(action, { port, secret }, options); };
 }
 
-module.exports = { call, createWindowsComputerAction, timeoutFor, BRIDGE_SCRIPT };
+module.exports = { call, createWindowsComputerAction, timeoutFor, BRIDGE_SCRIPT, OVERLAY_SCRIPT };

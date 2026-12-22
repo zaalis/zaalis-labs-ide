@@ -48,6 +48,11 @@ pub struct AccessRequest {
     /// another network. The French marks in `target` stay as a second signal.
     #[serde(default)]
     pub networked: bool,
+    /// What the user must read before answering (the text about to be typed,
+    /// where a click lands). Shown in the question only: rules and remembered
+    /// answers go by `target`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
 }
 
 impl AccessRequest {
@@ -59,11 +64,17 @@ impl AccessRequest {
             target: None,
             sensitive: false,
             networked: false,
+            detail: None,
         }
     }
 
     pub fn with_target(mut self, target: impl Into<String>) -> Self {
         self.target = Some(target.into());
+        self
+    }
+
+    pub fn with_detail(mut self, detail: impl Into<String>) -> Self {
+        self.detail = Some(detail.into()).filter(|detail| !detail.is_empty());
         self
     }
 
@@ -275,7 +286,11 @@ impl Guard {
             }
         };
 
-        let decision = self.decide(request, permissions, &analysis);
+        let mut decision = self.decide(request, permissions, &analysis);
+        if let (Decision::Ask { summary, .. }, Some(detail)) = (&mut decision, &request.detail) {
+            summary.push_str(" — ");
+            summary.push_str(detail);
+        }
         let entry = AuditEntry {
             ts_ms: now_ms,
             agent_id: request.agent_id.clone(),

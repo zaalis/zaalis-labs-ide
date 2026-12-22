@@ -371,25 +371,39 @@ mon=Gdk.Display.get_default().get_primary_monitor()
 area=mon.get_workarea() if mon else None
 if area: dock.move(area.x+max(0,(area.width-320)//2), area.y+area.height-58-34)
 else: dock.move(max(0,(screen.get_width()-320)//2), screen.get_height()-58-34)
+parent=os.getppid()
 def tick():
+ # Zaalis closed or crashed: the frame does not stay on the screen without it.
+ if os.getppid()!=parent: Gtk.main_quit(); return False
  box.queue_draw(); pulse.queue_draw(); return True
 GLib.timeout_add(40,tick)
 def stop(*args): Gtk.main_quit(); return False
 def clicked(*args):
  try:
   req=urllib.request.Request('http://127.0.0.1:'+os.environ['ZAALIS_OVERLAY_PORT']+'/api/automation/stop-bridge',method='POST',headers={'x-zaalis-computer':os.environ['ZAALIS_OVERLAY_SECRET']})
-  urllib.request.urlopen(req,timeout=5).read()
- except Exception: pass
+  urllib.request.urlopen(req,timeout=8).read()
+ except Exception:
+  # The AI may still be working: the button stays until the stop is done.
+  label.set_text('Arrêt sans réponse, recliquez'); return
  stop()
 button.connect('clicked',clicked); signal.signal(signal.SIGTERM,lambda *a: GLib.idle_add(stop)); Gtk.main()
 `;
     overlayProcess = spawn('python3', ['-c', script], { stdio: 'ignore', env: { ...process.env, ZAALIS_OVERLAY_PORT: String(port), ZAALIS_OVERLAY_SECRET: secret, ZAALIS_OVERLAY_STATE: overlayState } });
-    overlayProcess.once('exit', () => { overlayProcess = null; safeUnlink(overlayState); overlayState = ''; });
-    overlayProcess.once('error', () => { overlayProcess = null; });
+    const started = overlayProcess, state = overlayState;
+    const over = () => { safeUnlink(state); if (overlayProcess === started) { overlayProcess = null; overlayState = ''; } };
+    started.once('exit', over); started.once('error', over);
     return { ok: true, pid: overlayProcess.pid };
   }
 
-  return async function linuxComputerAction(action) {
+  // Waits, unless the user stops the work first.
+  const pause = (ms, signal) => new Promise((resolve) => {
+    const done = () => { clearTimeout(timer); signal?.removeEventListener('abort', done); resolve({ ok: true }); };
+    const timer = setTimeout(done, ms);
+    signal?.addEventListener('abort', done, { once: true });
+    if (signal?.aborted) done();
+  });
+
+  return async function linuxComputerAction(action, { signal } = {}) {
     if (process.platform !== 'linux') return { ok: false, error: 'unsupported-platform' };
     if (action && action.action === 'overlay_start') return startOverlay();
     if (action && action.action === 'overlay_stop') { stopOverlay(); return { ok: true }; }
@@ -398,12 +412,13 @@ button.connect('clicked',clicked); signal.signal(signal.SIGTERM,lambda *a: GLib.
       // the first failure.
       const steps = [];
       for (const step of Array.isArray(action.actions) ? action.actions : []) {
+        if (signal?.aborted) return { ok: false, steps, error: 'stopped', interrupted: true };
         const outcome = step && step.action === 'wait'
-          ? await new Promise((resolve) => setTimeout(() => resolve({ ok: true }), Math.round(Math.min(10, Math.max(0.05, Number(step.seconds) || 1)) * 1000)))
-          : await linuxComputerAction(step);
+          ? await pause(Math.round(Math.min(10, Math.max(0.05, Number(step.seconds) || 1)) * 1000), signal)
+          : await linuxComputerAction(step, { signal });
         steps.push(outcome);
         if (!outcome || !outcome.ok) return { ok: false, steps };
-        await new Promise((resolve) => setTimeout(resolve, 60));
+        await pause(60, signal);
       }
       return { ok: true, steps };
     }
@@ -435,6 +450,12 @@ button.connect('clicked',clicked); signal.signal(signal.SIGTERM,lambda *a: GLib.
         return { ok: true, length: String(action.text).length };
       }
       if (!hasInput) throw new Error('xdotool-not-installed');
+      // Lifts whatever a cut gesture may have left down.
+      if (action.action === 'release') {
+        for (const button of ['1', '2', '3']) await run('xdotool', ['mouseup', button]).catch(() => {});
+        await run('xdotool', ['keyup', 'ctrl', 'alt', 'shift', 'super']).catch(() => {});
+        return { ok: true };
+      }
       if (action.action === 'cursor_position') {
         const where = parseGeometry(String(await run('xdotool', ['getmouselocation', '--shell'])));
         return { ok: true, x: where.x, y: where.y };
@@ -479,7 +500,7 @@ button.connect('clicked',clicked); signal.signal(signal.SIGTERM,lambda *a: GLib.
         const held = [...mods, key];
         try {
           await run('xdotool', ['keydown', ...held]);
-          await new Promise((resolve) => setTimeout(resolve, Math.round(Math.min(10, Math.max(0.05, Number(action.seconds) || 1)) * 1000)));
+          await pause(Math.round(Math.min(10, Math.max(0.05, Number(action.seconds) || 1)) * 1000), signal);
         } finally { await run('xdotool', ['keyup', ...held.reverse()]).catch(() => {}); }
         return { ok: true };
       }
@@ -487,7 +508,7 @@ button.connect('clicked',clicked); signal.signal(signal.SIGTERM,lambda *a: GLib.
         await run('xdotool', ['mousemove', '--sync', String(Math.round(action.x)), String(Math.round(action.y)), 'mousedown', '1']);
         try {
           const steps = Math.max(6, Math.round((action.duration || 0.5) * 60));
-          for (let i = 1; i <= steps; i++) {
+          for (let i = 1; i <= steps && !signal?.aborted; i++) {
             const t = i / steps;
             await run('xdotool', ['mousemove', '--sync', String(Math.round(action.x + (action.to_x - action.x) * t)), String(Math.round(action.y + (action.to_y - action.y) * t))]);
           }

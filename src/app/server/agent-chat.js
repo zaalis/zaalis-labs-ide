@@ -157,7 +157,9 @@ async function rustAgentHttp(req, res, next) {
     }
     if (body.computerControl === true) {
       if (req.isMobile) return res.status(403).json({ error: 'Action indisponible en mode mobile.' });
-      computerSession = await automationManager.start({ userId: req.user.id, permissionMode: body.permissionMode || 'supervised' });
+      computerSession = await automationManager.start({ userId: req.user.id, permissionMode: body.permissionMode || 'supervised',
+        // « Arrêter le travail » stops the whole turn, not only the mouse.
+        onStop: () => controller.abort() });
       computerToken = computerConfig.computerToken || '';
       if (computerToken) computerRuns.set(computerToken, { session: computerSession, userId: req.user.id });
     }

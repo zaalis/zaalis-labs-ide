@@ -107,6 +107,45 @@ fn computer_schema() -> Value {
     json!({"type":"object","properties":properties,"required":["action"],"additionalProperties":false})
 }
 
+/// A gesture in words, for the user who must accept it: what is typed, which
+/// keys, where. Control and invisible characters are written out.
+fn describe(input: &Value) -> String {
+    let text = |key: &str| input.get(key).and_then(Value::as_str).unwrap_or_default();
+    let quoted = |key: &str| {
+        let value = text(key);
+        let mut shown: String = value.chars().take(400).flat_map(|c| {
+            let hidden = c.is_control() || matches!(c, '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{2069}' | '\u{feff}');
+            if hidden { c.escape_default().collect::<String>() } else { c.to_string() }.chars().collect::<Vec<_>>()
+        }).collect();
+        let rest = value.chars().count().saturating_sub(400);
+        if rest > 0 { shown.push_str(&format!("… (+{rest} caractères)")); }
+        format!("« {shown} »")
+    };
+    let at = |x: &str, y: &str| match (input.get(x).and_then(Value::as_f64), input.get(y).and_then(Value::as_f64)) {
+        (Some(x), Some(y)) => format!("({x:.0}, {y:.0})"),
+        _ => String::new(),
+    };
+    let chord = || {
+        let mut keys: Vec<&str> = input.get("modifiers").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str).collect();
+        if !text("key").is_empty() { keys.push(text("key")); }
+        keys.join("+")
+    };
+    match text("action") {
+        "type" => format!("taper {}", quoted("text")),
+        "clipboard_write" => format!("copier {}", quoted("text")),
+        "clipboard_read" => "lire le texte copié".into(),
+        "key" => format!("touches {}", chord()),
+        "hold_key" => format!("maintenir {}", chord()),
+        "activate_app" => format!("ouvrir {}", quoted("path")),
+        name @ ("click" | "double_click" | "triple_click" | "mouse_down" | "mouse_up" | "move" | "scroll") => [name.replace('_', " "), chord(), text("button").to_owned(), at("x", "y")]
+            .into_iter().filter(|part| !part.is_empty()).collect::<Vec<_>>().join(" "),
+        "drag" => format!("glisser de {} à {}", at("x", "y"), at("to_x", "to_y")),
+        "batch" => input.get("actions").and_then(Value::as_array).into_iter().flatten().enumerate()
+            .map(|(index, step)| format!("{}. {}", index + 1, describe(step))).collect::<Vec<_>>().join(" ; "),
+        other => other.to_owned(),
+    }
+}
+
 #[async_trait]
 impl Tool for ComputerTool {
     fn definition(&self) -> ToolDefinition {
@@ -136,6 +175,7 @@ impl Tool for ComputerTool {
         Ok(
             AccessRequest::new(context.agent_id.clone(), "computer", AccessKind::Computer)
                 .with_target(action)
+                .with_detail(describe(input))
                 .sensitive(sensitive),
         )
     }
@@ -224,6 +264,22 @@ mod tests {
         assert!(step_actions.iter().any(|value| value == "click"));
         assert!(!step_actions.iter().any(|value| value == "batch" || value == "inspect"));
         assert!(step["properties"].get("target").is_none());
+    }
+
+    #[test]
+    fn the_question_says_what_will_be_typed_and_where() {
+        let ask = |input: Value| {
+            let permissions = PermissionSet::new(PermissionMode::Supervised);
+            let access = tool().access(&input, &context()).unwrap();
+            match zaalis_guard::Guard::new().evaluate(&access, &permissions, 0).decision {
+                zaalis_core::Decision::Ask { summary, .. } => summary,
+                other => panic!("{other:?}"),
+            }
+        };
+        assert!(ask(json!({"action":"type","text":"del *\n\u{202e}x"})).contains("taper « del *\\n\\u{202e}x »"));
+        let batch = ask(json!({"action":"batch","actions":[{"action":"click","x":10,"y":20.4,"button":"right"},{"action":"key","key":"enter","modifiers":["ctrl"]}]}));
+        assert!(batch.contains("1. click right (10, 20) ; 2. touches ctrl+enter"), "{batch}");
+        assert!(ask(json!({"action":"type","text":"é".repeat(500)})).contains("(+100 caractères)"));
     }
 
     #[test]
