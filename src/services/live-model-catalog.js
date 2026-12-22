@@ -134,8 +134,8 @@ function parseOllamaTags(html, name) {
 function createLiveCatalog({ fetchImpl = (...args) => fetch(...args), now = Date.now } = {}) {
   const cache = new Map();
 
-  async function request(url, as = 'json') {
-    const res = await fetchImpl(url, { headers: UA, signal: AbortSignal.timeout(15000) });
+  async function request(url, as = 'json', token = '') {
+    const res = await fetchImpl(url, { headers: token ? { ...UA, Authorization: `Bearer ${token}` } : UA, signal: AbortSignal.timeout(15000) });
     if (!res.ok) {
       const error = new Error(`${new URL(url).host} a répondu HTTP ${res.status}`);
       error.status = res.status;
@@ -165,13 +165,18 @@ function createLiveCatalog({ fetchImpl = (...args) => fetch(...args), now = Date
     }
   }
 
-  async function ggufFiles(repo, { force = false } = {}) {
+  // The files of a repository. With a key (private or reserved repository) the
+  // answer is that account's own: it never enters the shared cache.
+  async function siblings(repo, { force = false, token = '' } = {}) {
     if (!REPO_RE.test(String(repo || ''))) throw Object.assign(new Error('Dépôt Hugging Face invalide.'), { status: 400 });
-    const { value } = await cached(`files:${repo}`, async () => {
-      const data = await request(`${HF}/api/models/${repo}?blobs=true`);
-      return quantGroups(data.siblings);
-    }, force);
-    return value;
+    const load = async (key) => (await request(`${HF}/api/models/${repo}?blobs=true`, 'json', key)).siblings || [];
+    try { return (await cached(`files:${repo}`, () => load(''), force)).value; }
+    catch (error) { if (token && [401, 403, 404].includes(error.status)) return load(token); throw error; }
+  }
+  async function ggufFiles(repo, options) { return quantGroups(await siblings(repo, options)); }
+  // file -> { size, sha256 }, as announced by the site.
+  async function fileFacts(repo, options) {
+    return new Map((await siblings(repo, options)).map((item) => [item.rfilename, { size: item.lfs?.size || item.size || 0, sha256: /^[0-9a-f]{64}$/i.test(item.lfs?.sha256 || '') ? item.lfs.sha256 : '' }]));
   }
 
   async function loadGguf() {
@@ -244,7 +249,7 @@ function createLiveCatalog({ fetchImpl = (...args) => fetch(...args), now = Date
     return value;
   }
 
-  return { gguf, ollama, ollamaTags, ggufFiles };
+  return { gguf, ollama, ollamaTags, ggufFiles, fileFacts };
 }
 
 module.exports = { createLiveCatalog, quantGroups, recommendQuant, splitParts, isContinuationPart, parseOllamaLibrary, parseOllamaTags };

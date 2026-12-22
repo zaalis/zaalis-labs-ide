@@ -12,7 +12,7 @@ const { githubIntegration, rustAgentBridge } = require('./services');
 const { sharedConfigForUser } = require('./shared-config');
 const { compatEndpointsFor, providerBinding } = require('./providers');
 const { agentMcpServersFor } = require('./mcp-routes');
-const { ENGINE_PORT } = require('./gguf-engine');
+const gguf = require('./gguf-engine'); // read live: the port is chosen at each start
 const { browserToolConfig, stableComputerConfig, stableWorkspaceConfig } = require('./agent-tools');
 
 async function swarmSessionOptions(req, githubReadOnly = false) {
@@ -23,7 +23,7 @@ async function swarmSessionOptions(req, githubReadOnly = false) {
       githubReadOnly,
       ...(githubReadOnly || req.isMobile || req.isTunnel ? {} : { githubToken: githubIntegration.token(req.user.id) || undefined }),
       ollamaUrl: sharedConfigForUser(req.user).ollamaUrl,
-      ggufUrl: `http://127.0.0.1:${ENGINE_PORT}`,
+      ggufUrl: `http://127.0.0.1:${gguf.enginePort}`,
       compatEndpoints: compatEndpointsFor(req.user),
       ...browserToolConfig(req),
       ...stableWorkspaceConfig(req),

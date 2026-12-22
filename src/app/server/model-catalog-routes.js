@@ -4,10 +4,12 @@
 // Ollama and Hugging Face catalogues.
 
 const os = require('os');
+const compatProviders = require('../../accounts/compat-providers');
 const { createLiveCatalog, recommendQuant } = require('../../services/live-model-catalog');
 
 const { app } = require('./environment');
 const { sharedConfigForUser } = require('./shared-config');
+const { compatKey } = require('./providers');
 
 // GET /api/ollama-models?url=...  -> { models: [names] }
 app.get('/api/ollama-models', async (req, res) => {
@@ -22,6 +24,30 @@ app.get('/api/ollama-models', async (req, res) => {
   } catch (err) {
     res.status(500).json({ error: err.message });
   }
+});
+
+// GET /api/ollama-pull?name=...&url=...  -> Ollama's own progress (NDJSON).
+// Leaving cancels: Ollama keeps what it has and resumes the next time.
+app.get('/api/ollama-pull', async (req, res) => {
+  const name = String(req.query.name || '').trim();
+  const configured = sharedConfigForUser(req.user).ollamaUrl || 'http://127.0.0.1:11434';
+  const url = (req.isMobile ? configured : String(req.query.url || configured)).replace(/\/+$/, '');
+  if (!name) return res.status(400).json({ error: 'Nom de modèle requis.' });
+  res.setHeader('Content-Type', 'application/x-ndjson');
+  res.setHeader('Cache-Control', 'no-store');
+  const gone = new AbortController();
+  res.on('close', () => gone.abort());
+  try {
+    const r = await fetch(`${url}/api/pull`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name, stream: true }), signal: gone.signal });
+    if (!r.ok) {
+      const detail = await r.json().catch(() => ({}));
+      throw new Error(detail.error || `Ollama a répondu HTTP ${r.status}`);
+    }
+    for await (const chunk of /** @type {any} */ (r.body)) if (!res.write(chunk)) await new Promise((resolve) => { res.once('drain', () => resolve(undefined)); res.once('close', () => resolve(undefined)); });
+  } catch (err) {
+    if (!gone.signal.aborted) res.write(JSON.stringify({ error: err.cause ? 'Ollama ne répond pas : lancez-le, puis réessayez.' : err.message }) + '\n');
+  }
+  res.end();
 });
 
 // POST /api/ollama-delete  { name, url }  -> uninstall a model from Ollama
@@ -75,7 +101,7 @@ app.get('/api/hf-search', async (req, res) => {
 // Split models are one entry (all parts summed); vision projectors are left out.
 app.get('/api/hf-files', async (req, res) => {
   try {
-    const quants = await liveCatalog.ggufFiles(String(req.query.id || ''), { force: req.query.refresh === '1' });
+    const quants = await liveCatalog.ggufFiles(String(req.query.id || ''), { force: req.query.refresh === '1', token: compatKey(req.user, compatProviders.get('huggingface')) });
     const best = recommendQuant(quants);
     res.json({ quants: quants.map((q) => ({ ...q, recommended: q === best })) });
   } catch (err) {

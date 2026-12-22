@@ -5,14 +5,17 @@
 
 const fs = require('fs');
 const path = require('path');
-const { spawn } = require('child_process');
+const { execFile } = require('child_process');
 const platformRuntime = require('../../runtime/platform-runtime');
 const { ggufTemplateSupportsTools } = require('../../accounts/gguf-tools');
-const { splitParts, isContinuationPart } = require('../../services/live-model-catalog');
+const { download } = require('../../services/model-download');
+const { replaceDir } = require('../../services/replace-dir');
+const { splitParts } = require('../../services/live-model-catalog');
+const ggufProcess = require('../../runtime/gguf-process');
 
 const { DATA_DIR, app } = require('./environment');
 const { SHARED_CONFIG_DEFAULTS } = require('./shared-config');
-const { liveCatalog } = require('./model-catalog-routes');
+const { MODELS_DIR, deleteGgufModel, ensureDir, ggufModelPath, listGgufModels } = require('./gguf-downloads');
 
 // ---------------------------------------------------------------------------
 // LOCAL GGUF ENGINE (llama.cpp) — run GGUF models directly, NO Ollama needed.
@@ -21,32 +24,8 @@ const { liveCatalog } = require('./model-catalog-routes');
 // child process, and proxy chat to its OpenAI-compatible /v1/chat/completions.
 // This is exactly how LM Studio / Jan work, but fully self-contained.
 // ---------------------------------------------------------------------------
-const MODELS_DIR = path.join(DATA_DIR, 'models');   // installed *.gguf files
 const ENGINE_DIR = path.join(DATA_DIR, 'engine');   // extracted llama.cpp builds
 const LLAMA_TAG = 'b9690';                          // pinned llama.cpp release
-const ENGINE_PORT = 8091;
-function ggufModelPath(name) {
-  const value = String(name || '');
-  if (!value || path.basename(value) !== value || !value.toLowerCase().endsWith('.gguf')) throw new Error('Nom GGUF invalide.');
-  return path.join(MODELS_DIR, value);
-}
-
-function ensureDir(d) { try { fs.mkdirSync(d, { recursive: true }); } catch { /* the write that follows reports the error */ } }
-ensureDir(MODELS_DIR);
-
-// Installed models: a split model is listed once, under its first part, with the
-// total size. A set with a missing part cannot load and is not offered.
-function listGgufModels() {
-  ensureDir(MODELS_DIR);
-  const files = fs.readdirSync(MODELS_DIR).filter((f) => f.toLowerCase().endsWith('.gguf'));
-  const present = new Set(files);
-  return files.filter((f) => !isContinuationPart(f) && splitParts(f).every((part) => present.has(part))).map((name) => {
-    let size = 0;
-    for (const part of splitParts(name)) { try { size += fs.statSync(path.join(MODELS_DIR, part)).size; } catch { /* missing or unreadable: skipped */ } }
-    return { name, size };
-  });
-}
-
 // Detect the fastest engine variant available on this machine.
 let _gpuVariant = null;
 function detectEngineVariant() {
@@ -95,282 +74,149 @@ function findExeRecursive(dir, name) {
   return found;
 }
 
-function terminalGgufPullStatus(status) {
-  return status === 'success' || status === 'error' || status === 'canceled';
+// Runs a program without freezing the IDE while it works.
+const run = (file, args, cwd) => new Promise((resolve, reject) => {
+  execFile(file, args, { cwd, windowsHide: true, timeout: 600_000, maxBuffer: 16 * 1024 * 1024, env: platformRuntime.environment() }, (error) => (error ? reject(error) : resolve(undefined)));
+});
+// On Windows, the system's own tar reads zip files (Git's, often first on the
+// PATH, does not) and takes "C:\\path" for a host name: it is called by its full
+// path, inside the folder. PowerShell is the way out.
+async function extractArchive(archive, into) {
+  if (process.platform !== 'win32') {
+    return /\.(tar\.gz|tgz)$/i.test(archive) ? run('tar', ['-xzf', archive, '-C', into]) : run('unzip', ['-q', '-o', archive, '-d', into]);
+  }
+  const tar = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'tar.exe');
+  try { return await run(tar, ['-xf', path.basename(archive)], into); } catch { /* absent, or too old for zip files */ }
+  const quote = (text) => `'${text.replace(/'/g, "''")}'`;
+  return run('powershell', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-Command', `Expand-Archive -LiteralPath ${quote(archive)} -DestinationPath ${quote(into)} -Force`], into);
 }
 
-function ggufPullSnapshot(task) {
-  return {
-    id: task.id,
-    status: task.status,
-    name: task.name,
-    repo: task.repo,
-    file: task.file,
-    completed: task.completed || 0,
-    total: task.total || 0,
-    error: task.error || '',
-    startedAt: task.startedAt,
-    updatedAt: task.updatedAt,
-    doneAt: task.doneAt || 0,
-  };
+// The engine of `variant`, if it is whole. Older versions of the IDE could leave
+// the CUDA one without its libraries: it is then installed again.
+function installedEngine(variant) {
+  const dir = path.join(ENGINE_DIR, variant), exe = findExeRecursive(dir, platformRuntime.engineBinary());
+  if (!exe) return '';
+  if (variant === 'cuda' && !fs.existsSync(path.join(dir, COMPLETE)) && !fs.readdirSync(path.dirname(exe)).some((name) => /^cublas/i.test(name))
+    && !findExeRecursive(dir, 'cublas64_12.dll')) return '';
+  return exe;
 }
-
-// Stream a URL to a file; calls onProgress(received, total). Abortable.
-async function downloadTo(url, dest, onProgress, signal) {
-  const res = await fetch(url, { redirect: 'follow', signal });
-  if (res.status === 401 || res.status === 403) throw new Error('Modèle réservé : accepte ses conditions sur huggingface.co, ou choisis un autre dépôt.');
-  if (!res.ok || !res.body) throw new Error(`Téléchargement échoué (HTTP ${res.status})`);
-  const total = Number(res.headers.get('content-length')) || 0;
-  ensureDir(path.dirname(dest));
-  const out = fs.createWriteStream(dest);
-  let received = 0;
-  const reader = res.body.getReader();
+const COMPLETE = '.complete';
+const engineInstalls = new Map();
+// Downloads and unpacks the engine on first use, reporting through `onLog`.
+// Everything is prepared aside: it is either complete or not there.
+function ensureEngineBinary(wanted, onLog) {
+  const variant = platformRuntime.normalizeEngine(wanted, process.platform, detectEngineVariant());
+  const ready = installedEngine(variant);
+  if (ready) return Promise.resolve(platformRuntime.executable(ready));
+  let job = engineInstalls.get(variant);
+  if (!job) {
+    job = { listeners: new Set() };
+    engineInstalls.set(variant, job);
+    job.done = installEngine(variant, (step) => { for (const listener of job.listeners) listener(step); }).finally(() => engineInstalls.delete(variant));
+  }
+  if (onLog) job.listeners.add(onLog);
+  return job.done;
+}
+async function installEngine(variant, report) {
+  const target = path.join(ENGINE_DIR, variant), fresh = `${target}.new`, urls = engineAssetUrls(variant);
+  fs.rmSync(fresh, { recursive: true, force: true });
+  ensureDir(fresh);
   try {
-    for (;;) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      received += value.length;
-      if (!out.write(Buffer.from(value))) await new Promise((r) => out.once('drain', () => r()));
-      if (onProgress) onProgress(received, total);
+    for (const [index, url] of urls.entries()) {
+      const step = { part: index + 1, parts: urls.length };
+      const archive = path.join(ENGINE_DIR, path.basename(url)); // kept outside: a cut download is resumed
+      await download(url, archive, { magic: /\.zip$/i.test(url) ? 'PK' : '\x1f\x8b', onProgress: (done, total) => { if (total) report({ stage: 'engine', pct: Math.round((done / total) * 100), ...step }); } });
+      report({ stage: 'extract', pct: 100, ...step });
+      const inside = path.join(fresh, path.basename(url));
+      fs.renameSync(archive, inside);
+      await extractArchive(inside, fresh);
+      fs.rmSync(inside, { force: true });
     }
-  } finally {
-    await new Promise((r) => out.end(r));
-  }
-  // A connection cut short must never leave a truncated file marked as installed.
-  if (total && received < total) throw new Error('Téléchargement interrompu avant la fin.');
-}
-
-const ggufPullTasks = new Map();
-
-function sweepGgufPullTasks() {
-  const cutoff = Date.now() - 60 * 60 * 1000;
-  for (const [id, task] of ggufPullTasks) {
-    if (task.doneAt && task.doneAt < cutoff) ggufPullTasks.delete(id);
-  }
-}
-
-function startGgufPullTask({ repo, file, url }) {
-  sweepGgufPullTasks();
-  // A split model needs all of its parts; a direct URL points at a single file.
-  const parts = url || !repo || !file ? [] : splitParts(file);
-  const resolveUrl = (part) => `https://huggingface.co/${repo}/resolve/main/${part.split('/').map(encodeURIComponent).join('/')}?download=true`;
-  if (!url && repo && file) url = resolveUrl(parts[0]);
-  if (!url) throw new Error('url, ou repo+file requis');
-
-  let base = path.basename((parts[0] || file || url).split('?')[0]) || `model-${Date.now()}.gguf`;
-  if (!base.toLowerCase().endsWith('.gguf')) base += '.gguf';
-  const dest = path.join(MODELS_DIR, base);
-
-  for (const task of ggufPullTasks.values()) {
-    if (!terminalGgufPullStatus(task.status) && task.dest === dest) return task;
-  }
-
-  const ac = new AbortController();
-  const task = {
-    id: `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`,
-    repo,
-    file,
-    url,
-    name: base,
-    dest,
-    status: 'queued',
-    completed: 0,
-    total: 0,
-    error: '',
-    startedAt: Date.now(),
-    updatedAt: Date.now(),
-    doneAt: 0,
-    ac,
-  };
-  ggufPullTasks.set(task.id, task);
-
-  const downloads = parts.length > 1
-    ? parts.map((part) => ({ url: resolveUrl(part), dest: path.join(MODELS_DIR, path.basename(part)) }))
-    : [{ url, dest }];
-
-  task.promise = (async () => {
-    try {
-      ensureDir(MODELS_DIR);
-      let total = 0;
-      if (downloads.length > 1) {
-        try {
-          const quant = (await liveCatalog.ggufFiles(repo)).find((q) => q.file === parts[0]);
-          total = quant ? quant.size : 0;
-        } catch { /* unavailable: the previous state is kept */ }
-      }
-      let finished = 0;
-      task.status = 'downloading';
-      for (const item of downloads) {
-        if (fs.existsSync(item.dest)) {
-          finished += fs.statSync(item.dest).size;
-          task.completed = finished;
-          continue;
-        }
-        const tmp = item.dest + '.part';
-        try { fs.unlinkSync(tmp); } catch { /* already gone: nothing left to undo */ }
-        try {
-          await downloadTo(item.url, tmp, (rec, tot) => {
-            task.completed = finished + rec;
-            task.total = total || (downloads.length === 1 ? tot : 0) || task.total || 0;
-            task.updatedAt = Date.now();
-          }, ac.signal);
-          fs.renameSync(tmp, item.dest);
-        } finally {
-          try { fs.unlinkSync(tmp); } catch { /* already gone: nothing left to undo */ }
-        }
-        finished += fs.statSync(item.dest).size;
-        task.completed = finished;
-      }
-      task.total = finished;
-      task.status = 'success';
-    } catch (e) {
-      task.status = ac.signal.aborted ? 'canceled' : 'error';
-      task.error = ac.signal.aborted ? 'Téléchargement annulé.' : ((e && e.message) || String(e));
-    } finally {
-      task.updatedAt = Date.now();
-      task.doneAt = Date.now();
-    }
-  })();
-
-  return task;
-}
-
-// Extract a .zip. Tricky on Windows:
-//  - the SYSTEM tar (C:\Windows\System32\tar.exe = bsdtar) reads zip, but a bare
-//    "tar" may resolve to Git's GNU tar (no zip support), so we call it by full
-//    path. bsdtar also reads "C:\path" as host:path, so we cd into the folder
-//    and pass a relative name (no colon).
-//  - if that fails, fall back to PowerShell's Expand-Archive (always present).
-function extractZip(zipPath, destDir) {
-  ensureDir(destDir);
-  if (process.platform !== 'win32') return platformRuntime.extractPosix(zipPath, destDir);
-  const { execSync } = require('child_process');
-  const sysTar = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'tar.exe');
-  if (fs.existsSync(sysTar)) {
-    try {
-      execSync(`"${sysTar}" -xf "${path.basename(zipPath)}" -C .`, {
-        cwd: path.dirname(zipPath), timeout: 180000, windowsHide: true,
-      });
-      return;
-    } catch { /* fall through to PowerShell */ }
-  }
-  const q = (s) => s.replace(/'/g, "''");
-  const ps = `Expand-Archive -LiteralPath '${q(zipPath)}' -DestinationPath '${q(destDir)}' -Force`;
-  execSync(`powershell -NoProfile -ExecutionPolicy Bypass -Command "${ps}"`, { timeout: 300000, windowsHide: true });
-}
-
-// Ensure the engine binary for `variant` exists; returns the llama-server.exe path.
-// Downloads + extracts on first use, reporting progress via onLog({stage, pct}).
-const engineExePaths = {};
-async function ensureEngineBinary(variant, onLog) {
-  variant = platformRuntime.normalizeEngine(variant, process.platform, detectEngineVariant());
-  if (engineExePaths[variant] && fs.existsSync(engineExePaths[variant])) return platformRuntime.executable(engineExePaths[variant]);
-  const vdir = path.join(ENGINE_DIR, variant);
-  let exe = findExeRecursive(vdir, platformRuntime.engineBinary());
-  if (exe) { engineExePaths[variant] = exe; return platformRuntime.executable(exe); }
-  ensureDir(vdir);
-  const urls = engineAssetUrls(variant);
-  for (let i = 0; i < urls.length; i++) {
-    const url = urls[i];
-    const zip = path.join(vdir, path.basename(url));
-    if (onLog) onLog({ stage: 'engine', pct: 0, part: i + 1, parts: urls.length });
-    await downloadTo(url, zip, (rec, tot) => {
-      if (onLog && tot) onLog({ stage: 'engine', pct: Math.round((rec / tot) * 100), part: i + 1, parts: urls.length });
-    });
-    if (onLog) onLog({ stage: 'extract', pct: 100, part: i + 1, parts: urls.length });
-    extractZip(zip, vdir);
-    try { fs.unlinkSync(zip); } catch { /* already gone: nothing left to undo */ }
-  }
-  exe = findExeRecursive(vdir, platformRuntime.engineBinary());
-  if (!exe) throw new Error('llama-server.exe introuvable après extraction.');
-  engineExePaths[variant] = exe;
-  return platformRuntime.executable(exe);
+    if (!findExeRecursive(fresh, platformRuntime.engineBinary())) throw new Error(`${platformRuntime.engineBinary()} introuvable après extraction.`);
+    fs.writeFileSync(path.join(fresh, COMPLETE), LLAMA_TAG);
+    replaceDir(fresh, target);
+  } catch (error) { fs.rmSync(fresh, { recursive: true, force: true }); throw error; }
+  return platformRuntime.executable(findExeRecursive(target, platformRuntime.engineBinary()));
 }
 
 // --- Engine process lifecycle (one model loaded at a time, swapped on demand) ---
-let engineProc = null, engineModelFile = null, engineVariant = null, engineStarting = null;
-
-function stopEngine() {
-  return new Promise((resolve) => {
-    if (!engineProc) return resolve();
-    const p = engineProc; engineProc = null; engineModelFile = null;
-    let done = false;
-    const fin = () => { if (!done) { done = true; resolve(); } };
-    try { p.once('exit', fin); p.kill(); setTimeout(fin, 2000); } catch { fin(); }
-  });
-}
-
-async function waitForHealth(port, timeoutMs) {
-  const t0 = Date.now();
-  for (;;) {
-    try {
-      const r = await fetch(`http://127.0.0.1:${port}/health`);
-      if (r.ok) { const j = await r.json().catch(() => ({})); if (!j.status || j.status === 'ok') return; }
-    } catch { /* unavailable: the previous state is kept */ }
-    if (Date.now() - t0 > timeoutMs) throw new Error("Le moteur GGUF n'a pas démarré à temps (modèle trop lourd ?).");
-    await new Promise((r) => setTimeout(r, 600));
-  }
-}
-
-// Track the engine options the running process was started with, so a change in
-// context size / GPU layers forces a restart even when the model is unchanged.
-let engineOpts = '';
+/** @type {{ port: number, process: import('child_process').ChildProcess, stop: () => Promise<void> } | null} */
+let engine = null;
+let engineModelFile = null, engineVariant = null;
+// What was asked for (variant, context, GPU layers): a change means a restart,
+// falling back to the processor does not.
+let engineWanted = '';
+// Said once, when the model had to run slower than asked.
+let engineNotice = '';
 // Whether the loaded model's chat template supports native tool calls,
 // read from llama-server's /props once the engine is healthy.
 let engineToolSupport = false;
+let enginePort = ggufProcess.PORT;
+
+function forgetEngine() { engine = null; engineModelFile = null; engineToolSupport = false; }
+async function stopEngine() {
+  const running = engine;
+  forgetEngine();
+  if (running) await running.stop();
+}
 
 async function readEngineToolSupport() {
   try {
-    const answer = await fetch(`http://127.0.0.1:${ENGINE_PORT}/props`, { signal: AbortSignal.timeout(5000) });
+    const answer = await fetch(`http://127.0.0.1:${enginePort}/props`, { signal: AbortSignal.timeout(5000) });
     return answer.ok ? ggufTemplateSupportsTools(await answer.json()) : false;
   } catch { return false; }
 }
 
 // Make sure the engine is running and serving `modelFile`. Swaps model if needed.
 // `opts` = { ctx, gpuLayers } let the user tune context window and VRAM usage.
-async function ensureEngine(modelFile, preferredVariant, opts) {
-  opts = opts || {};
+// One request at a time: two chats never start two engines.
+let engineQueue = Promise.resolve();
+function ensureEngine(modelFile, preferredVariant, opts) {
+  const turn = engineQueue.then(() => prepareEngine(modelFile, preferredVariant, opts || {}));
+  engineQueue = turn.catch(() => {});
+  return turn;
+}
+async function prepareEngine(modelFile, preferredVariant, opts) {
   const modelPath = ggufModelPath(modelFile);
   if (!fs.existsSync(modelPath)) throw new Error('Modèle GGUF introuvable : ' + modelFile);
   // Normalize options: context (clamped) and GPU layers ('' = all -> 999).
   let ctx = parseInt(opts.ctx, 10); if (!Number.isFinite(ctx) || ctx <= 0) ctx = SHARED_CONFIG_DEFAULTS.ggufCtx;
   ctx = Math.max(512, Math.min(131072, ctx));
-  const nglRaw = opts.gpuLayers;
-  const ngl = (nglRaw === '' || nglRaw === undefined || nglRaw === null) ? 999 : (parseInt(nglRaw, 10) || 0);
-  const desiredVariant = platformRuntime.normalizeEngine(preferredVariant || detectEngineVariant(), process.platform, detectEngineVariant());
-  const optsKey = `${ctx}|${ngl}`;
-  if (engineProc && engineModelFile === modelFile && engineOpts === optsKey && engineVariant === desiredVariant) return;
-  if (engineStarting) { try { await engineStarting; } catch { /* unavailable: the previous state is kept */ } if (engineProc && engineModelFile === modelFile && engineOpts === optsKey && engineVariant === desiredVariant) return; }
-  engineStarting = (async () => {
-    await stopEngine();
-    let variant = desiredVariant;
-    let exe;
-    try { exe = await ensureEngineBinary(variant); }
-    catch (e) { if (variant !== 'cpu') { variant = 'cpu'; exe = await ensureEngineBinary('cpu'); } else throw e; }
+  const raw = opts.gpuLayers;
+  const layers = (raw === '' || raw === undefined || raw === null) ? 999 : (parseInt(raw, 10) || 0);
+  const wantedVariant = platformRuntime.normalizeEngine(preferredVariant || detectEngineVariant(), process.platform, detectEngineVariant());
+  const wanted = `${wantedVariant}|${ctx}|${layers}`;
+  if (engine && engineModelFile === modelFile && engineWanted === wanted) return;
+  await stopEngine();
+  engineNotice = '';
+  const bytes = splitParts(modelFile).reduce((sum, part) => { try { return sum + fs.statSync(path.join(MODELS_DIR, part)).size; } catch { return sum; } }, 0);
+  const launch = async (variant, gpuLayers) => {
+    const exe = await ensureEngineBinary(variant);
     // --jinja renders the model's own chat template, which is what lets
     // llama-server accept `tools` and parse native tool calls (default in
     // recent builds, explicit here so an older engine behaves the same).
-    const args = ['-m', modelPath, '--host', '127.0.0.1', '--port', String(ENGINE_PORT), '--ctx-size', String(ctx), '--jinja'];
-    // Offload layers to the GPU unless we're on the CPU build or the user capped it at 0.
-    if (variant !== 'cpu' && ngl > 0) args.push('-ngl', String(ngl));
-    else if (process.platform !== 'win32') args.push('-ngl', '0');
-    engineOpts = optsKey;
-    const proc = spawn(exe, args, { windowsHide: true, stdio: 'ignore', cwd: path.dirname(exe) });
-    proc.on('error', () => {});
-    engineProc = proc; engineModelFile = modelFile; engineVariant = variant;
-    engineToolSupport = false;
-    proc.once('exit', () => { if (engineProc === proc) { engineProc = null; engineModelFile = null; engineToolSupport = false; } });
-    await waitForHealth(ENGINE_PORT, 180000);
-    engineToolSupport = await readEngineToolSupport();
-  })();
-  try { await engineStarting; } finally { engineStarting = null; }
+    const args = ['-m', modelPath, '--ctx-size', String(ctx), '--jinja'];
+    if (variant !== 'cpu' || process.platform !== 'win32') args.push('-ngl', String(variant === 'cpu' ? 0 : gpuLayers));
+    // A slow disk reads 50 MB per second.
+    const started = await ggufProcess.start(exe, args, { timeoutMs: Math.max(180_000, bytes / 50_000), env: platformRuntime.environment() });
+    engine = started; enginePort = started.port; engineModelFile = modelFile; engineVariant = variant; engineWanted = wanted;
+    started.process.once('exit', () => { if (engine === started) forgetEngine(); });
+  };
+  try { await launch(wantedVariant, layers); } catch (error) {
+    if (wantedVariant === 'cpu' || error.retry === false) throw error;
+    // The graphics card is what most often fails (driver, memory): the
+    // processor is slower, but it answers.
+    try { await launch('cpu', 0); } catch (second) { throw second.retry === false ? second : error; }
+    engineNotice = `Chargé sur le processeur, plus lent : ${error.message}`;
+  }
+  engineToolSupport = await readEngineToolSupport();
 }
 
 // GET /api/gguf-models -> installed models + engine status
 app.get('/api/gguf-models', (req, res) => {
   try {
     const models = listGgufModels();
-    res.json({ models, variant: detectEngineVariant(), running: !!engineProc, current: engineModelFile });
+    res.json({ models, variant: detectEngineVariant(), running: !!engine, current: engineModelFile });
   } catch (e) { res.status(500).json({ error: e.message }); }
 });
 
@@ -379,8 +225,8 @@ app.get('/api/gguf-engine', (req, res) => {
   const variant = detectEngineVariant();
   res.json({
     variant,
-    installed: !!findExeRecursive(path.join(ENGINE_DIR, variant), platformRuntime.engineBinary()),
-    running: !!engineProc, current: engineModelFile,
+    installed: !!installedEngine(variant),
+    running: !!engine, current: engineModelFile,
   });
 });
 
@@ -400,7 +246,7 @@ app.post('/api/gguf-load', async (req, res) => {
   try {
     await ensureEngine(name, b.variant || undefined, { ctx: b.ctx, gpuLayers: b.gpuLayers });
     clearInterval(hb);
-    try { res.write(JSON.stringify({ status: 'ready', name, variant: engineVariant, ctx: engineOpts.split('|')[0] }) + '\n'); } catch { /* the client has disconnected */ }
+    try { res.write(JSON.stringify({ status: 'ready', name, variant: engineVariant, ctx: engineWanted.split('|')[1], notice: engineNotice }) + '\n'); } catch { /* the client has disconnected */ }
     res.end();
   } catch (e) {
     clearInterval(hb);
@@ -422,61 +268,10 @@ app.post('/api/gguf-delete', async (req, res) => {
     let target;
     try { target = ggufModelPath(name); } catch { return res.status(400).json({ error: 'Nom invalide.' }); }
     if (engineModelFile === name) await stopEngine();
-    const [first, ...others] = splitParts(name);
-    fs.unlinkSync(target);
-    for (const part of others) { if (part !== first) { try { fs.unlinkSync(path.join(MODELS_DIR, part)); } catch { /* already gone: nothing left to undo */ } } }
+    if (!fs.existsSync(target)) return res.status(404).json({ error: 'Ce modèle n’est plus sur le disque.' });
+    deleteGgufModel(name);
     res.json({ success: true });
   } catch (e) { res.status(500).json({ error: e.message }); }
-});
-
-// GET /api/gguf-pull?repo=owner/name&file=x.gguf  (or url=<direct>) -> NDJSON progress.
-// The download is owned by the server, not by the browser request. Closing the
-// catalog/model window only detaches this progress stream; it does not cancel.
-app.get('/api/gguf-pull', async (req, res) => {
-  res.setHeader('Content-Type', 'application/x-ndjson');
-  let task;
-  try {
-    task = startGgufPullTask({
-      repo: String(req.query.repo || '').trim(),
-      file: String(req.query.file || '').trim(),
-      url: String(req.query.url || '').trim(),
-    });
-  } catch (e) {
-    try { res.write(JSON.stringify({ status: 'error', error: e.message }) + '\n'); } catch { /* the client has disconnected */ }
-    try { res.end(); } catch { /* the client has disconnected */ }
-    return;
-  }
-
-  let closed = false;
-  let lastPayload = '';
-  const writeSnapshot = () => {
-    if (closed) return;
-    const payload = JSON.stringify(ggufPullSnapshot(task));
-    if (payload === lastPayload && !terminalGgufPullStatus(task.status)) return;
-    lastPayload = payload;
-    try { res.write(payload + '\n'); } catch { closed = true; }
-    if (terminalGgufPullStatus(task.status)) {
-      closed = true;
-      clearInterval(timer);
-      try { res.end(); } catch { /* the client has disconnected */ }
-    }
-  };
-  const timer = setInterval(writeSnapshot, 300);
-  req.on('close', () => { closed = true; clearInterval(timer); });
-  writeSnapshot();
-});
-
-app.get('/api/gguf-pulls', (req, res) => {
-  sweepGgufPullTasks();
-  res.json({ tasks: Array.from(ggufPullTasks.values()).map(ggufPullSnapshot) });
-});
-
-app.post('/api/gguf-pull-cancel', (req, res) => {
-  const id = String((req.body && req.body.id) || req.query.id || '').trim();
-  const task = ggufPullTasks.get(id);
-  if (!task) return res.status(404).json({ error: 'Téléchargement introuvable.' });
-  if (!terminalGgufPullStatus(task.status)) task.ac.abort();
-  res.json({ success: true, task: ggufPullSnapshot(task) });
 });
 
 // GET /api/gguf-engine-pull?variant=cpu|cuda|vulkan -> download the engine, NDJSON progress
@@ -494,8 +289,9 @@ app.get('/api/gguf-engine-pull', async (req, res) => {
 });
 
 module.exports = {
-  ENGINE_DIR, ENGINE_PORT, detectEngineVariant, ensureEngine, findExeRecursive, ggufModelPath, listGgufModels,
+  ENGINE_DIR, detectEngineVariant, ensureEngine, findExeRecursive, ggufModelPath, listGgufModels,
+  get enginePort() { return enginePort; },
   get engineModelFile() { return engineModelFile; },
-  get engineProc() { return engineProc; },
+  get engineProc() { return engine && engine.process; },
   get engineToolSupport() { return engineToolSupport; },
 };

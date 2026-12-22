@@ -28,7 +28,6 @@ function engineAssets(tag,variant,platform=process.platform,arch=process.arch){
  if(platform==='linux'){if(arch!=='x64')throw Error('Les archives Linux configurées ciblent x64.');const suffix=variant==='rocm'?'-rocm-7.2-x64':variant==='vulkan'?'-vulkan-x64':'-x64';return [base+`llama-${tag}-bin-ubuntu${suffix}.tar.gz`];}throw Error('Utilisez les archives Windows natives.');
 }
 const engineBinary=()=>process.platform==='win32'?'llama-server.exe':'llama-server';
-function extractPosix(archive,destination){const args=/\.(tar\.gz|tgz)$/i.test(archive)?['tar',['-xzf',archive,'-C',destination]]:['unzip',['-q','-o',archive,'-d',destination]];execFileSync(args[0],args[1],{timeout:300000,env:environment()});}
 function executable(file){if(process.platform!=='win32'&&file)fs.chmodSync(file,0o755);return file;}
 function openExternal(url){const child=spawn(process.platform==='darwin'?'open':'xdg-open',[url],{detached:true,stdio:'ignore',env:environment()});child.on('error',()=>{});child.unref();return true;}
 function pickFolder(res){const pickers=process.platform==='darwin'?[['osascript',['-e','POSIX path of (choose folder with prompt "Choisissez le dossier du projet")']]]:[['zenity',['--file-selection','--directory','--title=Choisissez le dossier du projet']],['kdialog',['--getexistingdirectory',os.homedir()]],['qarma',['--file-selection','--directory']]];
@@ -48,4 +47,4 @@ function installPosixUpdate(installer,appDir){
  fs.writeFileSync(script,linuxUpdateScript(installer,script,log,fs.existsSync(relaunch)?relaunch:'',process.env.APPIMAGE),{mode:0o700});const child=spawn('sh',[script],{detached:true,stdio:'ignore',env:environment()});child.on('error',()=>{});child.unref();return {success:true,installerPath:installer,silent:true,log};
 }
 function startPosixOllama(){const candidates=process.platform==='darwin'?['/Applications/Ollama.app/Contents/Resources/ollama','/opt/homebrew/bin/ollama','/usr/local/bin/ollama']:['/usr/local/bin/ollama','/usr/bin/ollama',path.join(os.homedir(),'.local/bin/ollama')];const exe=candidates.find(p=>fs.existsSync(p))||'ollama';const child=spawn(exe,['serve'],{detached:true,stdio:'ignore',env:environment()});child.on('error',()=>{});child.unref();}
-module.exports={dataDir,environment,browserDir,normalizeEngine,detectPosixEngine,engineAssets,engineBinary,extractPosix,executable,openExternal,pickFolder,updateAsset,updateExtension,linuxUpdateScript,installPosixUpdate,startPosixOllama};
+module.exports={dataDir,environment,browserDir,normalizeEngine,detectPosixEngine,engineAssets,engineBinary,executable,openExternal,pickFolder,updateAsset,updateExtension,linuxUpdateScript,installPosixUpdate,startPosixOllama};

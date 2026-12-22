@@ -21,7 +21,7 @@ const { withAccountToken } = require('./account-sessions');
 const { compatEndpointsFor, providerBinding } = require('./providers');
 const { extraDirsPrompt } = require('./skills-routes');
 const { agentMcpServersFor, resolveMcpPrompt } = require('./mcp-routes');
-const { ENGINE_PORT, ensureEngine } = require('./gguf-engine');
+const gguf = require('./gguf-engine'); // read live: the port is chosen at each start
 const { browserToolConfig, mirrorWebTools, stableComputerConfig, stableWorkspaceConfig } = require('./agent-tools');
 const { capabilitiesForUser, validEffort } = require('./rust-core-routes');
 
@@ -172,7 +172,7 @@ async function rustAgentHttp(req, res, next) {
     if (model === 'gguf' && !body.submodel) throw Object.assign(new Error('Aucun modèle GGUF sélectionné.'), { status: 400 });
     if (ggufNames.length) {
       const shared = sharedConfigForUser(req.user);
-      await ensureEngine(ggufNames[0], (body.config && body.config.ggufVariant) || shared.ggufVariant, {
+      await gguf.ensureEngine(ggufNames[0], (body.config && body.config.ggufVariant) || shared.ggufVariant, {
         ctx: (body.config && body.config.ggufCtx) || shared.ggufCtx,
         gpuLayers: (body.config && body.config.ggufGpuLayers) !== undefined ? body.config.ggufGpuLayers : shared.ggufGpuLayers,
       });
@@ -233,7 +233,7 @@ async function rustAgentHttp(req, res, next) {
         // the user's own terminal — except in a project the user made read-only.
         ...(githubReadOnly || req.isMobile || req.isTunnel ? {} : { githubToken: githubIntegration.token(req.user.id) || undefined }),
         ollamaUrl: sharedConfigForUser(req.user).ollamaUrl,
-        ggufUrl: `http://127.0.0.1:${ENGINE_PORT}`,
+        ggufUrl: `http://127.0.0.1:${gguf.enginePort}`,
         compatEndpoints: compatEndpointsFor(req.user),
         ...browserToolConfig(req),
         ...workspaceConfig,
@@ -358,7 +358,7 @@ async function rustChatHttp(req, res, next) {
     if (!body.model || !String(body.message || '').trim()) return res.status(400).json({ error: 'model and message are required' });
     if (body.model === 'gguf') {
       if (!body.submodel) return res.status(400).json({ error: 'Aucun modèle GGUF sélectionné.' });
-      await ensureEngine(body.submodel, body.config && body.config.ggufVariant, { ctx: body.config && body.config.ggufCtx, gpuLayers: body.config && body.config.ggufGpuLayers });
+      await gguf.ensureEngine(body.submodel, body.config && body.config.ggufVariant, { ctx: body.config && body.config.ggufCtx, gpuLayers: body.config && body.config.ggufGpuLayers });
     }
     const modelFacts = await capabilitiesForUser(req.user, body.model, body.submodel);
     const target = providerBinding(body.model, body.submodel) || { provider: String(body.model), model: body.submodel };
@@ -381,7 +381,7 @@ async function rustChatHttp(req, res, next) {
       mcpServers: await agentMcpServersFor(req.user),
       runtimeConfig: {
         ollamaUrl: (!req.isMobile && body.config && body.config.ollamaUrl) || sharedConfigForUser(req.user).ollamaUrl,
-        ggufUrl: `http://127.0.0.1:${ENGINE_PORT}`,
+        ggufUrl: `http://127.0.0.1:${gguf.enginePort}`,
         compatEndpoints: compatEndpointsFor(req.user),
         ...browserToolConfig(req),
         ...stableWorkspaceConfig(req),

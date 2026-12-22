@@ -1862,74 +1862,6 @@ async function deleteGguf(name) {
     if (!$('#catalog-pane-installed')?.classList.contains('hidden')) renderInstalledCatalog();
 }
 
-// Download a GGUF from a HF repo+file (or a direct URL), streaming progress.
-let _ggufPulling = false;
-async function installGguf() {
-    if (_ggufPulling) return;
-    const lang = state.language || 'fr';
-    const repo = ($('#gguf-repo-input').value || '').trim();
-    const fileOrUrl = ($('#gguf-file-input').value || '').trim();
-    let qs = '';
-    if (/^https?:\/\//i.test(repo)) qs = 'url=' + encodeURIComponent(repo);
-    else if (/^https?:\/\//i.test(fileOrUrl)) qs = 'url=' + encodeURIComponent(fileOrUrl);
-    else if (repo && fileOrUrl) qs = 'repo=' + encodeURIComponent(repo) + '&file=' + encodeURIComponent(fileOrUrl);
-    else {
-        showToast(lang === 'en' ? 'Missing info' : 'Info manquante',
-            lang === 'en' ? 'Enter a HF repo + a .gguf file, or a full URL.' : 'Entre un repo HF + un fichier .gguf, ou une URL complète.',
-            { icon: 'ℹ️' });
-        return;
-    }
-
-    const prog = $('#gguf-progress'), fill = $('#gguf-pfill'), text = $('#gguf-ptext');
-    if (prog) prog.style.display = 'block';
-    if (fill) fill.style.width = '0%';
-    if (text) text.textContent = lang === 'en' ? 'Starting…' : 'Démarrage…';
-    _ggufPulling = true;
-    try {
-        const res = await fetch('/api/gguf-pull?' + qs);
-        const reader = res.body.getReader();
-        const dec = new TextDecoder();
-        let buf = '';
-        const mb = n => (n / 1e6).toFixed(0);
-        for (;;) {
-            const { done, value } = await reader.read();
-            if (done) break;
-            buf += dec.decode(value, { stream: true });
-            const lines = buf.split('\n');
-            buf = lines.pop();
-            for (const line of lines) {
-                if (!line.trim()) continue;
-                let o; try { o = JSON.parse(line); } catch { continue; }
-                if (o.status === 'downloading' && o.total) {
-                    const pct = Math.round(o.completed / o.total * 100);
-                    if (fill) fill.style.width = pct + '%';
-                    if (text) text.textContent = `${pct}% (${mb(o.completed)} / ${mb(o.total)} Mo)`;
-                } else if (o.status === 'success') {
-                    if (fill) fill.style.width = '100%';
-                    if (text) text.textContent = lang === 'en' ? 'Installed ✓' : 'Installé ✓';
-                } else if (o.status === 'error') {
-                    if (text) text.textContent = (lang === 'en' ? 'Error: ' : 'Erreur : ') + (o.error || '');
-                }
-            }
-        }
-        $('#gguf-repo-input').value = '';
-        $('#gguf-file-input').value = '';
-        await loadGgufModels();
-    } catch (e) {
-        if (text) text.textContent = (lang === 'en' ? 'Error: ' : 'Erreur : ') + (e.message || e);
-    } finally {
-        _ggufPulling = false;
-        setTimeout(() => { if (prog) prog.style.display = 'none'; }, 2500);
-    }
-}
-
-const ggAdd = $('#gguf-model-add');
-if (ggAdd) ggAdd.addEventListener('click', installGguf);
-['#gguf-repo-input', '#gguf-file-input'].forEach(sel => {
-    const el = $(sel);
-    if (el) el.addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); installGguf(); } });
-});
-
 // ==========================================================
 //  AUTO-UPDATE LOGIC
 // ==========================================================
@@ -2487,7 +2419,7 @@ async function loadLoaderModel() {
         });
         const reader = res.body.getReader();
         const dec = new TextDecoder();
-        let buf = '', ok = false, errMsg = '';
+        let buf = '', ok = false, errMsg = '', notice = '';
         for (;;) {
             const { done, value } = await reader.read();
             if (done) break;
@@ -2496,7 +2428,7 @@ async function loadLoaderModel() {
             for (const line of lines) {
                 if (!line.trim()) continue;
                 let o; try { o = JSON.parse(line); } catch { continue; }
-                if (o.status === 'ready') ok = true;
+                if (o.status === 'ready') { ok = true; notice = o.notice || ''; }
                 else if (o.status === 'error') errMsg = o.error || 'load failed';
             }
         }
@@ -2525,6 +2457,7 @@ async function loadLoaderModel() {
         showToast(lang === 'en' ? 'Model loaded' : 'Modèle chargé',
             `${_ggufPretty(name)} • ${_fmtCtx(ctx)} ${lang === 'en' ? 'context' : 'de contexte'}`,
             { icon: '✓', duration: 5000 });
+        if (notice) showToast(lang === 'en' ? 'Running on the processor' : 'Le modèle tourne sur le processeur', notice, { icon: '!', duration: 12000 });
     } catch (e) {
         clearInterval(creepTimer);
         showToast(lang === 'en' ? 'Load failed' : 'Chargement impossible', e.message || String(e), { icon: '!' });

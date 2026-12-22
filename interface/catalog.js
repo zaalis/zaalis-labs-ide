@@ -68,11 +68,13 @@
     function ggufMatches(spec) {
         if (spec.file) {
             const wanted = baseName(spec.file).toLowerCase();
-            return ggufFiles.filter((f) => f.name.toLowerCase() === wanted);
+            // Two repositories may use one file name: the origin decides when it is known.
+            return ggufFiles.filter((f) => (spec.repo && f.repo ? f.repo === spec.repo && baseName(f.file).toLowerCase() === wanted : f.name.toLowerCase() === wanted));
         }
         const stem = String(spec.stem || '').toLowerCase();
         if (!stem) return [];
         return ggufFiles.filter((f) => {
+            if (spec.repo && f.repo) return f.repo === spec.repo;
             const name = f.name.toLowerCase();
             return name.startsWith(stem) && /^[-._](ud[-_])?((qat[-_])?i?q\d|tq\d|bf16|fp16|f16|f32|gguf|\d{5}-of-)/.test(name.slice(stem.length));
         });
@@ -194,6 +196,8 @@
     function describe(entry) {
         if (entry.state === 'done') return T('Installé ✓', 'Installed ✓');
         if (entry.state === 'error') return `${T('Erreur', 'Error')} : ${entry.error}`;
+        if (entry.note === 'verify') return T('Vérification du fichier…', 'Checking the file…');
+        if (entry.note === 'retry') return T('Connexion perdue : nouvel essai, le téléchargement reprendra où il en est…', 'Connection lost: retrying, the download will resume where it stopped…');
         if (!entry.total) return entry.status || T('Démarrage…', 'Starting…');
         const parts = [`${percent(entry)} %`, `${bytes(entry.completed) || `0 ${T('Mo', 'MB')}`} / ${bytes(entry.total)}`];
         if (entry.rate > 1000) {
@@ -240,7 +244,8 @@
             reader.cancel().catch(() => {});
             const first = JSON.parse(new TextDecoder().decode(value).split('\n')[0]);
             if (!first.id) throw new Error(first.error || 'download failed');
-            upsert(key, { id: first.id });
+            if (first.name && first.name !== baseName(file)) { downloads.delete(key); paintDownloads(); }
+            else upsert(key, { id: first.id });
         } catch (error) {
             upsert(key, { state: 'error', error: error.message || String(error) });
         }
@@ -262,6 +267,7 @@
                     if (!entry || entry.state !== 'active' || entry.id !== task.id) {
                         upsert(key, { id: task.id, target: 'gguf', repo: task.repo, file: task.name, label: modelStem(task.name), state: 'active', completed: task.completed, total: task.total });
                     }
+                    if (downloads.get(key).note !== task.note) upsert(key, { note: task.note });
                     measure(key, task.completed, task.total);
                 } else if (entry?.state === 'active' && entry.id === task.id) {
                     if (task.status === 'success') finishDownload(key);
@@ -501,7 +507,7 @@
                 versions = (data.quants || []).map((q) => ({
                     label: q.quant, size: q.size, recommended: q.recommended,
                     note: q.files.length > 1 ? T(`${q.files.length} fichiers`, `${q.files.length} files`) : '',
-                    installed: spec.target === 'gguf' ? ggufMatches({ file: q.file }).length > 0 : ollamaMatches(`hf.co/${spec.repo}:${q.quant}`).length > 0,
+                    installed: spec.target === 'gguf' ? ggufMatches({ repo: spec.repo, file: q.file }).length > 0 : ollamaMatches(`hf.co/${spec.repo}:${q.quant}`).length > 0,
                     start: () => (spec.target === 'gguf' ? startGguf(spec.repo, q.file) : startOllama(`hf.co/${spec.repo}:${q.quant}`)),
                 }));
             } else {

@@ -96,6 +96,7 @@ GET /api/mcp/oauth/status
 GET /api/memory
 GET /api/model-capabilities
 GET /api/ollama-models
+GET /api/ollama-pull
 GET /api/opale/status
 GET /api/openai/access
 GET /api/plan-limits
