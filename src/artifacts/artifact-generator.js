@@ -52,7 +52,7 @@ function xlsx(sheets) {
   const columnName = index => { let name = ''; for (let n = index + 1; n; n = Math.floor((n - 1) / 26)) name = String.fromCharCode(65 + (n - 1) % 26) + name; return name; };
   const used = new Set();
   const normalized = sheets.map((sheet, index) => {
-    let name = String(sheet.name || `Feuille ${index + 1}`).replace(/[\\/?*\[\]:]/g, '').slice(0, 31) || `Feuille ${index + 1}`;
+    let name = String(sheet.name || `Feuille ${index + 1}`).replace(/[\\/?*[\]:]/g, '').slice(0, 31) || `Feuille ${index + 1}`;
     while (used.has(name.toLowerCase())) name = `${name.slice(0, 27)} ${index + 1}`;
     used.add(name.toLowerCase());
     if (!Array.isArray(sheet.rows) || sheet.rows.length > 10000) throw new Error('Feuille invalide ou trop grande.');

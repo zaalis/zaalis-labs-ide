@@ -1,3 +1,4 @@
+// @ts-check
 'use strict';
 
 // Express app, port, data folder and version.
@@ -26,7 +27,7 @@ try {
   try {
     const pkg = JSON.parse(fs.readFileSync(path.join(APP_DIR, 'package.json'), 'utf-8'));
     APP_VERSION = pkg.version || APP_VERSION;
-  } catch {}
+  } catch { /* not valid JSON: the fallback applies */ }
 }
 chatgptSubscription.setVersion(APP_VERSION);
 
@@ -49,7 +50,7 @@ const SECRET_FILE = path.join(DATA_DIR, 'secret');
 const LEGACY_DATA_DIR = path.join(APP_DIR, 'server-data');
 if (!process.env.ZAALIS_DATA_DIR && path.resolve(DATA_DIR) !== path.resolve(LEGACY_DATA_DIR) &&
     !fs.existsSync(USERS_FILE) && fs.existsSync(path.join(LEGACY_DATA_DIR, 'users.json'))) {
-  try { fs.cpSync(LEGACY_DATA_DIR, DATA_DIR, { recursive: true, force: false }); } catch {}
+  try { fs.cpSync(LEGACY_DATA_DIR, DATA_DIR, { recursive: true, force: false }); } catch (error) { console.error("Reprise des anciennes données impossible : " + error.message); }
 }
 
 fs.mkdirSync(CHATS_DIR, { recursive: true });

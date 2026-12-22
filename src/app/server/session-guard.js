@@ -1,3 +1,4 @@
+// @ts-check
 'use strict';
 
 // Every /api route after this one needs a session.

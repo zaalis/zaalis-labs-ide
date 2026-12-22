@@ -1,3 +1,4 @@
+// @ts-check
 'use strict';
 
 // Virtual machines and laboratory.

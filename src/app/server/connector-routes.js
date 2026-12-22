@@ -1,3 +1,4 @@
+// @ts-check
 'use strict';
 
 // Blender, Houdini, Maya and Opale.

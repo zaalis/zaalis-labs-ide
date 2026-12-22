@@ -1,6 +1,6 @@
 'use strict';
 
-const { read, write, s, n, i, b, any, vec, list, obj, pick } = require('./schema');
+const { read, write, s, n, i, b, vec, list, obj, pick } = require('./schema');
 
 const LIGHTS = ['directional', 'point', 'spot', 'area', 'ambient', 'volume', 'ai_area', 'ai_skydome', 'ai_photometric', 'ai_mesh'];
 const MATERIALS = ['standardSurface', 'aiStandardSurface', 'lambert', 'blinn', 'phong', 'surfaceShader', 'aiStandardHair', 'aiFlat', 'aiShadowMatte', 'aiToon', 'aiCarPaint'];

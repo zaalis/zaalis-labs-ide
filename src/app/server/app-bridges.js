@@ -1,3 +1,4 @@
+// @ts-check
 'use strict';
 
 // Restricted access for zaalis browser and codestrale.
@@ -40,7 +41,7 @@ try {
   try {
     fs.mkdirSync(browserBridgeDir(), { recursive: true });
     fs.writeFileSync(BROWSER_SECRET_FILE, BROWSER_SECRET, { mode: 0o600 });
-  } catch {}
+  } catch (error) { console.warn('Liaison locale non publiée : ' + error.message); }
 }
 // Last account seen driving the IDE itself (valid session cookie). The browser
 // has no session of its own, so this is the most accurate answer to "whose
@@ -139,7 +140,7 @@ try {
   try {
     fs.mkdirSync(browserBridgeDir(), { recursive: true });
     fs.writeFileSync(CODESTRALE_SECRET_FILE, CODESTRALE_SECRET, { mode: 0o600 });
-  } catch {}
+  } catch (error) { console.warn('Liaison locale non publiée : ' + error.message); }
 }
 
 // Announce where we listen and how to talk to us. Called once the port is
@@ -156,7 +157,7 @@ function publishCodestraleBridge(port) {
     try {
       fs.mkdirSync(dir, { recursive: true });
       fs.writeFileSync(path.join(dir, CODESTRALE_BRIDGE_FILE), payload, { mode: 0o600 });
-    } catch {}
+    } catch (error) { console.warn('Liaison locale non publiée : ' + error.message); }
   }
 }
 
@@ -165,7 +166,7 @@ function publishCodestraleBridge(port) {
 // harmless: the connection simply fails and codestrale reports the same thing.
 function unpublishCodestraleBridge() {
   for (const dir of codestraleBridgeDirs()) {
-    try { fs.unlinkSync(path.join(dir, CODESTRALE_BRIDGE_FILE)); } catch {}
+    try { fs.unlinkSync(path.join(dir, CODESTRALE_BRIDGE_FILE)); } catch { /* already gone: nothing left to undo */ }
   }
 }
 

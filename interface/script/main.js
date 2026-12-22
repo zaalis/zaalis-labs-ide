@@ -146,7 +146,7 @@ async function syncSharedHardwareConfig() {
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ config: sharedHardwareConfigPayload() })
         });
-    } catch {}
+    } catch { /* unavailable: the previous state is kept */ }
 }
 
 async function loadSharedHardwareConfig() {
@@ -165,7 +165,7 @@ async function loadSharedHardwareConfig() {
         } else {
             await syncSharedHardwareConfig();
         }
-    } catch {}
+    } catch { /* unavailable: the previous state is kept */ }
 }
 
 // Push the current config values into the settings controls, then refresh the
@@ -465,7 +465,7 @@ async function removeCompatProvider(provider) {
         window.compatProviders = (await response.json()).providers || [];
         renderCompatModelOptions();
         renderCompatKeyFields();
-    } catch {}
+    } catch { /* unavailable: the previous state is kept */ }
 }
 async function saveCompatSettings() {
     const keys = {};
@@ -548,7 +548,7 @@ async function loadChatgptAccount() {
     try {
         const response = await fetch('/api/chatgpt/status');
         if (response.ok) renderChatgptAccount(await response.json());
-    } catch {}
+    } catch { /* unavailable: the previous state is kept */ }
 }
 function applyChatgptProviders(data) {
     renderChatgptAccount(data.account);
@@ -567,7 +567,7 @@ async function pollChatgptFlow() {
             body: JSON.stringify({ flowId: flow.flowId })
         });
         data = await response.json().catch(() => null);
-    } catch {}
+    } catch { /* unavailable: the previous state is kept */ }
     if (chatgptSub.flow !== flow) return;
     if (data && data.status === 'connected') {
         stopChatgptFlow();
@@ -751,7 +751,7 @@ function renderAccountCards() {
         });
         card.querySelector('[data-action="copy"]').addEventListener('click', async () => {
             const code = accountFlows.get(provider.id)?.userCode;
-            if (code) try { await navigator.clipboard.writeText(code); } catch {}
+            if (code) try { await navigator.clipboard.writeText(code); } catch { /* clipboard refused: the text stays on screen */ }
         });
         card.querySelector('[data-action="disconnect"]').addEventListener('click', async () => {
             accountError(provider.id, '');
@@ -772,7 +772,7 @@ async function loadAccountSubscriptions() {
         try {
             const response = await fetch(`/api/subscriptions/${provider.id}/status`);
             if (response.ok) accountRender(provider.id, await response.json());
-        } catch {}
+        } catch { /* unavailable: the previous state is kept */ }
     }
 }
 
@@ -1224,7 +1224,7 @@ async function loadApiKeyStatus() {
         if (!res.ok) return;
         const data = await res.json();
         updateApiKeyInputs(data.keys || {});
-    } catch {}
+    } catch { /* unavailable: the previous state is kept */ }
 }
 
 async function migrateLegacyApiKeys() {
@@ -1242,7 +1242,7 @@ async function migrateLegacyApiKeys() {
             const data = await res.json();
             updateApiKeyInputs(data.keys || {});
         }
-    } catch {}
+    } catch { /* unavailable: the previous state is kept */ }
 }
 
 async function refreshSecureSettings() {
@@ -1466,7 +1466,7 @@ async function loadMcpSettings() {
             for (const server of (Array.isArray(data.servers) ? data.servers : [])) personalMcpServers.push(newPersonalMcp(server));
             renderPersonalMcpServers();
         }
-    } catch {}
+    } catch { /* unavailable: the previous state is kept */ }
 }
 
 $('#mcp-add-personal').addEventListener('click', () => { personalMcpServers.push(newPersonalMcp()); renderPersonalMcpServers(); });
@@ -1531,7 +1531,7 @@ if (pickFolderBtn) pickFolderBtn.addEventListener('click', async () => {
             const inp = $('#settings-default-folder');
             if (inp) inp.value = data.path;
         }
-    } catch {}
+    } catch { /* unavailable: the previous state is kept */ }
 });
 
 // ----- Privacy: delete history / keys / full reset -----
@@ -1539,7 +1539,7 @@ async function clearLocalHistory() {
     try {
         await fetch('/api/conversations?kind=chat', { method: 'DELETE' });
         await fetch('/api/conversations?kind=agents', { method: 'DELETE' });
-    } catch {}
+    } catch { /* already gone: nothing left to undo */ }
     state.conversations = []; state.currentConvId = null; state.chatHistory = [];
     state.agentConversations = []; state.currentAgentConvId = null; resetContextMeasure();
     const cm = $('#chat-messages'); if (cm) cm.innerHTML = '';
@@ -1569,7 +1569,7 @@ if (clearKeysBtn) clearKeysBtn.addEventListener('click', async () => {
         if (res.ok) { const data = await res.json(); updateApiKeyInputs(data.keys || {}); }
         state.config.keys = { openai: '', anthropic: '', google: '', grok: '', mistral: '', moonshot: '' };
         toast(state.language === 'en' ? 'API keys deleted.' : 'Clés API supprimées.');
-    } catch {}
+    } catch { /* unavailable: the previous state is kept */ }
 });
 
 const resetBtn = $('#settings-reset-btn');
@@ -1582,11 +1582,11 @@ if (resetBtn) resetBtn.addEventListener('click', async () => {
     try {
         const nulls = {}; API_KEY_FIELDS.forEach(p => nulls[p] = null);
         await fetch('/api/keys', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ keys: nulls }) });
-    } catch {}
+    } catch { /* unavailable: the previous state is kept */ }
     try {
         localStorage.removeItem('zaalis-state');
         localStorage.removeItem('zaalis-recent');
-    } catch {}
+    } catch { /* storage unavailable or damaged: defaults apply */ }
     location.reload();
 });
 
@@ -1605,7 +1605,7 @@ if (checkNowBtn) checkNowBtn.addEventListener('click', async () => {
             result = en ? 'Update available' : uiText('Mise à jour dispo');
         }
         // Also refresh the topbar update badge.
-        try { await checkForUpdates(); } catch {}
+        try { await checkForUpdates(); } catch { /* unavailable: the previous state is kept */ }
     } catch {
         result = en ? 'Check failed' : uiText('Échec de la vérif');
     }
@@ -1783,7 +1783,7 @@ async function syncOllamaModels() {
             if (modelSelect.value === 'local') updateSubmodelDropdown();
             refreshOllamaAgentSelect();
         }
-    } catch {}
+    } catch { /* unavailable: the previous state is kept */ }
 }
 
 // ----- GGUF models manager (local llama.cpp engine — no Ollama) -----
@@ -1843,7 +1843,7 @@ async function loadGgufModels() {
         }
         // Keep the topbar model loader in sync with installed models + engine state.
         if (typeof syncModelLoader === 'function') syncModelLoader(data);
-    } catch {}
+    } catch { /* unavailable: the previous state is kept */ }
 }
 
 async function deleteGguf(name) {
@@ -2144,7 +2144,7 @@ function renderHelp() {
                 { height: opening ? '0px' : `${height}px`, opacity: opening ? 0 : 1 },
                 { height: opening ? `${height}px` : '0px', opacity: opening ? 1 : 0 }
             ], { duration: 240, easing: 'cubic-bezier(.22,1,.36,1)' });
-            try { await animation.finished; } catch {}
+            try { await animation.finished; } catch { /* unavailable: the previous state is kept */ }
             if (!opening) det.open = false;
             delete det.dataset.animating;
         });

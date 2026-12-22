@@ -88,7 +88,7 @@ function killTree(child) {
   try {
     if (process.platform === 'win32') spawn('taskkill', ['/pid', String(child.pid), '/T', '/F'], { windowsHide: true, stdio: 'ignore' }).on('error', () => {});
     else child.kill('SIGKILL');
-  } catch {}
+  } catch { /* already stopped */ }
 }
 // Everything started here ends with the IDE.
 function killAll() {
@@ -229,7 +229,7 @@ async function readStatus() {
   const [version, auth] = await Promise.all([run(bin, ['--version'], { timeout: 15000 }), run(bin, ['auth', 'status', '--json'], { timeout: 20000 })]);
   const current = (/\d+\.\d+\.\d+/.exec(version.stdout) || [''])[0];
   let data = {};
-  try { data = JSON.parse(auth.stdout.slice(auth.stdout.indexOf('{'))); } catch {}
+  try { data = JSON.parse(auth.stdout.slice(auth.stdout.indexOf('{'))); } catch { /* not valid JSON: the fallback applies */ }
   const loggedIn = auth.code === 0 && data.loggedIn === true;
   const method = String(data.authMethod || '');
   const subscription = method === 'claude.ai';

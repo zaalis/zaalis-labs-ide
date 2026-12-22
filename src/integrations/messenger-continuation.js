@@ -77,7 +77,7 @@ class MessengerContinuation {
         // The failure belongs to the conversation too: the IDE shows why
         // nothing was answered (quota reached, provider down, stopped…).
         const reason = failureText(error);
-        try { append('system', 'Échec de la réponse demandée depuis ' + (input.provider === 'whatsapp' ? 'WhatsApp' : 'Telegram') + ' : ' + reason); } catch {}
+        try { append('system', 'Échec de la réponse demandée depuis ' + (input.provider === 'whatsapp' ? 'WhatsApp' : 'Telegram') + ' : ' + reason); } catch { /* the original failure, thrown below, matters more */ }
         throw Object.assign(Error(reason), { failed: true });
       }
       const reply = result.response || 'L’IA n’a pas renvoyé de réponse.';

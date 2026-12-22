@@ -196,7 +196,7 @@ class SkillsStore {
   settings(userId, patch) {
     const file = path.join(this.directory(userId), 'skills-settings.json');
     let current = { autoActivateAgentSkills: false, draftAfterLongTasks: true };
-    try { if (fs.existsSync(file) && !fs.lstatSync(file).isSymbolicLink()) current = { ...current, ...JSON.parse(fs.readFileSync(file, 'utf8')) }; } catch {}
+    try { if (fs.existsSync(file) && !fs.lstatSync(file).isSymbolicLink()) current = { ...current, ...JSON.parse(fs.readFileSync(file, 'utf8')) }; } catch { /* not valid JSON: the fallback applies */ }
     if (patch) {
       for (const key of ['autoActivateAgentSkills', 'draftAfterLongTasks']) if (typeof patch[key] === 'boolean') current[key] = patch[key];
       safeDirectory(this.directory(userId), true);
@@ -267,7 +267,7 @@ class SkillsStore {
   // Download (or copy) one or several skills, with their scripts and files.
   // Returns the installed skills. `scope` 'project' installs into the open
   // project's .zaalis/skills, so the whole team gets it through Git.
-  async install(userId, input, { project, scope = 'user', token, replace = true } = {}) {
+  async install(userId, input, { project = undefined, scope = 'user', token = undefined, replace = true } = {}) {
     const source = parseSkillSource(input);
     if (scope === 'project' && !project) throw error('Ouvrez un projet pour y installer une skill.');
     const packages = [];
@@ -425,7 +425,7 @@ class SkillsStore {
           // Built-in workflow cannot be shadowed by an untrusted project file.
           if (RESERVED.has(meta.name) && scope !== 'user') { warnings.push(`La skill ${meta.name} (${location}) masque un nom réservé et a été ignorée.`); continue; }
           let source = null;
-          try { const sourceFile = path.join(root, entry.name, SOURCE_FILE); if (fs.existsSync(sourceFile)) source = JSON.parse(fs.readFileSync(sourceFile, 'utf8')); } catch {}
+          try { const sourceFile = path.join(root, entry.name, SOURCE_FILE); if (fs.existsSync(sourceFile)) source = JSON.parse(fs.readFileSync(sourceFile, 'utf8')); } catch { /* not valid JSON: the fallback applies */ }
           const origin = source ? 'installed' : meta.origin;
           skills.set(meta.name, { ...meta, origin, source: source && source.source || null, location, directory: path.join(root, entry.name), scope: RESERVED.has(meta.name) ? 'builtin' : scope, enabled: !disabled.has(meta.name), instructions, folder: entry.name });
         }

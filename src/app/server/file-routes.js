@@ -1,3 +1,4 @@
+// @ts-check
 'use strict';
 
 // Project files, commands and code search.
@@ -23,52 +24,6 @@ function isInsideBase(base, target) {
   return rel === '' || (!!rel && !rel.startsWith('..') && !path.isAbsolute(rel));
 }
 
-async function fetchJSON(url, options) {
-  // A desktop-agent turn makes several ordered provider calls. Honour a
-  // provider's short 429 cooldown instead of failing the whole task after one
-  // desktop action. Retrying only 429 is safe: the provider rejected it before
-  // processing and the original request was not executed.
-  const wait = (ms) => new Promise((resolve, reject) => {
-    const timer = setTimeout(resolve, ms);
-    const signal = options && options.signal;
-    if (!signal) return;
-    const abort = () => { clearTimeout(timer); reject(signal.reason || new Error('Requete interrompue.')); };
-    if (signal.aborted) return abort();
-    signal.addEventListener('abort', abort, { once: true });
-  });
-  let res;
-  for (let attempt = 0; attempt < 4; attempt++) {
-    res = await fetch(url, options);
-    if (res.status !== 429 || attempt === 3) break;
-    const retryAfter = Number(res.headers.get('retry-after'));
-    const delayMs = Number.isFinite(retryAfter) && retryAfter > 0
-      ? Math.min(retryAfter * 1000, 30000)
-      : Math.min(1000 * (2 ** attempt), 8000);
-    // Consume the rejected body before retrying so the connection can be reused.
-    try { await res.arrayBuffer(); } catch {}
-    await wait(delayMs);
-  }
-  // Read the body as text first: a non-JSON error (empty body, OOM, an HTML 500,
-  // an Ollama plain-text error) then surfaces the REAL message instead of
-  // throwing on res.json() and bubbling up as a generic "connection error".
-  const raw = await res.text();
-  let data;
-  try {
-    data = raw ? JSON.parse(raw) : {};
-  } catch {
-    if (!res.ok) throw new Error(`HTTP ${res.status}: ${raw.slice(0, 300) || res.statusText}`);
-    throw new Error('Réponse non-JSON reçue du serveur distant.');
-  }
-  if (!res.ok) {
-    const errMsg =
-      data.error?.message || data.error?.type ||
-      (typeof data.error === 'string' ? data.error : '') ||
-      (data.error ? JSON.stringify(data.error) : '') || res.statusText;
-    throw new Error(errMsg);
-  }
-  return data;
-}
-
 // ---------------------------------------------------------------------------
 // FILE SYSTEM API
 // ---------------------------------------------------------------------------
@@ -77,7 +32,7 @@ async function fetchJSON(url, options) {
 app.get('/api/files', (req, res) => {
   try {
     const base = resolveBase(req.query.root);
-    const relPath = req.query.path || '';
+    const relPath = String(req.query.path || '');
     const fullPath = path.resolve(base, relPath);
 
     if (!isInsideBase(base, fullPath)) {
@@ -117,7 +72,7 @@ app.get('/api/files', (req, res) => {
 app.get('/api/file', (req, res) => {
   try {
     const base = resolveBase(req.query.root);
-    const relPath = req.query.path || '';
+    const relPath = String(req.query.path || '');
     const fullPath = path.resolve(base, relPath);
 
     if (!isInsideBase(base, fullPath)) {
@@ -144,7 +99,7 @@ app.get('/api/file', (req, res) => {
 app.get('/api/file/raw', (req, res) => {
   try {
     const base = resolveBase(req.query.root);
-    const fullPath = path.resolve(base, req.query.path || '');
+    const fullPath = path.resolve(base, String(req.query.path || ''));
     if (!req.query.root || !isInsideBase(base, fullPath)) return res.status(403).json({ error: 'Access denied' });
     if (!fs.existsSync(fullPath) || !fs.statSync(fullPath).isFile()) return res.status(404).json({ error: 'File not found' });
     if (fs.statSync(fullPath).size > 20 * 1024 * 1024) return res.status(413).json({ error: 'File too large' });

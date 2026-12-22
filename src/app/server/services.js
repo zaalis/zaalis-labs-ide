@@ -1,3 +1,4 @@
+// @ts-check
 'use strict';
 
 // Long-lived services shared by the routes.
@@ -93,13 +94,13 @@ const githubIntegration = new GitHubIntegration({ loadUsers, saveUsers, encrypt:
 const { MessengerContinuation } = require('../../integrations/messenger-continuation');
 const continuation = new MessengerContinuation({ file: chatsFile, run: async (id, input, onEvent) => {
   const { EventEmitter } = require('node:events');
-  const req = new EventEmitter();
+  const req = /** @type {any} */ (new EventEmitter());
   Object.assign(req, { user: loadUsers().find(u => u.id === id), body: { ...input, stream: true }, headers: {}, messengerContinuation: true });
   // A subsequent IDE permission change also applies when continuing by phone.
   req.body.permissionMode = req.user.permissionMode || input.permissionMode || 'supervised';
   if (input.team) req.body.team = input.team.map(agent => ({ ...agent, permissions: { ...agent.permissions,
     mode: agent.role?.mutating === false ? 'read-only' : req.body.permissionMode } }));
-  const res = new EventEmitter(); let result, failure;
+  const res = /** @type {any} */ (new EventEmitter()); let result = /** @type {any} */ (null); let failure;
   Object.assign(res, { status: () => res, setHeader: () => {}, flushHeaders: () => {},
     write: line => { if (!line.trim()) return; const event = JSON.parse(line); if (event.type === 'done') result = event.result; else if (event.type === 'error') failure = event.error; else onEvent?.(event); },
     end: () => { res.writableEnded = true; }, json: value => { result = value; } });

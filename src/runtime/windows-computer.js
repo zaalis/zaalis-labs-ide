@@ -216,7 +216,7 @@ $app.Run() | Out-Null
 
 function stopOverlay() {
   if (overlayProcess && overlayProcess.exitCode == null) {
-    try { overlayProcess.kill(); } catch {}
+    try { overlayProcess.kill(); } catch { /* already stopped */ }
   }
   overlayProcess = null;
 }
@@ -977,7 +977,7 @@ function bridgeScriptFile() {
     bridgeFile = path.join(os.tmpdir(), `zaalis-computer-${hash}.ps1`);
   }
   let current = null;
-  try { current = fs.readFileSync(bridgeFile, 'utf8'); } catch {}
+  try { current = fs.readFileSync(bridgeFile, 'utf8'); } catch { /* missing or unreadable: skipped */ }
   if (current !== content) {
     const partial = `${bridgeFile}.${process.pid}.tmp`;
     fs.writeFileSync(partial, content, 'utf8');

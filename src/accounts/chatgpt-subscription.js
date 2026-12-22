@@ -33,7 +33,7 @@ function loopbackOverride(name, fallback) {
   try {
     const url = new URL(raw);
     if (url.protocol === 'http:' && ['127.0.0.1', 'localhost', '[::1]'].includes(url.hostname)) return raw;
-  } catch {}
+  } catch { /* not a URL: refused below */ }
   return fallback;
 }
 const issuer = () => loopbackOverride('ZAALIS_CHATGPT_ISSUER', DEFAULT_ISSUER);
@@ -203,7 +203,7 @@ async function refreshSession(session, { fetchImpl = fetch } = {}) {
 
 // The endpoint gates models on a Codex client version: ask as the newest
 // client first, then as the ungated legacy sentinel.
-async function listModels(accessToken, { fetchImpl = fetch, publicApi = false, onCatalog } = {}) {
+async function listModels(accessToken, { fetchImpl = fetch, publicApi = false, onCatalog = undefined } = {}) {
   function catalog(rows) {
     onCatalog?.(rows.map(row => ({
       slug: row.slug.trim(), displayName: row.display_name,
@@ -419,7 +419,7 @@ function createSseReader() {
       const data = block.split(/\r?\n/).filter((line) => line.startsWith('data:'))
         .map((line) => line.slice(5).replace(/^ /, '')).join('\n');
       if (!data || data === '[DONE]') continue;
-      try { events.push(JSON.parse(data)); } catch {}
+      try { events.push(JSON.parse(data)); } catch { /* not valid JSON: the fallback applies */ }
     }
     return events;
   };
@@ -548,7 +548,7 @@ function duration(seconds) {
 async function upstreamError(response) {
   const raw = await response.text().catch(() => '');
   let body = null;
-  try { body = JSON.parse(raw); } catch {}
+  try { body = JSON.parse(raw); } catch { /* not valid JSON: the fallback applies */ }
   const detail = body && (body.error || body.detail);
   const info = detail && typeof detail === 'object' ? detail : {};
   const message = typeof detail === 'string' ? detail : String(info.message || '');

@@ -1,3 +1,4 @@
+// @ts-check
 'use strict';
 
 // Version and doctor.
@@ -28,10 +29,10 @@ app.get('/api/doctor', async (req, res) => {
       const r = await fetch(`${url}/api/tags`, { signal: ctrl.signal });
       clearTimeout(t);
       if (r.ok) { const d = await r.json().catch(() => ({})); ollama = { reachable: true, models: (d.models || []).length }; }
-    } catch {}
+    } catch { /* already stopped */ }
 
     let gguf = { variant: '', installed: false };
-    try { const v = detectEngineVariant(); gguf = { variant: v, installed: !!findExeRecursive(path.join(ENGINE_DIR, v), platformRuntime.engineBinary()) }; } catch {}
+    try { const v = detectEngineVariant(); gguf = { variant: v, installed: !!findExeRecursive(path.join(ENGINE_DIR, v), platformRuntime.engineBinary()) }; } catch { /* the graphics card cannot be read: shown as unknown */ }
 
     const installerPaths = [
       path.join(APP_DIR, 'native', 'installer', 'zaalis-setup.exe'),
@@ -40,7 +41,7 @@ app.get('/api/doctor', async (req, res) => {
     const installer = installerPaths.some((p) => { try { return fs.existsSync(p); } catch { return false; } });
 
     let scripts = [];
-    try { const pj = JSON.parse(fs.readFileSync(path.join(APP_DIR, 'package.json'), 'utf-8')); scripts = Object.keys(pj.scripts || {}); } catch {}
+    try { const pj = JSON.parse(fs.readFileSync(path.join(APP_DIR, 'package.json'), 'utf-8')); scripts = Object.keys(pj.scripts || {}); } catch { /* not valid JSON: the fallback applies */ }
 
     let projectGit = null;
     if (base && git.available) {

@@ -1,3 +1,4 @@
+// @ts-check
 'use strict';
 
 // Branches and diff of the open project.

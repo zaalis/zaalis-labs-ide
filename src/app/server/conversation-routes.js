@@ -1,3 +1,4 @@
+// @ts-check
 'use strict';
 
 // Chats, tasks, history and recent projects.
@@ -80,7 +81,7 @@ app.put('/api/recent-projects', (req, res) => {
 // GET /api/history?project=...
 app.get('/api/history', (req, res) => {
   try {
-    const project = req.query.project;
+    const project = String(req.query.project || '');
     if (!project) return res.status(400).json({ error: 'project query param is required' });
 
     const historyPath = path.join(project, '.zaalis', 'history.json');

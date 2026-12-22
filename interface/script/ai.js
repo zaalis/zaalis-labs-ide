@@ -1946,7 +1946,7 @@ async function loadUserChats() {
                 state[HIST[kind].store] = await res.json();
                 _chatSnap[kind] = JSON.stringify(state[HIST[kind].store] || []);
             }
-        } catch {}
+        } catch { /* unavailable: the previous state is kept */ }
     }
     renderHistory();
     // Push the locally-stored recent projects to the account so the mobile
@@ -1988,7 +1988,7 @@ async function syncChatsFromServer() {
             if (remoteActive?.remoteRevision && remoteActive.remoteRevision !== oldActive?.remoteRevision && document.getElementById('view-' + cfg.tab)?.classList.contains('active')) refreshActive = [kind, state[cfg.current]];
             state[cfg.store] = mergeConversations(state[cfg.store] || [], Array.isArray(server) ? server : [], state[cfg.current]);
             changed = true;
-        } catch {}
+        } catch { /* unavailable: the previous state is kept */ }
     }
     if (changed) renderHistory();
     if (refreshActive) await loadConversation(...refreshActive);
@@ -2995,7 +2995,7 @@ function setupVoiceRecognition(btnId, textareaId) {
         if (transcriptController) transcriptController.abort();
         transcriptController = null;
         finishAction = 'cancel';
-        if (recorder && recorder.state !== 'inactive') try { recorder.stop(); } catch {}
+        if (recorder && recorder.state !== 'inactive') try { recorder.stop(); } catch { /* already stopped */ }
         releaseMicrophone();
         setPhase('idle');
         textarea.focus();
@@ -3055,7 +3055,7 @@ async function attachIntegratedTerminal(id) {
     $('#terminal-output').textContent = cleanTerminalOutput(snap.output);
     terminalStream = new EventSource(`/api/terminal/sessions/${encodeURIComponent(id)}/stream`);
     terminalStream.addEventListener('snapshot', (e) => {
-        try { const data = JSON.parse(e.data); $('#terminal-cwd').textContent = data.cwd || ''; $('#terminal-output').textContent = cleanTerminalOutput(data.output); } catch {}
+        try { const data = JSON.parse(e.data); $('#terminal-cwd').textContent = data.cwd || ''; $('#terminal-output').textContent = cleanTerminalOutput(data.output); } catch { /* not valid JSON: the fallback applies */ }
     });
     terminalStream.addEventListener('data', (e) => { try { appendTerminalOutput(JSON.parse(e.data)); } catch { appendTerminalOutput(e.data); } });
     terminalStream.addEventListener('exit', () => appendTerminalOutput(uiText('\n[terminal fermé]\n')));
@@ -3095,7 +3095,7 @@ if (terminalInput) terminalInput.addEventListener('keydown', async (e) => {
 const terminalCloseBtn = $('#terminal-close-btn');
 if (terminalCloseBtn) terminalCloseBtn.addEventListener('click', async () => {
     if (terminalStream) { terminalStream.close(); terminalStream = null; }
-    if (terminalSessionId) { try { await fetch(`/api/terminal/sessions/${encodeURIComponent(terminalSessionId)}`, { method: 'DELETE' }); } catch {} }
+    if (terminalSessionId) { try { await fetch(`/api/terminal/sessions/${encodeURIComponent(terminalSessionId)}`, { method: 'DELETE' }); } catch { /* already gone: nothing left to undo */ } }
     terminalSessionId = null; terminalSessionOrigin = null;
     $('#integrated-terminal').classList.add('hidden');
 });
@@ -3107,6 +3107,6 @@ document.addEventListener('terminal-profile-changed', async () => {
     const oldId = terminalSessionId;
     if (terminalStream) { terminalStream.close(); terminalStream = null; }
     terminalSessionId = null; terminalSessionOrigin = null;
-    try { await fetch(`/api/terminal/sessions/${encodeURIComponent(oldId)}`, { method: 'DELETE' }); } catch {}
+    try { await fetch(`/api/terminal/sessions/${encodeURIComponent(oldId)}`, { method: 'DELETE' }); } catch { /* already gone: nothing left to undo */ }
     try { await openIntegratedTerminal(); } catch (err) { toast(err.message || 'Terminal indisponible'); }
 });

@@ -1,3 +1,4 @@
+// @ts-check
 'use strict';
 
 // Chat and agent turns.
@@ -9,7 +10,7 @@ const accountSubscriptions = require('../../accounts/account-subscriptions');
 const workspaceContext = require('../../agent/workspace-context');
 const { bindingCapabilities } = require('../../accounts/model-capabilities');
 
-const { DATA_DIR, app } = require('./environment');
+const { DATA_DIR, app, errorJournal } = require('./environment');
 const { userApiKeys } = require('./accounts');
 const {
   automationManager, commandsStore, computerRuns, continuation, conversationEvents, conversationStore, fileCheckpoints,
@@ -76,7 +77,7 @@ async function rustAgentHttp(req, res, next) {
   };
   const emit = (event) => {
     if (!wantsStream) return;
-    try { openStream(); res.write(JSON.stringify(event) + '\n'); } catch {}
+    try { openStream(); res.write(JSON.stringify(event) + '\n'); } catch { /* the client has disconnected */ }
   };
   const controller = new AbortController();
   let computerToken = '';
@@ -84,7 +85,7 @@ async function rustAgentHttp(req, res, next) {
   let workspaceEntry = null;
   let workspaceRun = null;
   let conversationLock;
-  let recordedTurn;
+  /** @type {any} */ let recordedTurn;
   req.once('aborted', () => controller.abort());
   res.once('close', () => { if (!res.writableEnded) controller.abort(); });
   try {
@@ -102,7 +103,7 @@ async function rustAgentHttp(req, res, next) {
         language: body.language || 'fr', permissionMode: body.permissionMode || 'supervised', reasoningLevel: body.reasoningLevel, systemPrompt: body.systemPrompt });
     }
     let conversation = null;
-    if (body.conversationId) { try { conversation = conversationStore.find(req.user.id, body.conversationId, kind); } catch {} }
+    if (body.conversationId) { try { conversation = conversationStore.find(req.user.id, body.conversationId, kind); } catch { /* unknown conversation: treated as a new one below */ } }
     if (conversation && !body.sessionId) body.sessionId = conversation.sessionId;
     if (conversation && (!Array.isArray(body.history) || !body.history.length)) body.history = conversation.apiHistory || [];
     const root = workspaceContext.agentRoot(body, req.user, path.join(DATA_DIR, 'chat-workspaces', req.user.id), conversation);
@@ -190,7 +191,7 @@ async function rustAgentHttp(req, res, next) {
     })) : null;
     const lead = providerBinding(model, body.submodel) || { provider: model, model: body.submodel };
     if (conversation) {
-      recordedTurn = { user: req.user.id, id: conversation.id, kind, body, turnId: crypto.randomUUID() };
+      recordedTurn = /** @type {any} */ ({ user: req.user.id, id: conversation.id, kind, body, turnId: crypto.randomUUID() });
       conversationStore.beginTurn(req.user.id, conversation.id, kind, body, recordedTurn.turnId);
     }
     const remembered = generalMemory.recall(req.user.id, root, message);
@@ -205,7 +206,7 @@ async function rustAgentHttp(req, res, next) {
     const finalReport = body.language === 'en'
       ? 'FINAL REPORT (mandatory): always end your final answer with a short section titled "**Mini report**": 2 to 5 bullets saying what you did (files created or changed, commands run, results, checks performed) and what is left or not verified. When you only answered a question without acting, one line is enough. Never invent an action you did not take.'
       : 'RAPPORT FINAL (obligatoire) : termine toujours ta réponse finale par une courte section intitulée « **Mini rapport** » : 2 à 5 puces qui disent ce que tu as fait (fichiers créés ou modifiés, commandes lancées, résultats, vérifications) et ce qui reste à faire ou n’a pas été vérifié. Si tu as seulement répondu à une question sans agir, une ligne suffit. N’invente jamais une action que tu n’as pas faite.';
-    const result = await rustAgentBridge.run({
+    const result = /** @type {any} */ (await rustAgentBridge.run({
       userId: req.user.id,
       keys: userApiKeys(req.user),
       root,
@@ -247,15 +248,15 @@ async function rustAgentHttp(req, res, next) {
         workspaceEntry.agents.set(String(agent.id),isolated ? {...workspaceRun,projectRoot:isolated,root:isolated,run:workspaceRun} : workspaceRun);
       }
       emit(event);
-    }));
+    })));
     if (recordedTurn) {
       conversationStore.finishTurn(req.user.id, conversation.id, kind, body, result, result.error || null);
       recordedTurn.finished = true;
     }
     if (checkpoint) result.checkpoint = { id: checkpoint.id, root };
-    if (workspaceRun?.selected) { result.workspaceSelection = workspaceRun.selected; emit({ type: 'workspace_selected', ...workspaceRun.selected }); }
+    if (workspaceRun?.selected) { result.workspaceSelection = workspaceRun.selected; emit({ type: 'workspace_selected', ...Object(workspaceRun.selected) }); }
     if (workspaceRun && !skillCommand) {
-      try { const drafted = skillsStore.draftFromTurn(req.user.id, message, result); if (drafted) { result.skillDraft = drafted; emit({ type: 'skill_drafted', skill: drafted }); } } catch {}
+      try { const drafted = skillsStore.draftFromTurn(req.user.id, message, result); if (drafted) { result.skillDraft = drafted; emit({ type: 'skill_drafted', skill: drafted }); } } catch (error) { errorJournal.record({ source: 'skills', code: 'draft_failed', message: 'Brouillon de skill non créé.', detail: error.message }); }
     }
     if (wantsStream) {
       emit({ type: 'done', result });
@@ -264,11 +265,11 @@ async function rustAgentHttp(req, res, next) {
     return res.json(result);
   } catch (error) {
     if (recordedTurn && !recordedTurn.finished) {
-      try { conversationStore.finishTurn(recordedTurn.user, recordedTurn.id, recordedTurn.kind, recordedTurn.body, null, error.message); } catch {}
+      try { conversationStore.finishTurn(recordedTurn.user, recordedTurn.id, recordedTurn.kind, recordedTurn.body, null, error.message); } catch (error) { errorJournal.record({ source: 'conversation', code: 'turn_not_saved', message: 'Fin de tour non enregistrée.', detail: error.message }); }
     }
     if (wantsStream) {
       openStream(res.headersSent ? 200 : (error.status || 500));
-      try { res.write(JSON.stringify({ type: 'error', error: error.message || String(error) }) + '\n'); } catch {}
+      try { res.write(JSON.stringify({ type: 'error', error: error.message || String(error) }) + '\n'); } catch { /* the client has disconnected */ }
       return res.end();
     }
     return res.status(error.status || 500).json({ error: error.message || String(error) });
@@ -277,7 +278,7 @@ async function rustAgentHttp(req, res, next) {
     if (workspaceEntry && workspaceRun) for (const [id, context] of workspaceEntry.agents) if (context === workspaceRun || context.run === workspaceRun) workspaceEntry.agents.delete(id);
     if (computerToken && computerRuns.get(computerToken)?.session === computerSession) computerRuns.delete(computerToken);
     if (computerSession) {
-      try { await automationManager.complete(computerSession); } catch { try { await automationManager.stop(computerSession, 'Tache interrompue.'); } catch {} }
+      try { await automationManager.complete(computerSession); } catch { try { await automationManager.stop(computerSession, 'Tache interrompue.'); } catch { /* already stopped */ } }
     }
   }
 }
@@ -337,7 +338,7 @@ async function generateGrokImage(user, body) {
   }
   if (!b64) throw Object.assign(new Error("Aucune image n'a été générée par l'API xAI."), { status: 502 });
   if (/^\/9j\//.test(b64)) mime = 'image/jpeg';
-  const title = prompt.replace(/[\[\]()\r\n]+/g, ' ').trim().slice(0, 120);
+  const title = prompt.replace(/[[\]()\r\n]+/g, ' ').trim().slice(0, 120);
   return `![${title}](data:${mime};base64,${b64})`;
 }
 
@@ -359,7 +360,7 @@ async function rustChatHttp(req, res, next) {
     }
     const modelFacts = await capabilitiesForUser(req.user, body.model, body.submodel);
     const target = providerBinding(body.model, body.submodel) || { provider: String(body.model), model: body.submodel };
-    const result = await rustAgentBridge.run({
+    const result = /** @type {any} */ (await rustAgentBridge.run({
       userId: req.user.id,
       keys: userApiKeys(req.user),
       root: workspaceContext.agentRoot(body, req.user, path.join(DATA_DIR, 'chat-workspaces', req.user.id)),
@@ -390,7 +391,7 @@ async function rustChatHttp(req, res, next) {
         res.once('close', () => { if (!res.writableEnded) controller.abort(); });
         return controller.signal;
       })(),
-    }, mirrorWebTools(req, () => {}));
+    }, mirrorWebTools(req, () => {})));
     return res.json({
       response: result.response || '',
       thinking: result.thinking || undefined,

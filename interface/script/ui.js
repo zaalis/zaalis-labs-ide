@@ -298,7 +298,7 @@ async function pickProjectFolder(initialPath = '') {
         const data = await res.json();
         if (data && data.path) return data.path;
         if (data && data.cancelled) return null;
-    } catch {}
+    } catch { /* unavailable: the previous state is kept */ }
     return promptProjectPath(initialPath);
 }
 $('#close-project-modal').addEventListener('click', () => closeProjectPathModal());
@@ -1603,7 +1603,7 @@ function setupAuth() {
     // Logout
     const logoutBtn = $('#logout-btn');
     if (logoutBtn) logoutBtn.addEventListener('click', async () => {
-        try { await fetch('/api/auth/logout', { method: 'POST' }); } catch {}
+        try { await fetch('/api/auth/logout', { method: 'POST' }); } catch { /* already gone: nothing left to undo */ }
         showAuthOverlay();
     });
 }

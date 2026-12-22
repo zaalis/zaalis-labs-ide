@@ -1,3 +1,4 @@
+// @ts-check
 'use strict';
 
 // Loopback adapters called by the Rust core.
@@ -194,7 +195,7 @@ app.post(['/api/internal/chatgpt/v1/chat/completions', '/api/internal/openai/v1/
     if (controller.signal.aborted) return res.end();
     const message = error.message || String(error);
     if (!res.headersSent) return refuse(error.status || 502, message);
-    try { res.write(`data: ${JSON.stringify({ error: { message } })}\n\n`); } catch {}
+    try { res.write(`data: ${JSON.stringify({ error: { message } })}\n\n`); } catch { /* the client has disconnected */ }
     return res.end();
   }
 });
@@ -232,11 +233,11 @@ app.post('/api/internal/vertex/v1/chat/completions', async (req, res) => {
     res.setHeader('Content-Type', upstream.headers.get('content-type') || 'application/json');
     res.setHeader('Cache-Control', 'no-cache, no-transform');
     if (typeof res.flushHeaders === 'function') res.flushHeaders();
-    for await (const chunk of upstream.body) res.write(chunk);
+    for await (const chunk of /** @type {any} */ (upstream.body)) res.write(chunk);
     return res.end();
   } catch (error) {
     if (controller.signal.aborted) return res.end();
-    if (res.headersSent) { try { res.write(`data: ${JSON.stringify({ error: { message: 'Flux Vertex AI interrompu.' } })}\n\n`); } catch {} return res.end(); }
+    if (res.headersSent) { try { res.write(`data: ${JSON.stringify({ error: { message: 'Flux Vertex AI interrompu.' } })}\n\n`); } catch { /* the client has disconnected */ } return res.end(); }
     return refuse(error.status || 502, error.status ? error.message : 'Vertex AI est injoignable. Vérifiez la connexion Internet.', error.code || 'unreachable', error.stack || error.message);
   }
 });
@@ -264,7 +265,7 @@ async function claudeFallbackResponse(user, body, res, signal, error, sourceId =
     headers: { 'Content-Type': 'application/json', ...(endpoint.key ? { Authorization: `Bearer ${endpoint.key}` } : {}) },
     body: JSON.stringify({ ...body, reasoning_effort: undefined, model: target.model, stream: streaming }),
   });
-  if (!upstream.ok) { try { await upstream.body.cancel(); } catch {} return false; }
+  if (!upstream.ok) { try { await upstream.body.cancel(); } catch { /* unavailable: the previous state is kept */ } return false; }
   source.adapter().noteFallback({ at: Date.now(), label: target.label, model: target.model, kind: target.kind, reason: error.code });
   const notice = `↪ Limite ${source.label} atteinte : réponse de ${target.label} (${target.model}).\n\n`;
   if (!streaming) {
@@ -281,7 +282,7 @@ async function claudeFallbackResponse(user, body, res, signal, error, sourceId =
     if (typeof res.flushHeaders === 'function') res.flushHeaders();
   }
   res.write(`data: ${JSON.stringify({ id: `chatcmpl-fb${Date.now().toString(36)}`, object: 'chat.completion.chunk', created: Math.floor(Date.now() / 1000), model: target.model, choices: [{ index: 0, delta: { role: 'assistant', content: notice }, finish_reason: null }] })}\n\n`);
-  for await (const piece of upstream.body) res.write(piece);
+  for await (const piece of /** @type {any} */ (upstream.body)) res.write(piece);
   res.end();
   return true;
 }
@@ -325,7 +326,7 @@ app.post(['/api/internal/claude-code/v1/chat/completions', '/api/internal/antigr
       try { if (await claudeFallbackResponse(user, body, res, controller.signal, error, isAntigravity ? 'antigravity' : 'claude-code')) return; } catch (switchError) { /* keep the original explanation */ }
     }
     const message = error.status ? error.message : `${label} a rencontré une erreur inattendue.`;
-    if (res.headersSent) { try { res.write(`data: ${JSON.stringify({ error: { message } })}\n\n`); } catch {} return res.end(); }
+    if (res.headersSent) { try { res.write(`data: ${JSON.stringify({ error: { message } })}\n\n`); } catch { /* the client has disconnected */ } return res.end(); }
     return refuse(error.status || 502, message, error.code || 'failed', error.stack || String(error));
   }
 });
@@ -363,7 +364,7 @@ app.post('/api/internal/subscription/:provider/v1/chat/completions', async (req,
     if (controller.signal.aborted) return res.end();
     const message = error.message || String(error);
     if (!res.headersSent) return res.status(error.status || 502).json({ error: { message } });
-    try { res.write(`data: ${JSON.stringify({ error: { message } })}\n\n`); } catch {}
+    try { res.write(`data: ${JSON.stringify({ error: { message } })}\n\n`); } catch { /* the client has disconnected */ }
     return res.end();
   }
 });

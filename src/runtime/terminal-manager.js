@@ -191,7 +191,7 @@ class TerminalManager {
     session.disposeRequested = true;
     // onExit marks a session closed before the PTY addon has necessarily
     // disposed its pipes. Always release the native PTY handle as well.
-    try { session.proc.kill(); } catch {}
+    try { session.proc.kill(); } catch { /* already stopped */ }
     disposeQuietConptyOutput(session.proc);
   }
 

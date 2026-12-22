@@ -66,7 +66,7 @@ class FileCheckpoints {
       await git(['add', '-A', '--ignore-errors', '.'], { gitDir, workTree: root, timeout: 60000 }).catch(() => {});
       const tree = (await git(['write-tree'], { gitDir, workTree: root })).trim();
       let parent = '';
-      try { parent = (await git(['rev-parse', '-q', '--verify', 'HEAD'], { gitDir, workTree: root })).trim(); } catch {}
+      try { parent = (await git(['rev-parse', '-q', '--verify', 'HEAD'], { gitDir, workTree: root })).trim(); } catch { /* unavailable: the previous state is kept */ }
       // The same request again on unchanged files (a retry): reuse that point.
       // A new request gets its own entry, so /rewind lists one per turn.
       if (parent && label !== 'avant restauration') {
@@ -112,7 +112,7 @@ class FileCheckpoints {
       for (const rel of added) {
         const full = path.resolve(root, rel);
         if (!full.startsWith(resolvedRoot + path.sep)) continue;
-        try { fs.rmSync(full, { force: true }); } catch {}
+        try { fs.rmSync(full, { force: true }); } catch { /* already gone: nothing left to undo */ }
         // Folders the turn created and that are now empty go too.
         for (let dir = path.dirname(full); dir.startsWith(resolvedRoot + path.sep); dir = path.dirname(dir)) {
           try { fs.rmdirSync(dir); } catch { break; }

@@ -26,7 +26,7 @@ const registry = (args) => new Promise((resolve) => {
 function tree(dir, base = '') {
   const found = [];
   let names = [];
-  try { names = fs.readdirSync(path.join(dir, base), { withFileTypes: true }); } catch {}
+  try { names = fs.readdirSync(path.join(dir, base), { withFileTypes: true }); } catch { /* missing or unreadable: skipped */ }
   for (const entry of names) {
     if (entry.name === '__pycache__') continue;
     const relative = path.join(base, entry.name);
@@ -159,7 +159,7 @@ const houdini = {
     const found = new Set();
     for (const install of installs) {
       const file = path.join(await houdini.prefs(install.version, env, query), 'packages', 'houdini_mcp.json');
-      try { if (/"HOUDINI_MCP_PORT"\s*:\s*"9877"/.test(fs.readFileSync(file, 'utf8'))) found.add(file); } catch {}
+      try { if (/"HOUDINI_MCP_PORT"\s*:\s*"9877"/.test(fs.readFileSync(file, 'utf8'))) found.add(file); } catch { /* missing or unreadable: skipped */ }
     }
     return [...found];
   },

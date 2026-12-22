@@ -15,7 +15,7 @@ function clean(value, max = 3000) {
 }
 function projectKey(root) {
   let resolved = path.resolve(root);
-  try { resolved = fs.realpathSync.native(resolved); } catch {}
+  try { resolved = fs.realpathSync.native(resolved); } catch { /* does not exist yet: keep the path as given */ }
   return hash(process.platform === 'win32' ? resolved.toLowerCase() : resolved);
 }
 class CorrectionMemory {

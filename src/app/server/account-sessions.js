@@ -1,3 +1,4 @@
+// @ts-check
 'use strict';
 
 // Subscription sessions kept in the vault: ChatGPT, Kimi, Grok.
@@ -180,7 +181,7 @@ const xaiRateLimitCache = new Map((() => {
 })());
 function rememberXaiRateLimits(userId, limits) {
   xaiRateLimitCache.set(userId, { ...limits, at: Date.now() });
-  try { fs.writeFileSync(XAI_LIMITS_FILE, JSON.stringify(Object.fromEntries(xaiRateLimitCache))); } catch {}
+  try { fs.writeFileSync(XAI_LIMITS_FILE, JSON.stringify(Object.fromEntries(xaiRateLimitCache))); } catch { /* a cache: rebuilt by the next answer */ }
 }
 
 module.exports = {

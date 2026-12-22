@@ -347,7 +347,7 @@ SLASH_HANDLERS.reset = async (arg, out, lang) => {
                       : 'Réinitialiser réglages, historique et préférences locaux sur cette machine ? (Les clés API restent côté serveur.)',
         { danger: true, title: lang === 'en' ? 'Local reset' : 'Réinitialisation locale' });
     if (!ok) return;
-    try { localStorage.removeItem('zaalis-state'); localStorage.removeItem('zaalis-recent'); } catch {}
+    try { localStorage.removeItem('zaalis-state'); localStorage.removeItem('zaalis-recent'); } catch { /* storage unavailable or damaged: defaults apply */ }
     _sysMsg(out, lang === 'en' ? 'Local data cleared. Reloading…' : 'Données locales effacées. Rechargement…');
     setTimeout(() => location.reload(), 600);
 };
@@ -562,7 +562,7 @@ SLASH_HANDLERS.files = async (arg, out, lang) => {
                 html += `<div class="help-cat">${lang === 'en' ? 'Project root' : 'Racine du projet'}</div>`;
                 html += data.files.map((f) => `<div class="glob-row">${_esc(f)}</div>`).join('');
             }
-        } catch {}
+        } catch { /* unavailable: the previous state is kept */ }
     }
     _sysHTML(out, _toolCard(lang === 'en' ? 'Files' : 'Fichiers', null, html));
 };
@@ -571,7 +571,7 @@ SLASH_HANDLERS.doctor = async (arg, out, lang) => {
     const root = state.projectRoot ? `?root=${encodeURIComponent(state.projectRoot)}` : '';
     const data = await _getJSON(`/api/doctor${root}`);
     let keys = {};
-    try { const k = await _getJSON('/api/keys'); keys = (k && k.keys) || {}; } catch {}
+    try { const k = await _getJSON('/api/keys'); keys = (k && k.keys) || {}; } catch { /* unavailable: the previous state is kept */ }
     const mark = (ok, warn) => warn ? '<span class="doc-warn">●</span>' : (ok ? '<span class="doc-ok">●</span>' : '<span class="doc-bad">●</span>');
     const line = (ok, label, detail, warn) => `<div class="doc-row">${mark(ok, warn)}<span class="doc-label">${_esc(label)}</span><span class="doc-detail">${_esc(detail || '')}</span></div>`;
     const cfgKeys = Object.keys(keys).filter((p) => keys[p] && keys[p].set);
@@ -597,7 +597,7 @@ SLASH_HANDLERS.version = async (arg, out, lang) => {
 SLASH_HANDLERS.status = async (arg, out, lang) => {
     const root = state.projectRoot ? `?root=${encodeURIComponent(state.projectRoot)}` : '';
     let d = {};
-    try { d = await _getJSON(`/api/doctor${root}`); } catch {}
+    try { d = await _getJSON(`/api/doctor${root}`); } catch { /* unavailable: the previous state is kept */ }
     const rows = [
         [lang === 'en' ? 'Model' : 'Modèle', `${modelSelect.value} / ${submodelSelect.value}`],
         [lang === 'en' ? 'Project' : 'Projet', state.projectRoot ? state.projectRoot.split(/[\\/]/).pop() : (lang === 'en' ? '(none)' : '(aucun)')],
@@ -713,7 +713,7 @@ SLASH_HANDLERS.memory = async (arg, out, lang) => {
                 _sysHTML(out, _toolCard(name, null, `<pre class="tool-pre">${_esc(body)}</pre>`));
                 return;
             }
-        } catch {}
+        } catch { /* unavailable: the previous state is kept */ }
     }
     _sysMsg(out, lang === 'en' ? 'No ZAALIS.md / AGENTS.md found. Create one with /init.' : 'Aucun ZAALIS.md / AGENTS.md. Crée-en un avec /init.');
 };
@@ -743,13 +743,13 @@ SLASH_HANDLERS.remember = async (arg, out, lang) => {
         const r = await fetch(`/api/file?root=${encodeURIComponent(state.projectRoot)}&path=ZAALIS.md`);
         const d = await r.json().catch(() => ({}));
         if (r.ok && !d.error && typeof d.content === 'string') current = d.content;
-    } catch {}
+    } catch { /* unavailable: the previous state is kept */ }
     const name = state.projectRoot.split(/[\\/]/).pop() || 'projet';
     const base = current
         ? current.replace(/\s+$/, '') + '\n'
         : `# ${name}\n\n${lang === 'en' ? 'Project notes for the AI assistant (zaalis IDE).' : "Notes de projet pour l'assistant IA (zaalis IDE)."}\n\n## Notes\n`;
     await _postJSON('/api/file', { root: state.projectRoot, path: 'ZAALIS.md', content: base + `- ${note}\n` });
-    if (typeof loadFileTree === 'function') { try { await loadFileTree(); } catch {} }
+    if (typeof loadFileTree === 'function') { try { await loadFileTree(); } catch { /* unavailable: the previous state is kept */ } }
     _sysMsg(out, lang === 'en' ? 'Note added to ZAALIS.md.' : 'Note ajoutée à ZAALIS.md.');
 };
 
@@ -764,7 +764,7 @@ SLASH_HANDLERS.init = async (arg, out, lang) => {
             _sysMsg(out, lang === 'en' ? 'ZAALIS.md already exists — not overwritten.' : 'ZAALIS.md existe déjà — non écrasé.');
             return;
         }
-    } catch {}
+    } catch { /* unavailable: the previous state is kept */ }
     const name = state.projectRoot.split(/[\\/]/).pop() || 'projet';
     const tmpl = `# ${name}\n\n` +
         (lang === 'en'

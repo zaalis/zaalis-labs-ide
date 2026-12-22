@@ -232,7 +232,7 @@
             card.appendChild(command);
             if (info.canAutoInstall) actions.appendChild(button(t('Installer Antigravity CLI', 'Install Antigravity CLI'), 'btn-primary', () => startJob('install'), busy));
             actions.append(
-                button(t('Copier la commande', 'Copy command'), 'btn-ghost', async () => { try { await navigator.clipboard.writeText(command.textContent); } catch {} }),
+                button(t('Copier la commande', 'Copy command'), 'btn-ghost', async () => { try { await navigator.clipboard.writeText(command.textContent); } catch { /* clipboard refused: the text stays on screen */ } }),
                 button(t('Vérifier à nouveau', 'Check again'), info.canAutoInstall ? 'btn-ghost' : 'btn-primary', refresh, busy));
         } else if (info.reason === 'update') {
             card.appendChild(paragraph(t(`Antigravity CLI ${info.version || ''} est trop ancien : mettez-le à jour.`, `Antigravity CLI ${info.version || ''} is too old: update it.`), 'chatgpt-sub-error'));

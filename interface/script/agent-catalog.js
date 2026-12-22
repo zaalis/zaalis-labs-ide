@@ -99,7 +99,7 @@
                     removed: card.dataset.removed === '1',
                 })),
             }));
-        } catch {}
+        } catch { /* storage unavailable or damaged: defaults apply */ }
     }
 
     // Adds a member (a new card). Returns it, or null when the team is full.
@@ -156,7 +156,7 @@
                 savedTeam = data.members.filter(item => item && typeof item.agent === 'string');
                 pendingRestore = savedTeam.filter(item => item.id);
             }
-        } catch {}
+        } catch { /* storage unavailable or damaged: defaults apply */ }
         return savedTeam;
     }
     function initCatalogCard(card) {

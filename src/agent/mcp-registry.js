@@ -126,7 +126,7 @@ function knownLocations(name, env, windows) {
     // `pip install --user` scripts: %APPDATA%\Python\Python3xx\Scripts.
     try {
       for (const entry of fs.readdirSync(path.join(env.APPDATA, 'Python')).sort().reverse()) found.push(path.join(env.APPDATA, 'Python', entry, 'Scripts', name));
-    } catch {}
+    } catch { /* missing or unreadable: skipped */ }
   }
   return found;
 }
@@ -243,8 +243,8 @@ function connectStdio(server, timeoutMs) {
     closed = error;
     for (const entry of pending.values()) { clearTimeout(entry.timer); entry.reject(error); }
     pending.clear();
-    try { child.stdin.end(); } catch {}
-    try { child.kill(); } catch {}
+    try { child.stdin.end(); } catch { /* already stopped */ }
+    try { child.kill(); } catch { /* already stopped */ }
   };
   child.on('error', (error) => fail(new Error(`Lancement du serveur MCP impossible : ${error.message}`)));
   child.on('exit', () => fail(new Error('Le serveur MCP s’est arrêté.')));

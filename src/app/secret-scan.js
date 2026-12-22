@@ -1,3 +1,4 @@
+// @ts-check
 'use strict';
 
 // Last check before a commit: a credential that reaches a pushed commit has to
@@ -5,6 +6,7 @@
 
 const FILE_NAMES = /(^|\/)(\.env(\.(?!example$|sample$|template$)[\w.-]+)?|id_rsa|id_dsa|id_ecdsa|id_ed25519|credentials\.json|\.npmrc|\.pypirc)$|\.(pem|p12|pfx|keystore)$/i;
 
+/** @type {[string, RegExp][]} */
 const PATTERNS = [
   ['clé privée', /-----BEGIN (?:RSA |EC |OPENSSH |DSA |PGP |ENCRYPTED )?PRIVATE KEY/],
   ['clé Anthropic', /\bsk-ant-[A-Za-z0-9_-]{20,}/],

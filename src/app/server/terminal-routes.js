@@ -1,3 +1,4 @@
+// @ts-check
 'use strict';
 
 // Integrated terminal sessions.
@@ -29,10 +30,10 @@ app.get('/api/terminal/sessions/:id/stream', (req, res) => {
   const session = terminalManager.get(String(req.params.id || ''), req.user.id);
   if (!session) return res.status(404).end();
   res.setHeader('Content-Type', 'text/event-stream'); res.setHeader('Cache-Control', 'no-cache'); res.setHeader('Connection', 'keep-alive');
-  const write = (event, value) => { try { res.write(`event: ${event}\ndata: ${JSON.stringify(value)}\n\n`); } catch {} };
+  const write = (event, value) => { try { res.write(`event: ${event}\ndata: ${JSON.stringify(value)}\n\n`); } catch { /* the client has disconnected */ } };
   write('snapshot', terminalManager.snapshot(session));
   const onData = (data) => write('data', data);
-  const onExit = (data) => { write('exit', data); try { res.end(); } catch {} };
+  const onExit = (data) => { write('exit', data); try { res.end(); } catch { /* the client has disconnected */ } };
   session.events.on('data', onData); session.events.once('exit', onExit);
   req.on('close', () => { session.events.removeListener('data', onData); session.events.removeListener('exit', onExit); });
 });

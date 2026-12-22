@@ -59,7 +59,7 @@ function request(inst, method, route, body) {
       res.on('data', (chunk) => { size += chunk.length; if (size > 1024 * 1024) req.destroy(new Error('Réponse Opale trop volumineuse.')); else chunks.push(chunk); });
       res.on('end', () => {
         let data = null;
-        try { data = JSON.parse(Buffer.concat(chunks).toString('utf8')); } catch {}
+        try { data = JSON.parse(Buffer.concat(chunks).toString('utf8')); } catch { /* not valid JSON: the fallback applies */ }
         if (res.statusCode >= 200 && res.statusCode < 300) resolve(data || {});
         else reject(Object.assign(new Error((data && data.error) || `Opale HTTP ${res.statusCode}`), { status: res.statusCode }));
       });
@@ -172,7 +172,7 @@ async function greet() {
   greeted = key;
   try { await hello(inst); } catch { greeted = ''; }
 }
-async function bye(inst) { greeted = ''; try { await request(inst, 'POST', '/api/agent/bye', {}); } catch {} }
+async function bye(inst) { greeted = ''; try { await request(inst, 'POST', '/api/agent/bye', {}); } catch { /* already gone: nothing left to undo */ } }
 
 // tools/list of the running Opale, remembered for as long as that process lives.
 let toolCache = { key: '', tools: [] };

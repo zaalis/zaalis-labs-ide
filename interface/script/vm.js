@@ -60,7 +60,7 @@
   async function api(url, body) {
     const response = await fetch(url, body ? { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) } : {});
     let value = null;
-    try { value = await response.json(); } catch {}
+    try { value = await response.json(); } catch { /* unavailable: the previous state is kept */ }
     if (!response.ok || !value || value.error) throw new Error((value && value.error) || t('Machine virtuelle indisponible.'));
     return value;
   }
@@ -205,7 +205,7 @@
     fit = new FitAddon.FitAddon(); terminal.loadAddon(fit); terminal.open(el.console);
     new ResizeObserver(() => {
       if (!el.console.clientWidth || !el.console.clientHeight) return;
-      try { fit.fit(); } catch {}
+      try { fit.fit(); } catch { /* the panel is hidden: fitted when shown */ }
       // A drag sends many sizes: tell the guest only once it settles.
       clearTimeout(resizeTimer);
       resizeTimer = setTimeout(() => { if (terminalId) api(`/api/terminal/sessions/${terminalId}/resize`, { cols: terminal.cols, rows: terminal.rows }).catch(() => {}); }, 120);
@@ -249,7 +249,7 @@
     source.addEventListener('snapshot', event => { if (stream !== source) return; const value = JSON.parse(event.data); terminal.reset(); terminal.write(value.output); });
     source.addEventListener('data', event => { if (stream === source) terminal.write(JSON.parse(event.data)); });
     source.addEventListener('exit', () => { if (stream !== source) return; terminal.write(t('\r\n[session fermée]\r\n')); source.close(); stream = null; });
-    try { fit.fit(); } catch {}
+    try { fit.fit(); } catch { /* the panel is hidden: fitted when shown */ }
   }
 
   function systemState(value) {

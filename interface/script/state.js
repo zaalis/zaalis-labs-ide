@@ -1240,7 +1240,7 @@ function loadState() {
             if (s.language) state.language = s.language;
         }
         state.config.keys = { openai: '', anthropic: '', google: '', grok: '', mistral: '', moonshot: '' };
-    } catch {}
+    } catch { /* storage unavailable or damaged: defaults apply */ }
 }
 
 function saveState() {
@@ -1283,7 +1283,7 @@ function syncRecentProjects(list) {
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ projects: list || getRecentProjects() })
         }).catch(() => {});
-    } catch {}
+    } catch { /* unavailable: the previous state is kept */ }
 }
 
 // ==========================================================

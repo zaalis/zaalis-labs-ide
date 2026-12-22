@@ -1,3 +1,4 @@
+// @ts-check
 'use strict';
 
 // Local llama.cpp engine and GGUF files.
@@ -30,7 +31,7 @@ function ggufModelPath(name) {
   return path.join(MODELS_DIR, value);
 }
 
-function ensureDir(d) { try { fs.mkdirSync(d, { recursive: true }); } catch {} }
+function ensureDir(d) { try { fs.mkdirSync(d, { recursive: true }); } catch { /* the write that follows reports the error */ } }
 ensureDir(MODELS_DIR);
 
 // Installed models: a split model is listed once, under its first part, with the
@@ -41,7 +42,7 @@ function listGgufModels() {
   const present = new Set(files);
   return files.filter((f) => !isContinuationPart(f) && splitParts(f).every((part) => present.has(part))).map((name) => {
     let size = 0;
-    for (const part of splitParts(name)) { try { size += fs.statSync(path.join(MODELS_DIR, part)).size; } catch {} }
+    for (const part of splitParts(name)) { try { size += fs.statSync(path.join(MODELS_DIR, part)).size; } catch { /* missing or unreadable: skipped */ } }
     return { name, size };
   });
 }
@@ -54,8 +55,8 @@ function detectEngineVariant() {
   let names = '';
   try {
     names = execSyncSafe('powershell -NoProfile -Command "(Get-CimInstance Win32_VideoController).Name -join \';\'"');
-  } catch {}
-  if (!names) { try { names = execSyncSafe('wmic path win32_VideoController get name'); } catch {} }
+  } catch { /* no answer from this probe: the processor engine is used */ }
+  if (!names) { try { names = execSyncSafe('wmic path win32_VideoController get name'); } catch { /* no answer from this probe: the processor engine is used */ } }
   names = (names || '').toLowerCase();
   if (/nvidia|geforce|rtx|quadro|tesla/.test(names)) _gpuVariant = 'cuda';
   else if (/amd|radeon|intel|arc|iris/.test(names)) _gpuVariant = 'vulkan';
@@ -129,7 +130,7 @@ async function downloadTo(url, dest, onProgress, signal) {
       const { done, value } = await reader.read();
       if (done) break;
       received += value.length;
-      if (!out.write(Buffer.from(value))) await new Promise((r) => out.once('drain', r));
+      if (!out.write(Buffer.from(value))) await new Promise((r) => out.once('drain', () => r()));
       if (onProgress) onProgress(received, total);
     }
   } finally {
@@ -195,7 +196,7 @@ function startGgufPullTask({ repo, file, url }) {
         try {
           const quant = (await liveCatalog.ggufFiles(repo)).find((q) => q.file === parts[0]);
           total = quant ? quant.size : 0;
-        } catch {}
+        } catch { /* unavailable: the previous state is kept */ }
       }
       let finished = 0;
       task.status = 'downloading';
@@ -206,7 +207,7 @@ function startGgufPullTask({ repo, file, url }) {
           continue;
         }
         const tmp = item.dest + '.part';
-        try { fs.unlinkSync(tmp); } catch {}
+        try { fs.unlinkSync(tmp); } catch { /* already gone: nothing left to undo */ }
         try {
           await downloadTo(item.url, tmp, (rec, tot) => {
             task.completed = finished + rec;
@@ -215,7 +216,7 @@ function startGgufPullTask({ repo, file, url }) {
           }, ac.signal);
           fs.renameSync(tmp, item.dest);
         } finally {
-          try { fs.unlinkSync(tmp); } catch {}
+          try { fs.unlinkSync(tmp); } catch { /* already gone: nothing left to undo */ }
         }
         finished += fs.statSync(item.dest).size;
         task.completed = finished;
@@ -278,7 +279,7 @@ async function ensureEngineBinary(variant, onLog) {
     });
     if (onLog) onLog({ stage: 'extract', pct: 100, part: i + 1, parts: urls.length });
     extractZip(zip, vdir);
-    try { fs.unlinkSync(zip); } catch {}
+    try { fs.unlinkSync(zip); } catch { /* already gone: nothing left to undo */ }
   }
   exe = findExeRecursive(vdir, platformRuntime.engineBinary());
   if (!exe) throw new Error('llama-server.exe introuvable après extraction.');
@@ -305,7 +306,7 @@ async function waitForHealth(port, timeoutMs) {
     try {
       const r = await fetch(`http://127.0.0.1:${port}/health`);
       if (r.ok) { const j = await r.json().catch(() => ({})); if (!j.status || j.status === 'ok') return; }
-    } catch {}
+    } catch { /* unavailable: the previous state is kept */ }
     if (Date.now() - t0 > timeoutMs) throw new Error("Le moteur GGUF n'a pas démarré à temps (modèle trop lourd ?).");
     await new Promise((r) => setTimeout(r, 600));
   }
@@ -339,7 +340,7 @@ async function ensureEngine(modelFile, preferredVariant, opts) {
   const desiredVariant = platformRuntime.normalizeEngine(preferredVariant || detectEngineVariant(), process.platform, detectEngineVariant());
   const optsKey = `${ctx}|${ngl}`;
   if (engineProc && engineModelFile === modelFile && engineOpts === optsKey && engineVariant === desiredVariant) return;
-  if (engineStarting) { try { await engineStarting; } catch {} if (engineProc && engineModelFile === modelFile && engineOpts === optsKey && engineVariant === desiredVariant) return; }
+  if (engineStarting) { try { await engineStarting; } catch { /* unavailable: the previous state is kept */ } if (engineProc && engineModelFile === modelFile && engineOpts === optsKey && engineVariant === desiredVariant) return; }
   engineStarting = (async () => {
     await stopEngine();
     let variant = desiredVariant;
@@ -390,20 +391,20 @@ app.post('/api/gguf-load', async (req, res) => {
   const name = String(b.name || '');
   res.setHeader('Content-Type', 'application/x-ndjson');
   try { ggufModelPath(name); } catch {
-    try { res.write(JSON.stringify({ status: 'error', error: 'Nom de modèle invalide.' }) + '\n'); } catch {}
+    try { res.write(JSON.stringify({ status: 'error', error: 'Nom de modèle invalide.' }) + '\n'); } catch { /* the client has disconnected */ }
     return res.end();
   }
   // Heartbeat so the client can show progress while the engine boots.
-  try { res.write(JSON.stringify({ status: 'loading', name }) + '\n'); } catch {}
-  const hb = setInterval(() => { try { res.write(JSON.stringify({ status: 'loading', name }) + '\n'); } catch {} }, 1500);
+  try { res.write(JSON.stringify({ status: 'loading', name }) + '\n'); } catch { /* the client has disconnected */ }
+  const hb = setInterval(() => { try { res.write(JSON.stringify({ status: 'loading', name }) + '\n'); } catch { /* the client has disconnected */ } }, 1500);
   try {
     await ensureEngine(name, b.variant || undefined, { ctx: b.ctx, gpuLayers: b.gpuLayers });
     clearInterval(hb);
-    try { res.write(JSON.stringify({ status: 'ready', name, variant: engineVariant, ctx: engineOpts.split('|')[0] }) + '\n'); } catch {}
+    try { res.write(JSON.stringify({ status: 'ready', name, variant: engineVariant, ctx: engineOpts.split('|')[0] }) + '\n'); } catch { /* the client has disconnected */ }
     res.end();
   } catch (e) {
     clearInterval(hb);
-    try { res.write(JSON.stringify({ status: 'error', error: (e && e.message) || String(e) }) + '\n'); } catch {}
+    try { res.write(JSON.stringify({ status: 'error', error: (e && e.message) || String(e) }) + '\n'); } catch { /* the client has disconnected */ }
     res.end();
   }
 });
@@ -423,7 +424,7 @@ app.post('/api/gguf-delete', async (req, res) => {
     if (engineModelFile === name) await stopEngine();
     const [first, ...others] = splitParts(name);
     fs.unlinkSync(target);
-    for (const part of others) { if (part !== first) { try { fs.unlinkSync(path.join(MODELS_DIR, part)); } catch {} } }
+    for (const part of others) { if (part !== first) { try { fs.unlinkSync(path.join(MODELS_DIR, part)); } catch { /* already gone: nothing left to undo */ } } }
     res.json({ success: true });
   } catch (e) { res.status(500).json({ error: e.message }); }
 });
@@ -441,8 +442,8 @@ app.get('/api/gguf-pull', async (req, res) => {
       url: String(req.query.url || '').trim(),
     });
   } catch (e) {
-    try { res.write(JSON.stringify({ status: 'error', error: e.message }) + '\n'); } catch {}
-    try { res.end(); } catch {}
+    try { res.write(JSON.stringify({ status: 'error', error: e.message }) + '\n'); } catch { /* the client has disconnected */ }
+    try { res.end(); } catch { /* the client has disconnected */ }
     return;
   }
 
@@ -457,7 +458,7 @@ app.get('/api/gguf-pull', async (req, res) => {
     if (terminalGgufPullStatus(task.status)) {
       closed = true;
       clearInterval(timer);
-      try { res.end(); } catch {}
+      try { res.end(); } catch { /* the client has disconnected */ }
     }
   };
   const timer = setInterval(writeSnapshot, 300);
@@ -483,12 +484,12 @@ app.get('/api/gguf-engine-pull', async (req, res) => {
   res.setHeader('Content-Type', 'application/x-ndjson');
   try {
     const variant = String(req.query.variant || detectEngineVariant());
-    await ensureEngineBinary(variant, (p) => { try { res.write(JSON.stringify({ status: p.stage, pct: p.pct, part: p.part, parts: p.parts }) + '\n'); } catch {} });
+    await ensureEngineBinary(variant, (p) => { try { res.write(JSON.stringify({ status: p.stage, pct: p.pct, part: p.part, parts: p.parts }) + '\n'); } catch { /* the client has disconnected */ } });
     res.write(JSON.stringify({ status: 'success', variant }) + '\n');
     res.end();
   } catch (e) {
-    try { res.write(JSON.stringify({ status: 'error', error: e.message }) + '\n'); } catch {}
-    try { res.end(); } catch {}
+    try { res.write(JSON.stringify({ status: 'error', error: e.message }) + '\n'); } catch { /* the client has disconnected */ }
+    try { res.end(); } catch { /* the client has disconnected */ }
   }
 });
 

@@ -1,3 +1,4 @@
+// @ts-check
 'use strict';
 
 // Browser, workspace and computer access given to an agent run.
@@ -31,7 +32,7 @@ function mirrorWebTools(req, emit) {
           openInIntegratedBrowser(String(input.url), { background: true }).catch(() => {});
         }
       }
-    } catch {}
+    } catch { /* mirroring is a courtesy: the agent’s own tool already ran */ }
     return emit(event);
   };
 }

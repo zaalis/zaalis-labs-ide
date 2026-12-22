@@ -53,7 +53,7 @@
     const editorSurface = new URLSearchParams(location.search).get('surface') === 'editor';
     const layoutKey = editorSurface ? 'zaalis-workspace-editor' : 'zaalis-workspace';
     let saved = {};
-    try { saved = JSON.parse(localStorage.getItem(layoutKey) || '{}'); } catch {}
+    try { saved = JSON.parse(localStorage.getItem(layoutKey) || '{}'); } catch { /* storage unavailable or damaged: defaults apply */ }
     if (!saved || typeof saved !== 'object' || Array.isArray(saved)) saved = {};
     const expanded = new Map((Array.isArray(saved.collapsedProjects) ? saved.collapsedProjects : [])
         .filter(key => typeof key === 'string').map(key => [key, false]));
@@ -213,7 +213,7 @@
     workspace.append(splitter, dock, rail);
     function saveLayout() {
         try { localStorage.setItem(layoutKey, JSON.stringify({ panel, width, sidebarView: sidebarViews,
-            collapsedProjects: [...expanded].filter(([, open]) => !open).map(([key]) => key) })); } catch {}
+            collapsedProjects: [...expanded].filter(([, open]) => !open).map(([key]) => key) })); } catch { /* storage unavailable or damaged: defaults apply */ }
     }
     function setSidebarView(view) {
         if (!editorSurface) return;

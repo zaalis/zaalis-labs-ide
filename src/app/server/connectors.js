@@ -1,3 +1,4 @@
+// @ts-check
 'use strict';
 
 // State of the Blender, Houdini and Maya links.

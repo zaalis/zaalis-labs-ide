@@ -19,7 +19,7 @@
     for(const control of [...left.querySelectorAll('.collab-launch')]){control.classList.add('ws-rail-button');tools.append(control);}
     const memory=[...left.querySelectorAll('button')].find(item=>item.title===text('Mémoire des corrections','Correction memory'));
     if(memory){memory.className='ws-rail-button';tools.append(memory);}
-    let toolsCollapsed=false;try{toolsCollapsed=localStorage.getItem('zaalis-tools-collapsed')==='true';}catch{}
+    let toolsCollapsed=false;try{toolsCollapsed=localStorage.getItem('zaalis-tools-collapsed')==='true';}catch{ /* storage unavailable or damaged: defaults apply */ }
     const railToggle=button('',()=>{toolsCollapsed=!toolsCollapsed;if(toolsCollapsed)window.ZaalisWorkspace.setPanel(null);applyTools();});
     railToggle.id='workspace-tools-toggle';railToggle.className='ws-rail-button';
     railToggle.innerHTML='<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M15 3v18m-7-12 3 3-3 3"/></svg>';
@@ -28,7 +28,7 @@
         tools.classList.toggle('is-collapsed',toolsCollapsed);document.body.classList.toggle('ui-tools-collapsed',toolsCollapsed);
         const label=text(toolsCollapsed?'Afficher les outils':'Masquer les outils',toolsCollapsed?'Show tools':'Hide tools');
         railToggle.title=label;railToggle.setAttribute('aria-label',label);railToggle.setAttribute('aria-expanded',String(!toolsCollapsed));
-        try{localStorage.setItem('zaalis-tools-collapsed',String(toolsCollapsed));}catch{}
+        try{localStorage.setItem('zaalis-tools-collapsed',String(toolsCollapsed));}catch{ /* storage unavailable or damaged: defaults apply */ }
         window.dispatchEvent(new Event('resize'));
     }
     if(toolsCollapsed)window.ZaalisWorkspace.setPanel(null);applyTools();

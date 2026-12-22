@@ -311,7 +311,7 @@ function createExtraCommands(deps) {
     if (target === 'clear') { setExtraDirs([]); ok('Dossiers supplémentaires retirés.'); return; }
     const full = path.resolve(projectRoot(), target);
     let isDir = false;
-    try { isDir = fs.statSync(full).isDirectory(); } catch {}
+    try { isDir = fs.statSync(full).isDirectory(); } catch { /* missing or unreadable: skipped */ }
     if (!isDir) throw new Error('Dossier introuvable : ' + full);
     const list = extraDirs();
     if (!list.some((dir) => dir.toLowerCase() === full.toLowerCase())) setExtraDirs([...list, full].slice(-10));

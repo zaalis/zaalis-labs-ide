@@ -1,3 +1,4 @@
+// @ts-check
 'use strict';
 
 // Sign-up, sign-in and password reset.
@@ -77,7 +78,7 @@ app.post('/api/auth/login', (req, res) => {
     const users = loadUsers();
     const i = users.findIndex((u) => u.id === user.id);
     if (i >= 0) { users[i].lastLoginAt = new Date().toISOString(); saveUsers(users); }
-  } catch {}
+  } catch { /* only a hint for the browser bridge: signing in must not fail for it */ }
   require('./app-bridges').lastActiveUserId = user.id;
   setSessionCookie(res, makeToken(user.id, user.sessionEpoch || 0));
   res.json({ email: user.email, profile: user.profile || { pseudo: user.email.split('@')[0], photo: '' } });

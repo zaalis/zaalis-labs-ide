@@ -117,7 +117,7 @@
         const result = await api('/api/checkpoints/restore', send('POST', { root: root(), id }));
         if (typeof loadFileTree === 'function') loadFileTree();
         for (const [path, file] of Object.entries(state.openFiles || {})) {
-            if (file && !file.modified && typeof window.openFile === 'function' && path === state.activeFile) { try { await window.openFile(path, path.split(/[\\/]/).pop()); } catch {} }
+            if (file && !file.modified && typeof window.openFile === 'function' && path === state.activeFile) { try { await window.openFile(path, path.split(/[\\/]/).pop()); } catch { /* unavailable: the previous state is kept */ } }
         }
         // The model must know its earlier edits are gone.
         state.chatHistory.push(

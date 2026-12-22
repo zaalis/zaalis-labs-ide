@@ -1,3 +1,4 @@
+// @ts-check
 'use strict';
 
 // MCP servers.
@@ -48,7 +49,7 @@ async function runnableMcpServersFor(user) { return Promise.all(rustMcpServersFo
 // What is written to users.json for one submitted server. A secret left blank
 // keeps the value already stored under the same server id.
 function storeMcpServer(input, previous) {
-  const server = mcpRegistry.normaliseServer(input);
+  const server = /** @type {any} */ (mcpRegistry.normaliseServer(input));
   if (!server) throw new Error('Serveur MCP invalide : indiquez une URL (HTTPS, ou HTTP en local) ou une commande locale.');
   const before = previous.get(server.id);
   if (server.transport === 'stdio') {

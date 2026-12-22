@@ -115,7 +115,7 @@ function tokenRecord(data, previous = {}) {
 class McpOAuth {
   // persist(userId, serverId, record|null): where the encrypted record goes.
   // read(userId, serverId): the record kept for that server, or null.
-  constructor({ persist, read, clientName = 'Zaalis Labs IDE' } = {}) {
+  constructor({ persist = undefined, read = undefined, clientName = 'Zaalis Labs IDE' } = {}) {
     this.persist = persist; this.read = read; this.clientName = clientName;
     this.pending = new Map();
     this.done = new Map();
@@ -135,7 +135,7 @@ class McpOAuth {
           signal: AbortSignal.timeout(FETCH_TIMEOUT_MS) });
         hint = probe.headers.get('www-authenticate') || '';
         await probe.text().catch(() => '');
-      } catch {}
+      } catch { /* unavailable: the previous state is kept */ }
     }
     const found = await discover(server.endpoint, hint);
     let clientId = String(server.oauthClientId || '');

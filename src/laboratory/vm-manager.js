@@ -38,7 +38,7 @@ function processAlive(pid) {
 // Long builds and test suites; the default stays at two minutes.
 const MAX_EXEC_MS = 30 * 60 * 1000;
 class VmManager {
-  constructor({ appDir, dataDir, docker, sshHosts }) { this.assets = path.join(appDir, 'vm'); if (!fs.existsSync(this.assets)) this.assets = path.join(appDir, 'native', 'vm'); this.root = path.join(dataDir, 'virtual-machines'); fs.mkdirSync(this.root, { recursive: true }); this.sessions = new Map(); this.windowsStarting = false; this.templates = new (require("./vm-templates").VmTemplates)(this.root); this.probe = null;
+  constructor({ appDir, dataDir, docker = null, sshHosts = null }) { this.assets = path.join(appDir, 'vm'); if (!fs.existsSync(this.assets)) this.assets = path.join(appDir, 'native', 'vm'); this.root = path.join(dataDir, 'virtual-machines'); fs.mkdirSync(this.root, { recursive: true }); this.sessions = new Map(); this.windowsStarting = false; this.templates = new (require("./vm-templates").VmTemplates)(this.root); this.probe = null;
     this.docker = docker || new DockerBackend(this); this.sshHosts = sshHosts || new SshHosts(this.root);
     const sweep = setImmediate(() => { this.sweep().catch(() => {}); }); if (sweep.unref) sweep.unref(); }
   // Sessions live in memory only: after a restart or a crash their folders (a
@@ -51,7 +51,7 @@ class VmManager {
         const dir = path.join(this.root, entry.name);
         try {
           let owner = null;
-          try { owner = JSON.parse(fs.readFileSync(path.join(dir, 'owner.json'), 'utf8')); } catch {}
+          try { owner = JSON.parse(fs.readFileSync(path.join(dir, 'owner.json'), 'utf8')); } catch { /* written again or treated as stale by the sweep */ }
           // A folder without an owner record predates this cleanup: keep it a
           // day in case another running instance still uses it.
           if (owner ? processAlive(owner.pid) : Date.now() - fs.statSync(dir).mtimeMs < 86400000) continue;
@@ -62,18 +62,18 @@ class VmManager {
             try {
               const found = await run('tasklist.exe', ['/FI', `PID eq ${owner.qemuPid}`, '/FO', 'CSV', '/NH'], { timeout: 10000 });
               if (/^"qemu-system-x86_64\.exe"/im.test(found)) await run('taskkill.exe', ['/PID', String(owner.qemuPid), '/F'], { timeout: 10000 });
-            } catch {}
+            } catch { /* already stopped */ }
           }
           fs.rmSync(dir, { recursive: true, force: true, maxRetries: 6, retryDelay: 250 });
-        } catch {}
+        } catch { /* already stopped */ }
       }
       const artifacts = path.join(this.root, 'artifacts');
       if (fs.existsSync(artifacts)) for (const name of fs.readdirSync(artifacts)) {
         const file = path.join(artifacts, name);
-        try { const stat = fs.lstatSync(file); if (UUID.test(name) && stat.isFile() && Date.now() - stat.mtimeMs > 7 * 86400000) fs.unlinkSync(file); } catch {}
+        try { const stat = fs.lstatSync(file); if (UUID.test(name) && stat.isFile() && Date.now() - stat.mtimeMs > 7 * 86400000) fs.unlinkSync(file); } catch { /* already gone: nothing left to undo */ }
       }
-    } catch {}
-    try { if ((await this.docker.capabilities()).available) await this.docker.sweep(processAlive); } catch {}
+    } catch { /* already stopped */ }
+    try { if ((await this.docker.capabilities()).available) await this.docker.sweep(processAlive); } catch { /* unavailable: the previous state is kept */ }
   }
   // The feature probe starts PowerShell and queries CIM (one to three seconds).
   // The interface refreshes every few seconds, so the answer is shared and kept.
@@ -135,8 +135,8 @@ class VmManager {
       name: String(input.name || names[system]).slice(0, 80), memoryMB, cpus,
       network: system === 'ssh' ? 'remote' : input.network === 'internet' ? 'internet' : 'isolated', status: 'starting', output: '', queue: Promise.resolve(), remote };
     s.dir = path.join(this.root, uuid); fs.mkdirSync(s.dir); this.sessions.set(s.id, s);
-    try { fs.writeFileSync(path.join(s.dir, 'owner.json'), JSON.stringify({ pid: process.pid, created: Date.now() })); } catch {}
-    s.startTask=this.start(s).catch(async error => { const cancelled=s.stopRequested; try { await this.stop(s,undefined,true); } catch {} if(cancelled)return; s.error = error.message; s.status = 'error'; this.log(s, '\r\n' + error.message); });
+    try { fs.writeFileSync(path.join(s.dir, 'owner.json'), JSON.stringify({ pid: process.pid, created: Date.now() })); } catch { /* written again or treated as stale by the sweep */ }
+    s.startTask=this.start(s).catch(async error => { const cancelled=s.stopRequested; try { await this.stop(s,undefined,true); } catch { /* best effort: the sweep at the next start finishes it */ } if(cancelled)return; s.error = error.message; s.status = 'error'; this.log(s, '\r\n' + error.message); });
     return this.snapshot(s);
   }
   async start(s) {
@@ -153,7 +153,7 @@ class VmManager {
         // Read-only Sandbox mappings enumerate files at launch. Keep fixed
         // slots and update their contents instead of adding/renaming files.
         fs.writeFileSync(path.join(s.inputDir,'request.json'),'{}');fs.writeFileSync(path.join(s.inputDir,'project.tar'),Buffer.alloc(0));
-        const heartbeat=()=>{try{fs.writeFileSync(path.join(s.inputDir,'heartbeat'),String(Date.now()));}catch{}};heartbeat();s.heartbeatTimer=setInterval(heartbeat,3000);s.heartbeatTimer.unref();
+        const heartbeat=()=>{try{fs.writeFileSync(path.join(s.inputDir,'heartbeat'),String(Date.now()));}catch{ /* written again or treated as stale by the sweep */ }};heartbeat();s.heartbeatTimer=setInterval(heartbeat,3000);s.heartbeatTimer.unref();
         const xml = value => String(value).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
         const config = `<Configuration><MemoryInMB>${s.memoryMB}</MemoryInMB><Networking>${s.network === 'internet' ? 'Enable' : 'Disable'}</Networking><ClipboardRedirection>Disable</ClipboardRedirection><VGpu>Disable</VGpu><MappedFolders><MappedFolder><HostFolder>${xml(s.inputDir)}</HostFolder><SandboxFolder>C:\\ZaalisInput</SandboxFolder><ReadOnly>true</ReadOnly></MappedFolder><MappedFolder><HostFolder>${xml(s.outputDir)}</HostFolder><SandboxFolder>C:\\ZaalisBridge</SandboxFolder><ReadOnly>false</ReadOnly></MappedFolder></MappedFolders></Configuration>`;
         const result = JSON.parse(await run('wsb.exe', ['start', '--raw', '--config', config])); s.sandboxId = result.Id;
@@ -191,7 +191,7 @@ class VmManager {
       check();
       const args = ['-accel', 'whpx', '-m', String(s.memoryMB), '-smp', String(s.cpus), '-display', 'none', '-monitor', 'none', '-serial', 'stdio', '-drive', `file=${path.join(s.dir, 'disk.qcow2')},format=qcow2,if=virtio`, '-drive', `file=${path.join(s.dir, 'seed.iso')},media=cdrom,readonly=on`, '-netdev', `user,id=net0,restrict=${s.network === 'isolated' ? 'on' : 'off'},hostfwd=tcp:127.0.0.1:${s.port}-:22`, '-device', 'virtio-net-pci,netdev=net0'];
       s.proc = spawn(path.join(qemuDir, 'qemu-system-x86_64.exe'), args, { windowsHide: true });
-      try { fs.writeFileSync(path.join(s.dir, 'owner.json'), JSON.stringify({ pid: process.pid, created: Date.now(), qemuPid: s.proc.pid || null })); } catch {}
+      try { fs.writeFileSync(path.join(s.dir, 'owner.json'), JSON.stringify({ pid: process.pid, created: Date.now(), qemuPid: s.proc.pid || null })); } catch { /* written again or treated as stale by the sweep */ }
       s.proc.on('error', error => { s.error = error.message; s.status = 'error'; });
       s.proc.stdout.on('data', data => this.log(s, data.toString())); s.proc.stderr.on('data', data => this.log(s, data.toString()));
       // An exit we asked for is a normal stop, not a failure to report.
@@ -239,7 +239,7 @@ class VmManager {
         try { await this.wait(s, () => fs.existsSync(outputBase + '.result.json'), timeoutMs); } catch(error){await this.stop(s);throw error;}
         const file = outputBase + '.result.json';
         if (fs.lstatSync(file).isSymbolicLink() || fs.statSync(file).size > 1024 * 1024) throw new Error('Résultat Sandbox invalide.');
-        result = JSON.parse(fs.readFileSync(file, 'utf8').replace(/^\uFEFF/, ''));try{fs.unlinkSync(file);}catch{}
+        result = JSON.parse(fs.readFileSync(file, 'utf8').replace(/^\uFEFF/, ''));try{fs.unlinkSync(file);}catch{ /* already gone: nothing left to undo */ }
       }
       result.output = sanitize(String(result.output || '')); this.log(s, result.output + '\r\n' + (result.cwd ? `PS ${result.cwd}> ` : ''));
       return result;
@@ -343,7 +343,7 @@ class VmManager {
   // Stops if needed, then frees the disk, the staged copies and the exported files.
   async remove(s, terminalManager) {
     if (s.status !== 'stopped') await this.stop(s, terminalManager);
-    for (const artifact of s.artifacts || []) { try { fs.unlinkSync(artifact.path); } catch {} }
+    for (const artifact of s.artifacts || []) { try { fs.unlinkSync(artifact.path); } catch { /* already gone: nothing left to undo */ } }
     await this.discard(s);
   }
   async convertDisk(source,target) { return run(path.join(this.assets,'qemu','qemu-img.exe'),['convert','-c','-O','qcow2',source,target],{timeout:300000}); }
@@ -392,7 +392,7 @@ class VmManager {
         const old=this.get(input.id,userId); if(old.status!=='stopped')await this.stop(old,terminals);
         const options={system:old.system,name:old.name,network:old.network,memoryMB:old.memoryMB,cpus:old.cpus,templateId:old.templateId,image:old.system==='docker'?old.image:undefined,host:old.remote?.id};
         // The replaced machine would otherwise stay listed and keep its disk.
-        try{await this.remove(old,terminals);}catch{}
+        try{await this.remove(old,terminals);}catch{ /* best effort: the sweep at the next start finishes it */ }
         return {summary:'Nouvel environnement propre ; utiliser le nouvel id',machine:await this.create(userId,options,old.projectRoot||projectRoot)};
       }
       case 'stop': return { summary: 'VM arrêtée', machine: await this.stop(this.get(input.id, userId), terminals) };

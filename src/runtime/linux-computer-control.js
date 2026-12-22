@@ -67,12 +67,12 @@ async function commandPath(names) {
       // exotique. On accepte donc des noms d'app varies selon la distribution.
       const found = String(await run('sh', ['-lc', 'command -v "$1" 2>/dev/null || true', 'sh', String(name)])).trim();
       if (found) return found;
-    } catch {}
+    } catch { /* this desktop tool is missing: the next method is tried */ }
   }
   return '';
 }
 
-function safeUnlink(file) { try { fs.unlinkSync(file); } catch {} }
+function safeUnlink(file) { try { fs.unlinkSync(file); } catch { /* already gone: nothing left to undo */ } }
 function tempPng() { return path.join(os.tmpdir(), `zaalis-inspect-${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2)}.png`); }
 
 function parseGeometry(text) {
@@ -98,7 +98,7 @@ async function activeWindow() {
   ]);
   let processName = '';
   if (String(pid).trim()) {
-    try { processName = String(await run('ps', ['-p', String(pid).trim(), '-o', 'comm='])).trim(); } catch {}
+    try { processName = String(await run('ps', ['-p', String(pid).trim(), '-o', 'comm='])).trim(); } catch { /* this desktop tool is missing: the next method is tried */ }
   }
   return { id, title: String(title).trim(), pid: Number(String(pid).trim()) || 0, process: processName, frame: parseGeometry(geometry) };
 }
@@ -263,7 +263,7 @@ function desktopFilePath(id) {
     path.join(os.homedir(), '.local', 'share', 'flatpak', 'exports', 'share', 'applications'),
     '/var/lib/snapd/desktop/applications',
   ];
-  for (const d of dirs) { const p = path.join(d, file); try { if (fs.existsSync(p)) return p; } catch {} }
+  for (const d of dirs) { const p = path.join(d, file); try { if (fs.existsSync(p)) return p; } catch { /* try the next candidate */ } }
   return '';
 }
 
@@ -273,13 +273,13 @@ function createLinuxComputerAction({ port, secret }) {
 
   function publish(action) {
     if (!overlayState || !action) return;
-    try { fs.writeFileSync(overlayState, JSON.stringify({ action: action.action, x: action.x, y: action.y, at: Date.now() }), 'utf8'); } catch {}
+    try { fs.writeFileSync(overlayState, JSON.stringify({ action: action.action, x: action.x, y: action.y, at: Date.now() }), 'utf8'); } catch { /* best effort: not needed to carry on */ }
   }
 
   function stopOverlay() {
     if (overlayState) safeUnlink(overlayState);
     overlayState = '';
-    if (overlayProcess && overlayProcess.exitCode == null) { try { overlayProcess.kill('SIGTERM'); } catch {} }
+    if (overlayProcess && overlayProcess.exitCode == null) { try { overlayProcess.kill('SIGTERM'); } catch { /* already stopped */ } }
     overlayProcess = null;
   }
 
@@ -412,7 +412,7 @@ button.connect('clicked',clicked); signal.signal(signal.SIGTERM,lambda *a: GLib.
       const hasCapture = !!await commandPath(['import', 'gnome-screenshot']);
       if (action.action === 'status' || action.action === 'request_permissions') {
         let hasAtSpi = false;
-        try { await run('python3', ['-c', 'import pyatspi']); hasAtSpi = true; } catch {}
+        try { await run('python3', ['-c', 'import pyatspi']); hasAtSpi = true; } catch { /* this desktop tool is missing: the next method is tried */ }
         const hasDesktop = !!(process.env.DISPLAY || process.env.WAYLAND_DISPLAY);
         return { ok: hasDesktop && hasInput && hasCapture && hasAtSpi, accessibility: hasDesktop && hasInput && hasAtSpi, screenRecording: hasDesktop && hasCapture, platform: 'linux', session: process.env.XDG_SESSION_TYPE || '' };
       }
@@ -509,7 +509,7 @@ button.connect('clicked',clicked); signal.signal(signal.SIGTERM,lambda *a: GLib.
           clipboard.stdin.end(String(action.text));
           await new Promise((resolve) => setTimeout(resolve, 100));
           await run('xdotool', ['key', '--clearmodifiers', 'ctrl+v']);
-          setTimeout(() => { try { clipboard.kill('SIGTERM'); } catch {} }, 250).unref();
+          setTimeout(() => { try { clipboard.kill('SIGTERM'); } catch { /* already stopped */ } }, 250).unref();
         } else await run('xdotool', ['type', '--clearmodifiers', '--delay', '1', String(action.text)]);
         return { ok: true };
       }
@@ -533,7 +533,7 @@ button.connect('clicked',clicked); signal.signal(signal.SIGTERM,lambda *a: GLib.
         // 1) Executable direct : chemin absolu, ou commande trouvee sur le PATH.
         for (const candidate of candidates) {
           if (candidate && path.isAbsolute(candidate) && fs.existsSync(candidate)) {
-            try { fs.accessSync(candidate, fs.constants.X_OK); const c = spawn(candidate, [], { detached: true, stdio: 'ignore' }); c.unref(); launched = { pid: c.pid, name: path.basename(candidate).replace(/-stable$/, '') }; break; } catch {}
+            try { fs.accessSync(candidate, fs.constants.X_OK); const c = spawn(candidate, [], { detached: true, stdio: 'ignore' }); c.unref(); launched = { pid: c.pid, name: path.basename(candidate).replace(/-stable$/, '') }; break; } catch { /* this desktop tool is missing: the next method is tried */ }
           }
           const found = await commandPath([candidate]);
           if (found) { const c = spawn(found, [], { detached: true, stdio: 'ignore' }); c.unref(); launched = { pid: c.pid, name: path.basename(found).replace(/-stable$/, '') }; break; }
@@ -557,7 +557,7 @@ button.connect('clicked',clicked); signal.signal(signal.SIGTERM,lambda *a: GLib.
                 ? spawn(gtk, [base], { detached: true, stdio: 'ignore', env: process.env })
                 : spawn('gio', ['launch', deskPath], { detached: true, stdio: 'ignore', env: process.env });
               c.unref(); launched = { pid: c.pid, name: base, byDesktop: true }; break;
-            } catch {}
+            } catch { /* this desktop tool is missing: the next method is tried */ }
           }
         }
         if (!launched) throw new Error(`application-not-found:${requested}`);
@@ -575,7 +575,7 @@ button.connect('clicked',clicked); signal.signal(signal.SIGTERM,lambda *a: GLib.
             try {
               const ids = String(await run('xdotool', ['search', '--onlyvisible', ...sel], { timeout: 3000 })).trim().split(/\s+/).filter(Boolean);
               if (ids.length) { windowId = ids[ids.length - 1]; break; }
-            } catch {}
+            } catch { /* this desktop tool is missing: the next method is tried */ }
           }
           if (!windowId) await new Promise((resolve) => setTimeout(resolve, 200));
         }
@@ -592,7 +592,7 @@ button.connect('clicked',clicked); signal.signal(signal.SIGTERM,lambda *a: GLib.
       }
       const win = await activeWindow();
       if (action.action === 'menus') {
-        let ui = null; try { ui = await accessibility(action.max_elements || 220); } catch {}
+        let ui = null; try { ui = await accessibility(action.max_elements || 220); } catch { /* unavailable: the previous state is kept */ }
         const elements = (ui && ui.elements || []).filter((e) => /menu|button|tab|toolbar/i.test(e.role || '') && e.title).slice(0, 120);
         const menus = elements.length ? elements.map((e) => ({ name: e.title, type: e.role, frame: e.frame, source: 'at-spi' })) : shortcutMenus(win.process);
         return { ok: true, application: win.title || win.process, process: win.process, menus };

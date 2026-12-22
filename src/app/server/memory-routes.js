@@ -1,3 +1,4 @@
+// @ts-check
 'use strict';
 
 // AI memory.
@@ -13,7 +14,7 @@ app.get('/api/memory', (req, res) => {
     const root = workspaceContext.agentRoot({root:req.query.root}, req.user);
     correctionMemory.importLaboratory(req.user.id, laboratory);
     const offset = Math.max(0, Number(req.query.offset) || 0);
-    const records = correctionMemory.list(req.user.id, root, req.query.q);
+    const records = correctionMemory.list(req.user.id, root, req.query.q === undefined ? undefined : String(req.query.q));
     res.json({ settings: correctionMemory.settings(req.user.id, root), total: records.length, records: records.slice(offset, offset + 50) });
   } catch (error) { res.status(400).json({error:error.message}); }
 });

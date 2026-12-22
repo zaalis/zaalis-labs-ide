@@ -1,3 +1,4 @@
+// @ts-check
 'use strict';
 
 // Claude Code and Antigravity, driven by their CLI.

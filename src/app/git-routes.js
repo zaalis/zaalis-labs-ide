@@ -1,3 +1,4 @@
+// @ts-check
 'use strict';
 
 // Git actions behind /commit, /pr, /branch and /pr-comments (IDE, editor and
@@ -10,7 +11,7 @@ const { scanStaged } = require('./secret-scan');
 const BRANCH = /^(?!-)(?!.*\.\.)(?!.*[\x00-\x20~^:?*[\\])(?!.*@\{)[^/][\x21-\x7e]{0,199}(?<![./])$/;
 
 function register(app, { resolveBase, environment, githubToken }) {
-  const run = (cmd, args, cwd, { timeout = 60000, token } = {}) => new Promise((resolve) => {
+  const run = (cmd, args, cwd, { timeout = 60000, token = '' } = {}) => new Promise((resolve) => {
     const env = { ...environment(), GIT_TERMINAL_PROMPT: '0', ...(token ? { GH_TOKEN: token, GITHUB_TOKEN: token } : {}) };
     execFile(cmd, args, { cwd, timeout, windowsHide: true, maxBuffer: 16 * 1024 * 1024, env }, (error, stdout, stderr) => {
       resolve({ ok: !error, code: error ? (typeof error.code === 'number' ? error.code : 1) : 0, stdout: String(stdout || ''), stderr: String(stderr || ''), missing: error && error.code === 'ENOENT' });
@@ -175,7 +176,7 @@ function register(app, { resolveBase, environment, githubToken }) {
       if (repoInfo.ok) {
         const name = JSON.parse(repoInfo.stdout).nameWithOwner;
         const api = await run('gh', ['api', `repos/${name}/pulls/${pr.number}/comments`, '--paginate'], root, { token: githubToken(req.user.id) });
-        if (api.ok) { try { inline = JSON.parse(api.stdout).map((c) => ({ kind: 'inline', author: c.user?.login || '', body: c.body || '', path: c.path, line: c.line || c.original_line, at: c.created_at })); } catch {} }
+        if (api.ok) { try { inline = JSON.parse(api.stdout).map((c) => ({ kind: 'inline', author: c.user?.login || '', body: c.body || '', path: c.path, line: c.line || c.original_line, at: c.created_at })); } catch { /* not valid JSON: the fallback applies */ } }
       }
       res.json({ number: pr.number, title: pr.title, url: pr.url, state: pr.state, items: [...items, ...inline] });
     } catch (error) { fail(res, error.message, error.status); }
@@ -185,7 +186,7 @@ function register(app, { resolveBase, environment, githubToken }) {
     const fs = require('node:fs');
     const target = String(req.query.path || '');
     let directory = false;
-    try { directory = require('node:path').isAbsolute(target) && fs.statSync(target).isDirectory(); } catch {}
+    try { directory = require('node:path').isAbsolute(target) && fs.statSync(target).isDirectory(); } catch { /* missing or unreadable: skipped */ }
     res.json({ path: target, directory });
   });
 }

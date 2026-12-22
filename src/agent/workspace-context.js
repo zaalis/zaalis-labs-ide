@@ -24,7 +24,7 @@ function agentRoot(body, user, fallbackRoot, conversation) {
   if (!explicit) fs.mkdirSync(candidate, { recursive: true });
   const resolved = path.resolve(candidate);
   let available = false;
-  try { available = fs.statSync(resolved).isDirectory(); } catch {}
+  try { available = fs.statSync(resolved).isDirectory(); } catch { /* missing or unreadable: skipped */ }
   if (!available) throw Object.assign(new Error('Dossier de projet indisponible. Rouvrez le projet dans la navigation.'), { status: 400 });
   return resolved;
 }

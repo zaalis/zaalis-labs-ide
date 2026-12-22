@@ -1,3 +1,4 @@
+// @ts-check
 'use strict';
 
 // Browser, deep search and error log routes.
@@ -100,7 +101,7 @@ app.post('/api/deep-search', async (req, res) => {
   }
   let searchTab = null;
   if (browserHost.available()) {
-    try { searchTab = await browserHost.search(query, { newTab: true }); } catch {}
+    try { searchTab = await browserHost.search(query, { newTab: true }); } catch { /* unavailable: the previous state is kept */ }
   }
 
   const searchedQueries = deepSearchQueries(query);
@@ -116,13 +117,12 @@ app.post('/api/deep-search', async (req, res) => {
         all.push(r);
         if (all.length >= maxResults) break;
       }
-    } catch {}
+    } catch { /* unavailable: the previous state is kept */ }
     if (all.length >= maxResults) break;
   }
 
-  for (const result of all.slice(0, maxPages)) {
-    const page = await fetchPageExcerpt(result.url);
-    Object.assign(result, page);
+  for (const result of /** @type {any[]} */ (all).slice(0, maxPages)) {
+    Object.assign(result, await fetchPageExcerpt(result.url));
     result.host = result.host || hostnameLabel(result.url);
     result.favicon = result.favicon || faviconApiUrl(result.url);
     result.quote = usefulQuote(result.excerpt || result.description || result.snippet);

@@ -42,7 +42,7 @@ class GitHubIntegration {
     }
     if (!response.ok) {
       let detail = '';
-      try { const data = await response.json(); detail = [data.message, ...(Array.isArray(data.errors) ? data.errors.map(e => e.message || e.code || '') : [])].filter(Boolean).join(' · '); } catch {}
+      try { const data = await response.json(); detail = [data.message, ...(Array.isArray(data.errors) ? data.errors.map(e => e.message || e.code || '') : [])].filter(Boolean).join(' · '); } catch { /* unavailable: the previous state is kept */ }
       throw Object.assign(Error(`GitHub HTTP ${response.status}${detail ? ` : ${detail.slice(0, 500)}` : ''}. Vérifiez les permissions, la protection de branche et les limites API.`), { status: response.status });
     }
     if (response.status === 204) return {};

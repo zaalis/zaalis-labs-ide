@@ -48,7 +48,7 @@ function quantGroups(siblings) {
   for (const sibling of siblings || []) {
     const file = sibling.rfilename || sibling.path || '';
     if (!/\.gguf$/i.test(file)) continue;
-    if (/(^|\/|[-_.])(mmproj|mtp|imatrix|draft|dspark|vocab)([-_.\/]|$)/i.test(file)) continue;
+    if (/(^|\/|[-_.])(mmproj|mtp|imatrix|draft|dspark|vocab)([-_./]|$)/i.test(file)) continue;
     const key = file.replace(SPLIT_RE, '.gguf');
     const set = sets.get(key) || { quant: quantName(file), files: [] };
     set.files.push({ file, size: sibling.size || 0 });
@@ -216,7 +216,7 @@ function createLiveCatalog({ fetchImpl = (...args) => fetch(...args), now = Date
           const best = recommendQuant(await ggufFiles(model.repo));
           if (best) { model.quant = best.quant; model.size = best.size; }
           else model.empty = true;
-        } catch {}
+        } catch { /* the model stays listed without a suggested size */ }
       }
     }));
     return picked.filter((m) => !m.empty);

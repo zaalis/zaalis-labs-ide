@@ -1,3 +1,4 @@
+// @ts-check
 'use strict';
 
 // Vault, users and sessions.
@@ -93,7 +94,7 @@ function sessionSignature(userId, epoch = 0) {
 function makeToken(userId, epoch = 0) {
   return userId + '.' + sessionSignature(userId, epoch);
 }
-function verifyToken(token, epochFor = () => 0) {
+function verifyToken(token, epochFor = (_id) => 0) {
   if (!token || !token.includes('.')) return null;
   const idx = token.lastIndexOf('.');
   const userId = token.slice(0, idx);

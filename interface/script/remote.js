@@ -135,7 +135,7 @@
     async function stop() {
         if (working) return;
         working = true; showError('');
-        try { await api('/api/remote/stop', 'POST'); } catch {}
+        try { await api('/api/remote/stop', 'POST'); } catch { /* already gone: nothing left to undo */ }
         working = false;
         setDot(false);
         showIdle();

@@ -1,3 +1,4 @@
+// @ts-check
 'use strict';
 
 // Which model providers an account can use, and how.
@@ -107,7 +108,7 @@ function compatStatusBase(user) {
     if (provider.vertex) {
       const settings = vertexSettings(user), resolved = vertexCredentials(user);
       let credentialType = '';
-      try { credentialType = key ? vertexAi.parseCredentials(key).type : ''; } catch {}
+      try { credentialType = key ? vertexAi.parseCredentials(key).type : ''; } catch { /* unreadable credentials: shown as not configured */ }
       status.key.last4 = '';
       status.beta = true;
       status.subscription = true; // listed with the other subscriptions in Settings and in the model list

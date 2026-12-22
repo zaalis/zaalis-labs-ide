@@ -1,3 +1,4 @@
+// @ts-check
 'use strict';
 
 // Skills, commands, hooks and checkpoints.

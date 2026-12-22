@@ -81,7 +81,7 @@ function syncManagedSkills(configDir, skills) {
     if (/^[A-Za-z0-9_.-]{1,80}$/.test(name) && typeof skill.instructions === 'string') wanted.set(name, skill.instructions);
   }
   let existing = [];
-  try { existing = fs.readdirSync(root, { withFileTypes: true }).filter((entry) => entry.isDirectory()).map((entry) => entry.name); } catch {}
+  try { existing = fs.readdirSync(root, { withFileTypes: true }).filter((entry) => entry.isDirectory()).map((entry) => entry.name); } catch { /* missing or unreadable: skipped */ }
   for (const name of existing) {
     const dir = path.join(root, name);
     if (!wanted.has(name) && fs.existsSync(path.join(dir, MANAGED_SKILL_MARKER))) fs.rmSync(dir, { recursive: true, force: true });
@@ -188,13 +188,13 @@ class AgentdClient {
       for (const [sessionId, listeners] of [...this.listeners.entries()]) {
         const frame = { session_id: sessionId, type: EVENTS.SESSION_ERROR, code: 'daemon_closed', message: err.message };
         for (const listener of [...listeners]) {
-          try { listener(frame); } catch {}
+          try { listener(frame); } catch { /* a listener must not break the others */ }
         }
       }
     }
     if (this.closeListeners) {
       for (const listener of [...this.closeListeners]) {
-        try { listener(err); } catch {}
+        try { listener(err); } catch { /* a listener must not break the others */ }
       }
       this.closeListeners.clear();
     }
@@ -230,7 +230,7 @@ class AgentdClient {
 
   onClose(listener) {
     if (this.closed) {
-      try { listener(this.closeError || new Error('agentd indisponible')); } catch {}
+      try { listener(this.closeError || new Error('agentd indisponible')); } catch { /* a listener must not break the others */ }
       return () => {};
     }
     if (!this.closeListeners) this.closeListeners = new Set();
@@ -238,7 +238,7 @@ class AgentdClient {
     return () => { this.closeListeners.delete(listener); };
   }
 
-  stop() { try { this.child.kill(); } catch {} return this.exitPromise; }
+  stop() { try { this.child.kill(); } catch { /* already stopped */ } return this.exitPromise; }
 }
 
 class RustAgentBridge {
@@ -596,7 +596,7 @@ class RustAgentBridge {
     const root = typeof opts.root === 'string' ? opts.root.trim() : '';
     let isDir = false;
     if (root) {
-      try { isDir = fs.statSync(root).isDirectory(); } catch {}
+      try { isDir = fs.statSync(root).isDirectory(); } catch { /* missing or unreadable: skipped */ }
     }
     if (!root || !isDir) {
       throw Object.assign(new Error('Dossier racine du swarm invalide ou introuvable.'), { status: 400 });
@@ -852,8 +852,8 @@ class RustAgentBridge {
     return () => {
       if (unsubscribed) return;
       unsubscribed = true;
-      try { offEvent(); } catch {}
-      try { offClose(); } catch {}
+      try { offEvent(); } catch { /* a listener must not break the others */ }
+      try { offClose(); } catch { /* a listener must not break the others */ }
     };
   }
 

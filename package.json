@@ -8,6 +8,8 @@
   "scripts": {
     "start": "node src/app/server.js",
     "test": "node --test \"test/*.test.js\"",
+    "lint": "eslint src eslint.config.js test/fixtures",
+    "typecheck": "tsc -p .",
     "check:mojibake": "node scripts/check-mojibake.js",
     "build:server": "npm run check:mojibake && node scripts/stage-connectors.js && pkg . --targets node22-win-x64 --no-bytecode --public --output native/dist/zaalis-server.exe",
     "build:rust": "cargo build --manifest-path rust/Cargo.toml --workspace --release && powershell -NoProfile -ExecutionPolicy Bypass -File scripts/stage-rust-binaries.ps1",
@@ -41,11 +43,17 @@
   },
   "devDependencies": {
     "@electron/packager": "^20.0.1",
+    "@eslint/js": "^9.39.5",
+    "@types/express": "^5.0.6",
+    "@types/node": "^22.20.8",
     "@xterm/addon-fit": "^0.11.0",
     "@xterm/xterm": "^6.0.0",
     "@yao-pkg/pkg": "^6.22.0",
     "electron": "^42.5.0",
+    "eslint": "^9.39.5",
+    "globals": "^17.15.1",
     "node-pty": "^1.1.0",
-    "png2icons": "^2.0.1"
+    "png2icons": "^2.0.1",
+    "typescript": "^5.9.3"
   }
 }

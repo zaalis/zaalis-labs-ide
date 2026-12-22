@@ -1,3 +1,4 @@
+// @ts-check
 'use strict';
 
 // Settings shared by every device of an account.
@@ -32,6 +33,7 @@ function clampSharedGgufCtx(value) {
 
 function sanitizeSharedConfig(input, base = SHARED_CONFIG_DEFAULTS) {
   const src = input && typeof input === 'object' ? input : {};
+  /** @type {any} */
   const out = { ...SHARED_CONFIG_DEFAULTS, ...(base || {}) };
   if ('ollamaUrl' in src) {
     const v = String(src.ollamaUrl || '').trim();

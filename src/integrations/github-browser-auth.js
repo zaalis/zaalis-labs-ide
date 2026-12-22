@@ -8,7 +8,7 @@ const run = promisify(execFile);
 // Delegate OAuth to the official client, with an isolated ephemeral config.
 // Existing gh sessions, credentials, Git helpers and configuration are untouched.
 class GitHubBrowserAuth {
-  constructor({ appDir, dataDir, binary, spawnImpl = spawn, runImpl = run }) {
+  constructor({ appDir, dataDir, binary = undefined, spawnImpl = spawn, runImpl = run }) {
     this.binary = binary || [path.join(appDir, 'github', 'gh.exe'), path.join(process.env.ProgramFiles || '', 'GitHub CLI', 'gh.exe')].find(p => fs.existsSync(p)) || '';
     this.dir = path.join(dataDir, 'github-signin');
     this.spawn = spawnImpl; this.run = runImpl; this.flows = new Map();

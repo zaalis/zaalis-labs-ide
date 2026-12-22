@@ -1,3 +1,4 @@
+// @ts-check
 'use strict';
 
 // Rust core status, capabilities and decisions.
@@ -61,7 +62,7 @@ async function capabilitiesForUser(user, provider, model) {
           key.endsWith('.context_length') && Number.isFinite(Number(value)) && Number(value) >= 512);
         if (contextEntry) info.contextWindow = Number(contextEntry[1]);
       }
-    } catch {}
+    } catch { /* unavailable: the previous state is kept */ }
   } else if (id === 'gguf') {
     try { info.ready = fs.existsSync(ggufModelPath(name)); } catch { info.ready = false; }
     info.contextWindow = shared.ggufCtx;
@@ -119,11 +120,11 @@ app.get('/api/codestrale/models', async (req, res) => {
     const answer = await fetch(`${url}/api/tags`, { signal: AbortSignal.timeout(2500) });
     const data = await answer.json();
     ollama = (data.models || []).map((m) => m.name).filter(Boolean);
-  } catch {}
+  } catch { /* unavailable: the previous state is kept */ }
   let gguf = [];
   try {
     gguf = listGgufModels().map((m) => m.name);
-  } catch {}
+  } catch { /* models folder unreadable: none listed */ }
   res.json(modelCatalog.buildCatalog({
     keys: userApiKeys(req.user),
     ollama,

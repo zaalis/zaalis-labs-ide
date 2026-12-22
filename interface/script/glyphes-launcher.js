@@ -56,7 +56,7 @@
         const icon = document.createElement('span'); icon.className = 'cs-menu-icon'; icon.setAttribute('aria-hidden', 'true'); icon.innerHTML = ICON;
         const label = document.createElement('span'); label.textContent = 'Glyphes';
         item.append(icon, label);
-        item.addEventListener('click', () => { try { menu.hidePopover(); } catch {} show(); });
+        item.addEventListener('click', () => { try { menu.hidePopover(); } catch { /* already closed */ } show(); });
         const rule = menu.querySelector('.cs-menu-rule');
         menu.insertBefore(item, rule || null);
     }

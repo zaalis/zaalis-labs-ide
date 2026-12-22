@@ -55,7 +55,7 @@ function readRoot(root, scope, found) {
       const name = (prefix + entry.name.replace(/\.md$/i, '')).toLowerCase();
       if (!NAME.test(name)) continue;
       let text;
-      try { if (fs.statSync(full).size > MAX_BYTES) continue; text = fs.readFileSync(full, 'utf8').replace(/^﻿/, ''); } catch { continue; }
+      try { if (fs.statSync(full).size > MAX_BYTES) continue; text = fs.readFileSync(full, 'utf8').replace(/^\uFEFF/, ''); } catch { continue; }
       const { meta, body } = frontMatter(text);
       if (!body) continue;
       const firstLine = body.split('\n').find((line) => line.trim()) || '';

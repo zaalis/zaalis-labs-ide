@@ -1,3 +1,4 @@
+// @ts-check
 'use strict';
 
 // Ollama and Hugging Face catalogues.
@@ -12,7 +13,7 @@ const { sharedConfigForUser } = require('./shared-config');
 app.get('/api/ollama-models', async (req, res) => {
   try {
     const configured = sharedConfigForUser(req.user).ollamaUrl || 'http://127.0.0.1:11434';
-    const url = (req.isMobile ? configured : (req.query.url || configured)).replace(/\/+$/, '');
+    const url = (req.isMobile ? configured : String(req.query.url || configured)).replace(/\/+$/, '');
     const r = await fetch(`${url}/api/tags`, { signal: AbortSignal.timeout(4000) });
     if (!r.ok) throw new Error('Ollama a répondu HTTP ' + r.status);
     const data = await r.json();
@@ -48,8 +49,8 @@ app.post('/api/ollama-delete', async (req, res) => {
 app.get('/api/hf-search', async (req, res) => {
   try {
     const q = (req.query.q || '').toString().trim();
-    const sort = ['downloads', 'likes', 'trendingScore', 'lastModified'].includes(req.query.sort) ? req.query.sort : 'downloads';
-    const limit = Math.min(parseInt(req.query.limit, 10) || 40, 50);
+    const sort = ['downloads', 'likes', 'trendingScore', 'lastModified'].includes(String(req.query.sort)) ? req.query.sort : 'downloads';
+    const limit = Math.min(parseInt(String(req.query.limit), 10) || 40, 50);
     const searchParam = q ? `search=${encodeURIComponent(q)}&` : '';
     const u = `https://huggingface.co/api/models?${searchParam}filter=gguf&sort=${sort}&direction=-1&limit=${limit}&full=true`;
     const r = await fetch(u, { headers: { 'User-Agent': 'zaalis-ide' }, signal: AbortSignal.timeout(15000) });

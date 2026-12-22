@@ -1,3 +1,4 @@
+// @ts-check
 'use strict';
 
 // Phone pairing and tunnel.
@@ -10,13 +11,13 @@ const { spawn } = require('child_process');
 const { tunnelRouteAllowed } = require('../../agent/tunnel-policy');
 const platformRuntime = require('../../runtime/platform-runtime');
 
-const { APP_DIR, DATA_DIR, PORT, TUNNEL_HEADER, TUNNEL_ORIGIN_TOKEN, app } = require('./environment');
+const { APP_DIR, DATA_DIR, PORT, TUNNEL_HEADER, TUNNEL_ORIGIN_TOKEN, app, errorJournal } = require('./environment');
 const { SESSION_SECRET, loadUsers, parseCookies, safeEqual } = require('./accounts');
 
 // QR generation for the phone remote-control pairing. Guarded so a missing
 // install never prevents the server from booting.
 let QRCode = null;
-try { QRCode = require('qrcode'); } catch {}
+try { QRCode = require('qrcode'); } catch { /* optional: the address is shown as text */ }
 // ---------------------------------------------------------------------------
 // REMOTE CONTROL — pair a phone to this PC over a Cloudflare quick tunnel
 // ---------------------------------------------------------------------------
@@ -34,7 +35,7 @@ let cfStarting = null;    // in-flight start promise (dedupe concurrent starts)
 // paired phone keeps its session when the IDE restarts.
 const MOBILE_EPOCH_FILE = path.join(DATA_DIR, 'mobile-epoch');
 let mobileEpoch = (() => { try { const n = parseInt(fs.readFileSync(MOBILE_EPOCH_FILE, 'utf8'), 10); return Number.isSafeInteger(n) && n > 0 ? n : 1; } catch { return 1; } })();
-function bumpMobileEpoch() { mobileEpoch++; try { fs.writeFileSync(MOBILE_EPOCH_FILE, String(mobileEpoch)); } catch {} }
+function bumpMobileEpoch() { mobileEpoch++; try { fs.writeFileSync(MOBILE_EPOCH_FILE, String(mobileEpoch)); } catch (error) { errorJournal.record({ source: 'remote', code: 'epoch_not_saved', message: 'La déconnexion des téléphones n’a pas pu être enregistrée : elle pourrait ne pas survivre au redémarrage.', detail: error.message }); } }
 let tunnelWanted = false;   // true between a user "start" and "stop"
 let tunnelRestartTimer = null, tunnelRestarts = 0;
 let tunnelProxy = null;
@@ -49,7 +50,7 @@ function cloudflaredPath() {
     path.join(APP_DIR, 'cloudflared.exe'),          // next to the packaged app
     path.join(APP_DIR, 'native', 'cloudflared.exe'), // dev (repo root)
   ];
-  for (const p of candidates) { try { if (fs.existsSync(p)) return p; } catch {} }
+  for (const p of candidates) { try { if (fs.existsSync(p)) return p; } catch { /* try the next candidate */ } }
   return 'cloudflared'; // last resort: rely on PATH
 }
 
@@ -127,8 +128,8 @@ function stopTunnel() {
   tunnelWanted = false;
   if (tunnelRestartTimer) { clearTimeout(tunnelRestartTimer); tunnelRestartTimer = null; }
   bumpMobileEpoch();                   // every paired phone is now logged out
-  if (cfProc) { try { cfProc.kill(); } catch {} }
-  if (tunnelProxy) { try { tunnelProxy.close(); } catch {} }
+  if (cfProc) { try { cfProc.kill(); } catch { /* already stopped */ } }
+  if (tunnelProxy) { try { tunnelProxy.close(); } catch { /* already stopped */ } }
   tunnelProxy = null; tunnelProxyPort = 0;
   cfProc = null; cfUrl = null; cfStartedAt = 0; cfStarting = null;
 }
@@ -164,7 +165,7 @@ function startTunnel() {
       }
     });
     setTimeout(() => {
-      if (!settled) { settled = true; try { proc.kill(); } catch {} cfStarting = null; cfProc = null; reject(new Error('Tunnel timeout (30s)')); }
+      if (!settled) { settled = true; try { proc.kill(); } catch { /* already stopped */ } cfStarting = null; cfProc = null; reject(new Error('Tunnel timeout (30s)')); }
     }, 30000);
   }));
   return cfStarting;

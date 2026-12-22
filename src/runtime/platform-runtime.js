@@ -19,7 +19,7 @@ function normalizeEngine(variant,platform=process.platform,fallback='cpu'){
  const v=String(variant||'').toLowerCase();if(platform==='darwin')return v==='cpu'?'cpu':'metal';if(platform==='linux')return ['rocm','vulkan','cpu'].includes(v)?v:['cuda','metal'].includes(v)?'vulkan':fallback;return ['cuda','vulkan','cpu'].includes(v)?v:fallback;
 }
 function detectPosixEngine(){
- if(process.platform==='darwin')return 'metal';let names='';for(const bin of ['lspci','lshw']){try{names=execFileSync(bin,bin==='lshw'?['-C','display']:[],{timeout:9000,env:environment(),stdio:['ignore','pipe','ignore']}).toString();if(names)break;}catch{}}
+ if(process.platform==='darwin')return 'metal';let names='';for(const bin of ['lspci','lshw']){try{names=execFileSync(bin,bin==='lshw'?['-C','display']:[],{timeout:9000,env:environment(),stdio:['ignore','pipe','ignore']}).toString();if(names)break;}catch{ /* this probe is not installed: try the next one */ }}
  if(/amd|radeon/i.test(names)&&['/opt/rocm/lib/libamdhip64.so','/opt/rocm/lib64/libamdhip64.so'].some(p=>fs.existsSync(p)))return 'rocm';return /nvidia|geforce|rtx|quadro|tesla|amd|radeon|intel.*(?:vga|graphics)|arc|iris/i.test(names)?'vulkan':'cpu';
 }
 function engineAssets(tag,variant,platform=process.platform,arch=process.arch){

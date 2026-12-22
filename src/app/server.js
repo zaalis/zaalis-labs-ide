@@ -1,3 +1,4 @@
+// @ts-check
 'use strict';
 
 // Assembles and starts the local server. Each file of ./server owns one
@@ -61,7 +62,7 @@ require('./update-routes').register(app, {
   stopEngine: () => { gguf.engineProc?.kill(); },
 });
 // Kill the tunnel when the server exits.
-process.on('exit', () => { try { remote.cfProc?.kill(); } catch {} });
+process.on('exit', () => { try { remote.cfProc?.kill(); } catch { /* already stopped */ } });
 
 // Ferme totalement l'IDE : on tue le shell WebView (zaalis.exe) puis ce serveur.
 // Utilise par le bouton "Fermer l'IDE" du modal de mise a jour, pour liberer les
@@ -69,19 +70,19 @@ process.on('exit', () => { try { remote.cfProc?.kill(); } catch {} });
 app.post('/api/app/close', (req, res) => {
   res.json({ success: true });
   setTimeout(() => {
-    try { gguf.engineProc?.kill(); } catch {}
+    try { gguf.engineProc?.kill(); } catch { /* already stopped */ }
     try {
       if (process.platform !== 'win32') { const pid = Number(process.env.ZAALIS_SHELL_PID); if (Number.isSafeInteger(pid) && pid > 1) process.kill(pid, 'SIGTERM'); }
       else spawn('taskkill', ['/f', '/im', 'zaalis.exe'], {
         detached: true, stdio: 'ignore', windowsHide: true
       }).unref();
-    } catch {}
+    } catch { /* the shell is already closed */ }
     process.exit(0);
   }, 300);
 });
 
 // Don't leave the GGUF engine running after the server dies.
-process.on('exit', () => { try { gguf.engineProc?.kill(); } catch {} });
+process.on('exit', () => { try { gguf.engineProc?.kill(); } catch { /* already stopped */ } });
 
 // ---------------------------------------------------------------------------
 // Auto-start Ollama in the background (only if it isn't already running).
@@ -92,7 +93,7 @@ async function startOllamaIfNeeded() {
   try {
     await fetch('http://127.0.0.1:11434/api/tags');
     return; // already running -> do nothing
-  } catch {}
+  } catch { /* not running: started below */ }
   const candidates = [
     path.join(process.env.LOCALAPPDATA || '', 'Programs', 'Ollama', 'ollama.exe'),
     'ollama',

@@ -46,6 +46,12 @@ jobs:
       - name: Encoding check
         run: npm run check:mojibake
 
+      - name: Lint
+        run: npm run lint
+
+      - name: Types of the server modules
+        run: npm run typecheck
+
       - name: Node tests
         run: npm test
 

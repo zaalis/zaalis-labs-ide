@@ -98,7 +98,7 @@
             const value = await api('/api/skills-settings');
             if ($id('skills-auto-activate')) $id('skills-auto-activate').checked = !!value.autoActivateAgentSkills;
             if ($id('skills-drafts')) $id('skills-drafts').checked = value.draftAfterLongTasks !== false;
-        } catch {}
+        } catch { /* unavailable: the previous state is kept */ }
     }
     for (const [id, key] of [['skills-auto-activate', 'autoActivateAgentSkills'], ['skills-drafts', 'draftAfterLongTasks']]) {
         $id(id)?.addEventListener('change', async event => {

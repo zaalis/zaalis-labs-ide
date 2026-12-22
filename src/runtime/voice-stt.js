@@ -82,7 +82,7 @@ function cleanTranscript(text) {
 function withTempWav(audio, tempDir, work) {
   const wav = path.join(tempDir || os.tmpdir(), `zaalis-stt-${process.pid}-${crypto.randomBytes(6).toString('hex')}.wav`);
   try { fs.mkdirSync(path.dirname(wav), { recursive: true }); fs.writeFileSync(wav, audio); } catch { return Promise.reject(sttError('stt-unavailable', 'Impossible d’écrire l’enregistrement temporaire.')); }
-  return work(wav).finally(() => { try { fs.unlinkSync(wav); } catch {} });
+  return work(wav).finally(() => { try { fs.unlinkSync(wav); } catch { /* already gone: nothing left to undo */ } });
 }
 
 function runWhisper({ cli, model, audio, lang, tempDir }) {
@@ -164,7 +164,7 @@ async function downloadModel(model, dest, onProgress, fetchImpl) {
     await new Promise((resolve) => out.end(resolve));
   }
   if (hash.digest('hex') !== model.sha256) {
-    try { fs.unlinkSync(part); } catch {}
+    try { fs.unlinkSync(part); } catch { /* already gone: nothing left to undo */ }
     throw new Error('Le modèle téléchargé ne correspond pas à son empreinte.');
   }
   fs.renameSync(part, dest);
@@ -190,7 +190,7 @@ function create(options = {}) {
   function whisperCli() {
     for (const dir of options.engineDirs || []) {
       const candidate = path.join(dir, cliName);
-      try { if (fs.statSync(candidate).isFile()) return candidate; } catch {}
+      try { if (fs.statSync(candidate).isFile()) return candidate; } catch { /* try the next candidate */ }
     }
     return '';
   }

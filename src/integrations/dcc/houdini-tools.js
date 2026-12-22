@@ -1,6 +1,6 @@
 'use strict';
 
-const { read, write, s, n, i, b, any, list, obj, pick } = require('./schema');
+const { read, write, s, n, i, b, list, obj, pick } = require('./schema');
 
 const nodes = list(s);
 const TOOLS = [

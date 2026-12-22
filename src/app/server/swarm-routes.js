@@ -1,3 +1,4 @@
+// @ts-check
 'use strict';
 
 // Agent teams.
@@ -122,20 +123,20 @@ app.get('/api/swarm/:sessionId/stream', async (req, res) => {
       req.params.sessionId,
       (frame) => {
         if (closed || res.writableEnded) return;
-        try { res.write(`data: ${JSON.stringify(frame)}\n\n`); } catch {}
+        try { res.write(`data: ${JSON.stringify(frame)}\n\n`); } catch { /* the client has disconnected */ }
       },
       (err) => {
         if (closed || res.writableEnded) return;
         try {
           res.write(`event: close\ndata: ${JSON.stringify({ error: err ? (err.message || String(err)) : 'daemon closed' })}\n\n`);
-        } catch {}
+        } catch { /* the client has disconnected */ }
         cleanup();
-        try { if (!res.writableEnded) res.end(); } catch {}
+        try { if (!res.writableEnded) res.end(); } catch { /* the client has disconnected */ }
       }
     );
     pingTimer = setInterval(() => {
       if (closed || res.writableEnded) return;
-      try { res.write(': ping\n\n'); } catch {}
+      try { res.write(': ping\n\n'); } catch { /* the client has disconnected */ }
     }, 25000);
     if (typeof pingTimer.unref === 'function') pingTimer.unref();
     req.on('close', cleanup);
@@ -144,7 +145,7 @@ app.get('/api/swarm/:sessionId/stream', async (req, res) => {
     if (!res.headersSent) {
       res.status(error.status || 500).json({ error: error.message || String(error) });
     } else if (!res.writableEnded) {
-      try { res.end(); } catch {}
+      try { res.end(); } catch { /* the client has disconnected */ }
     }
   }
 });

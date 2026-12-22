@@ -1,3 +1,4 @@
+// @ts-check
 'use strict';
 
 // Integrated browser, web search and page reading.

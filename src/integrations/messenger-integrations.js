@@ -11,7 +11,7 @@ const REPLY_LABEL = 'Zaalis · ';
 const outgoing = (client, text) => client?.mode === 'bot' ? String(text).replace(/^Zaalis · /, '') : REPLY_LABEL + String(text).replace(/^Zaalis · /, '');
 
 class MessengerIntegrations {
-  constructor({ loadUsers, saveUsers, encrypt, decrypt, dataDir, appDir, answer, continuation, decide, media, fetchImpl = fetch, whatsappFactory }) {
+  constructor({ loadUsers, saveUsers, encrypt, decrypt, dataDir, appDir, answer = undefined, continuation, decide, media = undefined, fetchImpl = fetch, whatsappFactory = undefined }) {
     Object.assign(this, { loadUsers, saveUsers, encrypt, decrypt, dataDir, appDir, answer, continuation, decide, media, fetch: fetchImpl, whatsappFactory });
     this.sessions = new Map(); this.queues = new Map(); this.histories = new Map(); this.activity = new Map();
   }

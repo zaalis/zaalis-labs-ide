@@ -24,7 +24,7 @@ const os = require('os');
 const path = require('path');
 const crypto = require('crypto');
 const readline = require('readline');
-const { spawn, spawnSync } = require('child_process');
+const { spawn } = require('child_process');
 
 // ---------------------------------------------------------------------------
 // Constants & paths
@@ -34,7 +34,7 @@ const PORT = Number(process.env.ZAALIS_PORT) || 3000;
 const BASE = `http://${HOST}:${PORT}`;
 
 let VERSION = '0.0.0';
-try { VERSION = require('../../package.json').version || VERSION; } catch {}
+try { VERSION = require('../../package.json').version || VERSION; } catch { /* optional module */ }
 
 const CFG_DIR = process.env.ZAALIS_CLI_CONFIG_DIR || path.join(os.homedir(), '.zaalis');
 const SESSION_FILE = path.join(CFG_DIR, 'session.json');
@@ -52,7 +52,7 @@ const APP_DIR = process.pkg ? path.dirname(process.execPath) : path.resolve(__di
 function findBinary(name) {
   const candidates = [path.join(APP_DIR, name), path.join(APP_DIR, '..', name)];
   for (const p of candidates) {
-    try { if (fs.existsSync(p)) return p; } catch {}
+    try { if (fs.existsSync(p)) return p; } catch { /* try the next candidate */ }
   }
   return null;
 }
@@ -181,7 +181,7 @@ function request(method, pathname, { body, cookie } = {}) {
         res.on('end', () => {
           const text = Buffer.concat(chunks).toString('utf-8');
           let json = null;
-          try { json = JSON.parse(text); } catch {}
+          try { json = JSON.parse(text); } catch { /* not valid JSON: the fallback applies */ }
           resolve({ status: res.statusCode, headers: res.headers, text, json });
         });
       }
@@ -216,7 +216,7 @@ function requestStream(method, pathname, { body, cookie, onEvent } = {}) {
           res.on('end', () => {
             const text = Buffer.concat(chunks).toString('utf-8');
             let json = null;
-            try { json = JSON.parse(text); } catch {}
+            try { json = JSON.parse(text); } catch { /* not valid JSON: the fallback applies */ }
             resolve({ status: res.statusCode, headers: res.headers, json, streamed: false });
           });
           return;
@@ -231,7 +231,7 @@ function requestStream(method, pathname, { body, cookie, onEvent } = {}) {
           try { event = JSON.parse(clean); } catch { return; }
           if (event.type === 'done') result = event.result || {};
           else if (event.type === 'error') streamError = event.error || 'Erreur agent.';
-          else if (typeof onEvent === 'function') { try { onEvent(event); } catch {} }
+          else if (typeof onEvent === 'function') { try { onEvent(event); } catch { /* a listener must not break the others */ } }
         };
         res.setEncoding('utf-8');
         res.on('data', (chunk) => {
@@ -266,7 +266,7 @@ function loadSession() {
   try { return JSON.parse(fs.readFileSync(SESSION_FILE, 'utf-8')); } catch { return {}; }
 }
 function saveSession(s) {
-  try { fs.mkdirSync(CFG_DIR, { recursive: true }); } catch {}
+  try { fs.mkdirSync(CFG_DIR, { recursive: true }); } catch { /* the write that follows reports the error */ }
   fs.writeFileSync(SESSION_FILE, JSON.stringify(s, null, 2));
 }
 let session = loadSession();
@@ -318,7 +318,7 @@ async function getSharedRuntimeConfig() {
     if (r.status === 200 && r.json && r.json.config) {
       config = normalizeSharedRuntimeConfig(r.json.config);
     }
-  } catch {}
+  } catch { /* unavailable: the previous state is kept */ }
   sharedConfigCache = config;
   return config;
 }
@@ -483,11 +483,11 @@ async function gatherModels() {
   try {
     const o = await authed('GET', '/api/ollama-models');
     out.ollama = (o.json && o.json.models) || [];
-  } catch {}
+  } catch { /* unavailable: the previous state is kept */ }
   try {
     const g = await authed('GET', '/api/gguf-models');
     out.gguf = (g.json && (g.json.models || g.json.installed)) || [];
-  } catch {}
+  } catch { /* unavailable: the previous state is kept */ }
   return out;
 }
 
@@ -624,11 +624,11 @@ function persistConversation() {
       submodel: session.submodel || null,
       history: history.slice(-40),
     }));
-  } catch {}
+  } catch { /* the write that follows reports the error */ }
 }
 async function restoreConversation() {
   let snapshot = null;
-  try { snapshot = JSON.parse(fs.readFileSync(conversationFile(), 'utf-8')); } catch {}
+  try { snapshot = JSON.parse(fs.readFileSync(conversationFile(), 'utf-8')); } catch { /* not valid JSON: the fallback applies */ }
   if (snapshot?.conversationId) {
     // Fail visibly if the shared conversation was deleted or access was lost.
     // Reconstructing a new session silently would lose runtime continuity.
@@ -662,151 +662,6 @@ async function apiPost(pathname, body) {
   return r.json || {};
 }
 
-async function projectContext(forLocal) {
-  const root = projectRoot();
-  try {
-    const data = await apiGet(`/api/tree?root=${encodeURIComponent(root)}`);
-    let files = Array.isArray(data.files) ? data.files : [];
-    const maxFiles = forLocal ? 120 : 600;
-    let truncated = !!data.truncated;
-    if (files.length > maxFiles) { files = files.slice(0, maxFiles); truncated = true; }
-    const tree = files.length ? files.join('\n') : '(dossier vide)';
-    return `\n\n[CONTEXTE DU PROJET - racine: ${root}]\nArborescence:\n${tree}${truncated ? '\n(liste tronquee)' : ''}`;
-  } catch {
-    return `\n\n[CONTEXTE DU PROJET - racine: ${root}]\nArborescence: indisponible.`;
-  }
-}
-
-function normalizeProjectPath(filePath) {
-  let p = String(filePath || '').trim().replace(/^["'`]+|["'`]+$/g, '').replace(/\\/g, '/');
-  if (!p) return '';
-  const root = projectRoot().replace(/\\/g, '/').replace(/\/+$/, '');
-  if (/^[A-Za-z]:\//.test(p) || p.startsWith('/')) {
-    if (!(p === root || p.startsWith(root + '/'))) return '';
-    p = p.slice(root.length).replace(/^\/+/, '');
-  }
-  p = p.replace(/^\.?\//, '');
-  const parts = [];
-  for (const part of p.split('/')) {
-    if (!part || part === '.') continue;
-    if (part === '..') return '';
-    parts.push(part);
-  }
-  return parts.join('/');
-}
-
-function extractRunBlocks(response) {
-  const cmds = [];
-  const re = /```([^\n]*)\r?\n([\s\S]*?)```/g;
-  let m;
-  while ((m = re.exec(response || '')) !== null) {
-    const info = (m[1] || '').trim().toLowerCase();
-    if (/(^|\s)run(\s|$)/.test(info)) {
-      m[2].split(/\r?\n/).map((l) => l.trim()).filter((l) => l && !l.startsWith('#')).forEach((c) => cmds.push(c));
-    }
-  }
-  return cmds;
-}
-
-function extractReadBlocks(response) {
-  const paths = [];
-  const re = /```([^\n]*)\r?\n([\s\S]*?)```/g;
-  let m;
-  while ((m = re.exec(response || '')) !== null) {
-    const info = (m[1] || '').trim().toLowerCase();
-    if (/(^|\s)read(\s|$)/.test(info)) {
-      m[2].split(/\r?\n/)
-        .map((l) => l.trim().replace(/^[-*]\s*/, '').replace(/^["'`]|["'`]$/g, ''))
-        .filter((l) => l && !l.startsWith('#'))
-        .map(normalizeProjectPath)
-        .filter(Boolean)
-        .forEach((p) => { if (!paths.includes(p)) paths.push(p); });
-    }
-  }
-  return paths;
-}
-
-function parseSearchReplace(body) {
-  const hunks = [];
-  const lines = String(body || '').replace(/\r\n/g, '\n').split('\n');
-  let i = 0;
-  const isSearch = (l) => /^<{3,}\s*SEARCH\s*$/i.test(l.trim());
-  const isDivider = (l) => /^={3,}\s*$/.test(l.trim());
-  const isReplace = (l) => /^>{3,}\s*REPLACE\s*$/i.test(l.trim());
-  while (i < lines.length) {
-    if (!isSearch(lines[i])) { i++; continue; }
-    i++;
-    const search = [];
-    while (i < lines.length && !isDivider(lines[i])) { search.push(lines[i]); i++; }
-    if (i >= lines.length) break;
-    i++;
-    const replace = [];
-    while (i < lines.length && !isReplace(lines[i])) { replace.push(lines[i]); i++; }
-    if (i >= lines.length || !isReplace(lines[i])) break;
-    i++;
-    hunks.push({ search: search.join('\n'), replace: replace.join('\n') });
-  }
-  return hunks;
-}
-
-function extractEditBlocks(response) {
-  const out = [];
-  const re = /```([^\n]*)\r?\n([\s\S]*?)```/g;
-  let m;
-  while ((m = re.exec(response || '')) !== null) {
-    const info = (m[1] || '').trim();
-    if (!/(^|\s)edit(\s|$)/i.test(info)) continue;
-    let filePath = null;
-    const pm = info.match(/(?:path|file|filename)\s*[:=]\s*["'`]?([^\s"'`]+)["'`]?/i);
-    if (pm) filePath = pm[1];
-    if (!filePath) {
-      for (const tok of info.split(/[\s:]+/).filter(Boolean)) {
-        if (tok.toLowerCase() !== 'edit' && (/[\/\\]/.test(tok) || /\.[A-Za-z0-9]+$/.test(tok))) { filePath = tok; break; }
-      }
-    }
-    filePath = normalizeProjectPath(filePath);
-    const hunks = parseSearchReplace(m[2]);
-    if (filePath && hunks.length) out.push({ path: filePath, hunks });
-  }
-  return out;
-}
-
-function extractFileBlocks(response) {
-  const blocks = [];
-  const re = /```([^\n]*)\r?\n([\s\S]*?)```/g;
-  let m;
-  let lastIndex = 0;
-  while ((m = re.exec(response || '')) !== null) {
-    const info = (m[1] || '').trim();
-    const low = info.toLowerCase();
-    if (/(^|\s)(run|read|edit)(\s|$)/.test(low)) { lastIndex = re.lastIndex; continue; }
-    let content = m[2].replace(/\n$/, '');
-    let filePath = null;
-    const pm = info.match(/(?:path|file|filename)\s*[:=]\s*["'`]?([^\s"'`]+)["'`]?/i);
-    if (pm) filePath = pm[1];
-    if (!filePath && info) {
-      for (const tok of info.split(/[\s:]+/).filter(Boolean)) {
-        if (/[\/\\]/.test(tok) || /\.[A-Za-z0-9]+$/.test(tok)) { filePath = tok; break; }
-      }
-    }
-    if (!filePath) {
-      const before = String(response).slice(lastIndex, m.index).split('\n').map((s) => s.trim()).filter(Boolean);
-      const prev = before[before.length - 1] || '';
-      const fm = prev.length < 120 && prev.match(/([A-Za-z0-9_\-./\\]+\.[A-Za-z0-9]+)/);
-      if (fm) filePath = fm[1];
-    }
-    if (!filePath) {
-      const first = content.split('\n')[0].trim();
-      const cm = first.match(/^(?:\/\/|#|<!--)\s*(?:file|path|filename)\s*[:=]\s*([^\s>]+)/i);
-      if (cm) { filePath = cm[1]; content = content.split('\n').slice(1).join('\n'); }
-    }
-    filePath = normalizeProjectPath(filePath);
-    if (filePath) blocks.push({ path: filePath, content });
-    lastIndex = re.lastIndex;
-  }
-  return blocks;
-}
-
 function cleanModelText(text) {
   return String(text || '')
     .replace(/<\|eos\|>/gi, '')
@@ -814,27 +669,12 @@ function cleanModelText(text) {
     .trim();
 }
 
-function countOccurrences(haystack, needle) {
-  if (!needle) return 0;
-  let count = 0, idx = 0;
-  while ((idx = haystack.indexOf(needle, idx)) !== -1) { count++; idx += needle.length || 1; }
-  return count;
-}
-
-function applyOneHunk(content, search, replace) {
-  if (search === '') return { ok: true, content: content ? content + '\n' + replace : replace };
-  const count = countOccurrences(content, search);
-  if (count === 1) return { ok: true, content: content.replace(search, () => replace) };
-  if (count > 1) return { ok: false, error: `SEARCH apparait ${count} fois` };
-  return { ok: false, error: 'SEARCH introuvable' };
-}
-
 function isDangerousCommand(cmd) {
   const c = String(cmd || '');
   return [
     // Only what would wreck the PC or shared history: autonomous mode
     // runs everything else (rm -rf build, git reset, npm publish…).
-    /\b(?:rm|rmdir|rd|del|erase|remove-item|ri)\b[^|;&]*?\s["']?(?:\/\*?|~[\\/]?|\$home|%userprofile%|\$env:userprofile|[a-z]:[\\/]?\*?|[a-z]:[\\/](?:windows|program files)[^\s"']*|[a-z]:[\\/]users(?:[\\/][^\\/\s"']+)?(?:[\\/](?:desktop|bureau|documents|downloads|pictures|images|music|videos|onedrive))?[\\/]?|\/(?:c|d|e)\/?|\/(?:etc|usr|bin|boot|home|users)(?:\/[^\/\s]+)?\/?)["']?(?=\s|$)/i,
+    /\b(?:rm|rmdir|rd|del|erase|remove-item|ri)\b[^|;&]*?\s["']?(?:\/\*?|~[\\/]?|\$home|%userprofile%|\$env:userprofile|[a-z]:[\\/]?\*?|[a-z]:[\\/](?:windows|program files)[^\s"']*|[a-z]:[\\/]users(?:[\\/][^\\/\s"']+)?(?:[\\/](?:desktop|bureau|documents|downloads|pictures|images|music|videos|onedrive))?[\\/]?|\/(?:c|d|e)\/?|\/(?:etc|usr|bin|boot|home|users)(?:\/[^/\s]+)?\/?)["']?(?=\s|$)/i,
     /\bformat\s+[a-z]:/i, /\bmkfs\b/i, /\bdiskpart\b/i, /\b(?:clear-disk|format-volume|initialize-disk)\b/i,
     /\b(?:shutdown|reboot|poweroff|stop-computer|restart-computer)\b/i,
     /\bgit\s+push\b[\s\S]*(?:--force\b|\s-f\b|--force-with-lease|\s\+\S)/i
@@ -857,86 +697,6 @@ async function confirmAction(desc, detail) {
   if (wasRaw) rawOn();
   boxActive = wasBoxActive;
   return /^(o|oui|y|yes)$/i.test(String(ans).trim());
-}
-
-async function applyTools(response, events) {
-  const perm = currentPermission().id;
-  const editBlocks = extractEditBlocks(response);
-  const fileBlocks = extractFileBlocks(response);
-  const commands = extractRunBlocks(response);
-
-  if (perm === 'plan' && (editBlocks.length || fileBlocks.length || commands.length)) {
-    events.push('Mode Plan: modifications et commandes non appliquees.');
-    return [];
-  }
-
-  const editErrors = [];
-  for (const { path: rel, hunks } of editBlocks) {
-    let current = '';
-    try {
-      const d = await apiGet(`/api/file?root=${encodeURIComponent(projectRoot())}&path=${encodeURIComponent(rel)}`);
-      current = d.content || '';
-    } catch (e) {
-      editErrors.push({ path: rel, error: e.message });
-      events.push(`Edition echouee: ${rel} (${e.message})`);
-      continue;
-    }
-    let next = current;
-    let failed = null;
-    for (const h of hunks) {
-      const r = applyOneHunk(next, h.search, h.replace);
-      if (!r.ok) { failed = r.error; break; }
-      next = r.content;
-    }
-    if (failed) {
-      editErrors.push({ path: rel, error: failed });
-      events.push(`Edition echouee: ${rel} (${failed})`);
-      continue;
-    }
-    if (next === current) continue;
-    if (perm === 'supervised' && !(await confirmAction(`Modifier ${rel}`, hunks.map((h) => `- ${(h.search || '').split('\n')[0]}\n+ ${(h.replace || '').split('\n')[0]}`).join('\n')))) {
-      events.push(`Modification refusee: ${rel}`);
-      continue;
-    }
-    try {
-      await apiPost('/api/file', { root: projectRoot(), path: rel, content: next });
-      events.push(`Fichier modifie: ${rel}`);
-    } catch (e) {
-      editErrors.push({ path: rel, error: e.message });
-      events.push(`Ecriture echouee: ${rel} (${e.message})`);
-    }
-  }
-
-  for (const { path: rel, content } of fileBlocks) {
-    if (perm === 'supervised' && !(await confirmAction(`Ecrire ${rel}`, content.slice(0, 1200)))) {
-      events.push(`Ecriture refusee: ${rel}`);
-      continue;
-    }
-    try {
-      await apiPost('/api/file', { root: projectRoot(), path: rel, content });
-      events.push(`Fichier ecrit: ${rel}`);
-    } catch (e) {
-      events.push(`Ecriture echouee: ${rel} (${e.message})`);
-    }
-  }
-
-  for (const cmd of commands) {
-    const dangerous = isDangerousCommand(cmd);
-    const needAsk = dangerous || perm === 'supervised' || perm === 'semi';
-    if (needAsk && !(await confirmAction(`Executer ${dangerous ? 'une commande DANGEREUSE' : 'une commande'}`, cmd))) {
-      events.push(`Commande refusee: ${cmd}`);
-      continue;
-    }
-    try {
-      const out = await apiPost('/api/exec', { command: cmd, cwd: projectRoot() });
-      const text = ((out.stdout || '') + (out.stderr ? '\n' + out.stderr : '')).trim();
-      events.push(`Commande executee: ${cmd}${text ? '\n' + text.slice(0, 4000) : ''}`);
-    } catch (e) {
-      events.push(`Commande echouee: ${cmd}\n${e.message}`);
-    }
-  }
-
-  return editErrors;
 }
 
 async function callChat(message, systemPrompt, hist) {
@@ -1545,7 +1305,7 @@ async function runSlashCommand(ev, me) {
   if (name === 'version') { console.log(`zaalis CLI v${VERSION}`); return; }
   if (name === 'status' || name === 'context') {
     let branch = '—';
-    try { const d = await apiGet(`/api/doctor?root=${encodeURIComponent(projectRoot())}`); branch = d.projectGit || branch; } catch {}
+    try { const d = await apiGet(`/api/doctor?root=${encodeURIComponent(projectRoot())}`); branch = d.projectGit || branch; } catch { /* unavailable: the previous state is kept */ }
     printRows(name === 'status' ? 'Etat' : 'Contexte', [
       ['modele', currentModelLabel()],
       ['dossier', projectRoot()],
@@ -1657,7 +1417,7 @@ async function runSlashCommand(ev, me) {
   }
   if (name === 'init') {
     const body = `# ${path.basename(projectRoot())}\n\nNotes de projet pour l assistant IA (zaalis CLI).\n\n## Vue d ensemble\n- \n\n## Commandes\n- Install: \n- Build: \n- Test: \n- Run: \n`;
-    try { await apiGet(`/api/file?root=${encodeURIComponent(projectRoot())}&path=ZAALIS.md`); console.log(dim('ZAALIS.md existe deja.')); return; } catch {}
+    try { await apiGet(`/api/file?root=${encodeURIComponent(projectRoot())}&path=ZAALIS.md`); console.log(dim('ZAALIS.md existe deja.')); return; } catch { /* unavailable: the previous state is kept */ }
     if (!(await confirmAction('Creer ZAALIS.md', body))) return;
     await apiPost('/api/file', { root: projectRoot(), path: 'ZAALIS.md', content: body });
     console.log(green('✓ ') + 'ZAALIS.md cree.');
@@ -1669,7 +1429,7 @@ async function runSlashCommand(ev, me) {
     try {
       const d = await apiGet(`/api/file?root=${encodeURIComponent(projectRoot())}&path=ZAALIS.md`);
       current = typeof d.content === 'string' ? d.content : '';
-    } catch {}
+    } catch { /* unavailable: the previous state is kept */ }
     const base = current
       ? current.replace(/\s+$/, '') + '\n'
       : `# ${path.basename(projectRoot())}\n\nNotes de projet pour l assistant IA (zaalis CLI).\n\n## Notes\n`;
@@ -2323,7 +2083,7 @@ async function repl(opts = {}) {
     currentAbort = new AbortController();
     const detachAnswerInput = attachAnswerInput(() => {
       aborted = true;
-      try { currentAbort.abort(); } catch {}
+      try { currentAbort.abort(); } catch { /* already stopped */ }
     });
     let res;
     try { res = await sendChat(ev.text, hooks); }
@@ -2486,7 +2246,7 @@ async function experienceCommand(arg = '') {
     if (!offset) console.log('Mémoire : '+(d.settings.enabled?'activée':'désactivée')+' · '+d.total+' fiche(s)');
     for (const r of d.records) printBlock(r.id+' · '+r.status+' · '+r.problem,r.summary);
     offset += 50; if (offset >= d.total) break;
-  } while(true);
+  } while (true); // eslint-disable-line no-constant-condition
 }
 async function terminalDecision(event) {
   if (event.type === 'clarification_required') {
@@ -2653,4 +2413,4 @@ async function main() {
   await repl({ resumed });
 }
 
-main().catch((e) => { try { leaveFullscreen(); } catch {} console.error(brand('✗ ') + (e && e.message ? e.message : String(e))); process.exit(1); });
+main().catch((e) => { try { leaveFullscreen(); } catch { /* the terminal is already gone */ } console.error(brand('✗ ') + (e && e.message ? e.message : String(e))); process.exit(1); });

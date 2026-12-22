@@ -156,7 +156,7 @@ function miniMaxRequest(chat) {
       if (text) content.push({ type: 'text', text });
       for (const call of message.tool_calls || []) {
         let input = {};
-        try { input = JSON.parse(call.function?.arguments || '{}'); } catch {}
+        try { input = JSON.parse(call.function?.arguments || '{}'); } catch { /* not valid JSON: the fallback applies */ }
         content.push({ type: 'tool_use', id: String(call.id), name: String(call.function?.name || ''), input });
       }
       if (content.length) append('assistant', content);
@@ -234,7 +234,7 @@ function miniMaxTranslator(model) {
 }
 function xaiDetail(raw) {
   let json = null;
-  try { json = JSON.parse(raw); } catch {}
+  try { json = JSON.parse(raw); } catch { /* not valid JSON: the fallback applies */ }
   if (!json || typeof json !== 'object') {
     return raw && raw.length < 300 && !/^\s*</.test(raw) ? raw.trim() : '';
   }
@@ -303,7 +303,7 @@ function xaiHeaders(accessToken, request) {
   };
 }
 
-async function openStream(provider, accessToken, body, { fetchImpl = fetch, signal } = {}) {
+async function openStream(provider, accessToken, body, { fetchImpl = fetch, signal = undefined } = {}) {
   const minimax = provider === 'minimax';
   const shaped = minimax ? null : shapeXaiRequest(body);
   const endpoint = minimax ? `${MINIMAX_API}/messages` : `${XAI_PROXY}/responses`;

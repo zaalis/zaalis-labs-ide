@@ -91,7 +91,7 @@ const alive = (pid) => { try { process.kill(pid, 0); return true; } catch (error
 function announced(id, env) {
   const dir = path.join(zaalisHome(env), 'bridges', id);
   let names = [];
-  try { names = fs.readdirSync(dir).filter((name) => /^\d+\.json$/.test(name)); } catch {}
+  try { names = fs.readdirSync(dir).filter((name) => /^\d+\.json$/.test(name)); } catch { /* missing or unreadable: skipped */ }
   const found = [];
   for (const name of names) {
     const file = path.join(dir, name);
@@ -99,7 +99,7 @@ function announced(id, env) {
       const info = JSON.parse(fs.readFileSync(file, 'utf8'));
       if (!alive(info.pid)) { fs.unlinkSync(file); continue; }
       if (Number.isInteger(info.port) && typeof info.token === 'string') found.push({ ...info, at: info.started ? info.started * 1000 : fs.statSync(file).mtimeMs });
-    } catch {}
+    } catch { /* already gone: nothing left to undo */ }
   }
   return found.sort((a, b) => b.at - a.at);
 }
@@ -112,7 +112,7 @@ async function sessions(id, env) {
       if (reply.ok && reply.result.bridge === 'zaalis' && reply.result.app === id) {
         return { ...info, scene: reply.result.scene || info.scene || '', release: reply.result.release || info.release || '', busy: !!reply.result.busy };
       }
-    } catch {}
+    } catch { /* unavailable: the previous state is kept */ }
     return null;
   }));
   return replies.filter(Boolean);
@@ -177,7 +177,7 @@ function create(id, options = {}) {
     if (!installs.length) return { ...base, state: 'missing', found: false };
     const registrations = await app.registrations(root(), installs, env, query);
     let stamp = '';
-    try { stamp = fs.readFileSync(path.join(root(), 'zaalis.stamp'), 'utf8').trim(); } catch {}
+    try { stamp = fs.readFileSync(path.join(root(), 'zaalis.stamp'), 'utf8').trim(); } catch { /* missing or unreadable: skipped */ }
     const declared = registrations.every(({ file, content }) => { try { return fs.readFileSync(file, 'utf8') === content; } catch { return false; } });
     const legacy = await app.legacy(installs, env, query);
     const ready = declared && !!stamp && (!bundle || stamp === bundle.stamp) && !legacy.length;
@@ -234,8 +234,8 @@ function create(id, options = {}) {
     try {
       const size = fs.statSync(file).size;
       if (size > 0 && size <= MAX_IMAGE_FILE) image = { type: 'image', mimeType: 'image/png', data: fs.readFileSync(file).toString('base64') };
-    } catch {}
-    try { fs.unlinkSync(file); } catch {}
+    } catch { /* missing or unreadable: skipped */ }
+    try { fs.unlinkSync(file); } catch { /* already gone: nothing left to undo */ }
     return image;
   }
 

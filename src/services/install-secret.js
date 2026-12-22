@@ -1,3 +1,4 @@
+// @ts-check
 'use strict';
 
 // The install secret signs the sessions and derives the vault key. On Windows
@@ -56,7 +57,7 @@ function store(file, secret, protector, report) {
   replaceFile(file, secret);
 }
 
-function loadInstallSecret(file, { protector = defaultProtector(), report = () => {} } = {}) {
+function loadInstallSecret(file, { protector = defaultProtector(), report = (_code, _message) => {} } = {}) {
   let stored = null;
   // Only a missing file means a first launch. Any other failure must stop
   // here: a new secret would make every stored key unreadable.

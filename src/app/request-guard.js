@@ -1,3 +1,4 @@
+// @ts-check
 'use strict';
 
 // Who may talk to the local server, beyond "the connection comes from this PC".
@@ -10,7 +11,7 @@
 const LOCAL_HOSTS = new Set(['localhost', '127.0.0.1', '[::1]']);
 
 function hostName(value) {
-  const match = /^(\[[0-9a-fA-F:]+\]|[^:\s\/]+)(:\d{1,5})?$/.exec(String(value || '').trim());
+  const match = /^(\[[0-9a-fA-F:]+\]|[^:\s/]+)(:\d{1,5})?$/.exec(String(value || '').trim());
   return match ? match[1].toLowerCase() : '';
 }
 

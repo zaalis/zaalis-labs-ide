@@ -1,3 +1,4 @@
+// @ts-check
 'use strict';
 
 // Auto-update: version check, verified download, silent install.
@@ -166,7 +167,7 @@ function register(app, { appDir, dataDir, version, stopEngine, fetchImpl = fetch
         const result = platformRuntime.installPosixUpdate(downloadedInstallerPath, appDir);
         if (pendingUpdateTag) fs.writeFileSync(LAST_UPDATE_TAG_FILE, pendingUpdateTag, 'utf8');
         res.json(result);
-        if (result.silent) setTimeout(() => { try { stopEngine(); } catch {} process.exit(0); }, 600);
+        if (result.silent) setTimeout(() => { try { stopEngine(); } catch { /* already stopped */ } process.exit(0); }, 600);
         return;
       }
       const installerPath = downloadedInstallerPath;
@@ -222,7 +223,7 @@ function register(app, { appDir, dataDir, version, stopEngine, fetchImpl = fetch
       // published asset does not match its tag (see /api/check-update).
       try {
         if (pendingUpdateTag) fs.writeFileSync(LAST_UPDATE_TAG_FILE, pendingUpdateTag, 'utf8');
-      } catch {}
+      } catch { /* only used to explain a mislabelled release */ }
 
       // Launching that script needs two things at once, and cmd.exe cannot give
       // both:
@@ -252,7 +253,7 @@ function register(app, { appDir, dataDir, version, stopEngine, fetchImpl = fetch
       // GUI shell is left to the script: it kills zaalis.exe a moment later, and
       // doing it here too would only add a second, redundant taskkill.
       setTimeout(() => {
-        try { stopEngine(); } catch {}
+        try { stopEngine(); } catch { /* already stopped */ }
         process.exit(0);
       }, 600);
     } catch (err) {

@@ -332,7 +332,7 @@
             card.appendChild(command);
             if (info.canAutoInstall) actions.appendChild(button(t('Installer Claude Code', 'Install Claude Code'), 'btn-primary', () => startJob('install'), busy));
             actions.append(
-                button(t('Copier la commande', 'Copy command'), 'btn-ghost', async () => { try { await navigator.clipboard.writeText(command.textContent); } catch {} }),
+                button(t('Copier la commande', 'Copy command'), 'btn-ghost', async () => { try { await navigator.clipboard.writeText(command.textContent); } catch { /* clipboard refused: the text stays on screen */ } }),
                 button(t('Vérifier à nouveau', 'Check again'), info.canAutoInstall ? 'btn-ghost' : 'btn-primary', refresh, busy));
         } else if (!info.loggedIn || info.reason === 'api_billing') {
             if (info.reason === 'api_billing') card.appendChild(paragraph(t('Claude Code est connecté avec la facturation API (Console). Reconnectez-vous avec votre abonnement Claude.', 'Claude Code is signed in with API billing (Console). Sign in again with your Claude subscription.'), 'chatgpt-sub-error'));

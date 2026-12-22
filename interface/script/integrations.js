@@ -37,7 +37,7 @@
      authorization.append(node('p',uiText('Sur la page GitHub, saisissez ce code puis autorisez la connexion.')));
      button(uiText('Copier le code'),async()=>{await navigator.clipboard.writeText(d.code);notice.textContent=uiText('Code copié. Vous pouvez le coller sur GitHub.');},authorization);
      // The code is copied right away: on GitHub the user only has to paste it.
-     let copied=false;try{await navigator.clipboard.writeText(d.code);copied=true;}catch{}
+     let copied=false;try{await navigator.clipboard.writeText(d.code);copied=true;}catch{ /* clipboard refused: the text stays on screen */ }
      const countdown=node('p','', 'github-countdown');authorization.append(countdown);
      const tick=()=>{const left=Math.max(0,Math.round((deadline-Date.now())/1000));countdown.textContent=uiText('Code valable encore ')+`${Math.floor(left/60)}:${String(left%60).padStart(2,'0')}`;};
      notice.textContent=copied?uiText('Code copié ✓ Collez-le sur la page GitHub ouverte dans votre navigateur.'):uiText('Autorisation GitHub en attente…');

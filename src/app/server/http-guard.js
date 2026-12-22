@@ -1,3 +1,4 @@
+// @ts-check
 'use strict';
 
 // Local-only access, body limits and static files.

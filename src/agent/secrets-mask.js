@@ -145,7 +145,7 @@ function maskAssignmentLine(line) {
   const namePart = line.slice(0, separator);
   const rawValue = line.slice(separator + 1);
   const name = namePart.trim()
-    .replace(/^["'${\-]+/, '')
+    .replace(/^["'${-]+/, '')
     .replace(/["']+$/, '')
     .split(/[\s.,([{]/).pop()
     .toLowerCase();

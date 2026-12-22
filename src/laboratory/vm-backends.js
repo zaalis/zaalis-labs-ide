@@ -138,7 +138,7 @@ class SshHosts {
   }
   remove(user, id) {
     const host = this.get(user, id);
-    try { fs.unlinkSync(host.knownHosts); } catch {}
+    try { fs.unlinkSync(host.knownHosts); } catch { /* already gone: nothing left to undo */ }
     this.write(user, this.all(user).filter(item => item.id !== id));
   }
   args(host, { firstContact = false } = {}) {
@@ -152,7 +152,7 @@ class SshHosts {
     if (result.code !== 0 || !/zaalis-ok/.test(result.stdout)) throw new Error('Connexion SSH impossible : ' + sanitize((result.stderr || result.stdout).trim().slice(-300)));
     const list = this.all(user), record = list.find(item => item.id === id);
     record.verified = true; record.system = result.stdout.split(/\r?\n/)[1]?.trim() || null; record.verifiedAt = Date.now();
-    try { record.fingerprint = fs.readFileSync(host.knownHosts, 'utf8').trim().split(/\r?\n/).pop().split(' ').slice(1, 2).join(' '); } catch {}
+    try { record.fingerprint = fs.readFileSync(host.knownHosts, 'utf8').trim().split(/\r?\n/).pop().split(' ').slice(1, 2).join(' '); } catch { /* missing or unreadable: skipped */ }
     this.write(user, list); return this.public(record);
   }
 }

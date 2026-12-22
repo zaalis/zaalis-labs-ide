@@ -64,7 +64,7 @@ async function reportedVersion(exe) {
   const known = reportedVersions.get(exe);
   if (known && known.stamp === stamp) return known.version;
   let version = null;
-  try { version = parseVersion(/Blender\s+(\S+)/.exec(await run(exe, ['--version'], { timeout: 20_000 }))?.[1]); } catch {}
+  try { version = parseVersion(/Blender\s+(\S+)/.exec(await run(exe, ['--version'], { timeout: 20_000 }))?.[1]); } catch { /* unavailable: the previous state is kept */ }
   reportedVersions.set(exe, { stamp, version });
   return version;
 }
@@ -77,7 +77,7 @@ async function installations(env = process.env) {
     for (const root of [variable(env, 'ProgramFiles'), variable(env, 'ProgramFiles(x86)'), local && path.join(local, 'Programs')].filter(Boolean)) {
       const base = path.join(root, 'Blender Foundation');
       let entries = [];
-      try { entries = fs.readdirSync(base); } catch {}
+      try { entries = fs.readdirSync(base); } catch { /* missing or unreadable: skipped */ }
       for (const entry of entries) candidates.push({ exe: path.join(base, entry, 'blender.exe'), version: parseVersion(entry) });
     }
     if (variable(env, 'ProgramFiles(x86)')) candidates.push({ exe: path.join(variable(env, 'ProgramFiles(x86)'), 'Steam', 'steamapps', 'common', 'Blender', 'blender.exe'), version: null });
@@ -108,7 +108,7 @@ function profileDir(version, env = process.env) {
 // was installed from: { repo, version } or null.
 function addonOnDisk(profile) {
   let repos = [];
-  try { repos = fs.readdirSync(path.join(profile, 'extensions'), { withFileTypes: true }).filter((entry) => entry.isDirectory()).map((entry) => entry.name); } catch {}
+  try { repos = fs.readdirSync(path.join(profile, 'extensions'), { withFileTypes: true }).filter((entry) => entry.isDirectory()).map((entry) => entry.name); } catch { /* missing or unreadable: skipped */ }
   for (const repo of repos) {
     let manifest = '';
     try { manifest = fs.readFileSync(path.join(profile, 'extensions', repo, ADDON.id, 'blender_manifest.toml'), 'utf8'); } catch { continue; }
@@ -323,7 +323,7 @@ function create(options = {}) {
   // Preferences of this Blender, read once per change of its settings file.
   async function preferences(install, profile) {
     let stamp = 'none';
-    try { const stat = fs.statSync(path.join(profile, 'config', 'userpref.blend')); stamp = `${stat.mtimeMs}:${stat.size}`; } catch {}
+    try { const stat = fs.statSync(path.join(profile, 'config', 'userpref.blend')); stamp = `${stat.mtimeMs}:${stat.size}`; } catch { /* missing or unreadable: skipped */ }
     const key = `${install.exe}|${stamp}|${JSON.stringify(addonOnDisk(profile))}`;
     if (inspected.key !== key) inspected = { key, state: await blenderPython(install.exe, READ_PREFS, env) };
     return inspected.state;
@@ -346,7 +346,7 @@ function create(options = {}) {
     const profile = profileDir(install.version, env);
     const onDisk = addonOnDisk(profile);
     let prefs = { online: false, enabled: false, autostart: false, host: 'localhost', port: DEFAULT_PORT };
-    try { prefs = { ...prefs, ...(await preferences(install, profile)) }; } catch {}
+    try { prefs = { ...prefs, ...(await preferences(install, profile)) }; } catch { /* unavailable: the previous state is kept */ }
     const ready = !!onDisk && onDisk.version === ADDON.version && prefs.enabled && !!prefs.token && prefs.autostart;
     const [running, open] = await Promise.all([quick ? false : isRunning(), ready ? reachable('127.0.0.1', prefs.port, 800, prefs.token) : false]);
     return {
@@ -411,8 +411,8 @@ function create(options = {}) {
       try {
         const size = fs.statSync(file).size;
         if (size > 0 && size <= MAX_IMAGE_FILE) images.push({ type: 'image', mimeType: 'image/jpeg', data: fs.readFileSync(file).toString('base64') });
-      } catch {}
-      try { fs.unlinkSync(file); } catch {}
+      } catch { /* missing or unreadable: skipped */ }
+      try { fs.unlinkSync(file); } catch { /* already gone: nothing left to undo */ }
     }
     return images;
   }
