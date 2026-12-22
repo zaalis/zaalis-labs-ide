@@ -1,6 +1,6 @@
 /* zaalis Glyphes service worker: app shell offline, push notifications. */
-const SHELL = 'glyphes-shell-v9';
-const FILES = ['/', '/app.css?v=9', '/app.js?v=9', '/glyph.js?v=8', '/glass.js?v=8','/manifest.webmanifest?v=8', '/icons/glyph-180.png?v=8', '/icons/glyph-192.png?v=8', '/icons/glyph-512.png?v=8'];
+const SHELL = 'glyphes-shell-v10';
+const FILES = ['/', '/app.css?v=10', '/app.js?v=10', '/glyph.js?v=8', '/glass.js?v=8','/manifest.webmanifest?v=8', '/icons/glyph-180.png?v=8', '/icons/glyph-192.png?v=8', '/icons/glyph-512.png?v=8'];
 
 self.addEventListener('install', (event) => {
     event.waitUntil(caches.open(SHELL).then(cache => cache.addAll(FILES)).then(() => self.skipWaiting()));

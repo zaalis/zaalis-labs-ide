@@ -2686,24 +2686,65 @@ function renderAttachments() {
     });
 }
 
-function addAttachment(file) {
+// Text of office documents (zip of XML), unpacked in the page.
+async function zaalisOfficeText(file) {
+    const data = new Uint8Array(await file.arrayBuffer()), view = new DataView(data.buffer);
+    let end = data.length - 22;
+    while (end >= 0 && view.getUint32(end, true) !== 0x06054b50) end--;
+    if (end < 0) return null;
+    let offset = view.getUint32(end + 16, true), out = '';
+    const wanted = /^(word\/document\.xml|content\.xml|ppt\/slides\/slide\d+\.xml|xl\/sharedStrings\.xml|xl\/worksheets\/sheet\d+\.xml)$/;
+    for (let n = view.getUint16(end + 10, true); n > 0 && out.length < 400000; n--) {
+        const method = view.getUint16(offset + 10, true), size = view.getUint32(offset + 20, true);
+        const nameLength = view.getUint16(offset + 28, true), local = view.getUint32(offset + 42, true);
+        const name = new TextDecoder().decode(data.subarray(offset + 46, offset + 46 + nameLength));
+        offset += 46 + nameLength + view.getUint16(offset + 30, true) + view.getUint16(offset + 32, true);
+        if (!wanted.test(name)) continue;
+        const start = local + 30 + view.getUint16(local + 26, true) + view.getUint16(local + 28, true);
+        let part = new Blob([data.subarray(start, start + size)]);
+        if (method === 8) part = await new Response(part.stream().pipeThrough(new DecompressionStream('deflate-raw'))).blob();
+        out += (await part.text()).replace(/<\/(w:p|a:p|text:p|row|si)>/g, '\n').replace(/<[^>]+>/g, ' ')
+            .replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&amp;/g, '&')
+            .replace(/[ \t]+/g, ' ').replace(/\s*\n\s*/g, '\n');
+    }
+    return out.trim() || null;
+}
+
+// Text of a file, or null when it is not readable as text.
+async function zaalisFileText(file) {
+    if (file.size > 20 * 1024 * 1024) return null;
+    try {
+        if (/\.(docx|xlsx|pptx|odt|ods|odp)$/i.test(file.name)) return await zaalisOfficeText(file);
+        if (/\.pdf$/i.test(file.name)) return null;
+        const head = new Uint8Array(await file.slice(0, 8192).arrayBuffer());
+        return head.includes(0) ? null : await file.text();
+    } catch { return null; }
+}
+
+// `path` is set for project files: the AI can then work on the file on disk.
+function addAttachment(file, path) {
     if (!file) return;
-    const ext = fileExtLabel(file.name);
-    if (file.type && file.type.startsWith('image/')) {
+    const ext = fileExtLabel(file.name), name = path || file.name;
+    if (file.type && file.type.startsWith('image/') && file.type !== 'image/svg+xml') {
         // Read as a data URL so we have base64 for both the preview and the API.
         const reader = new FileReader();
         reader.onload = () => {
-            state.attachments.push({ name: file.name, ext, isImage: true, mime: file.type, dataUrl: String(reader.result || '') });
+            const images = chatImagesAllowed() || agentsImagesAllowed();
+            state.attachments.push(images
+                ? { name, ext, isImage: true, mime: file.type, dataUrl: String(reader.result || '') }
+                : { name, ext, isImage: false, content: `[Image « ${name} » non envoyée : le modèle choisi ne lit pas les images.]` });
             renderAttachments();
         };
         reader.readAsDataURL(file);
     } else {
-        const reader = new FileReader();
-        reader.onload = () => {
-            state.attachments.push({ name: file.name, ext, isImage: false, content: String(reader.result || '') });
+        zaalisFileText(file).then(text => {
+            const size = Math.max(1, Math.round(file.size / 1024));
+            const content = text == null
+                ? `[Fichier non textuel « ${name} » (${file.type || ext}, ${size} Ko) : son contenu n'est pas inclus.${path ? ' Il est dans le projet à ce chemin.' : ''}]`
+                : text.length > 200000 ? text.slice(0, 200000) + '\n[… fichier tronqué]' : text;
+            state.attachments.push({ name, ext, isImage: false, content });
             renderAttachments();
-        };
-        reader.readAsText(file);
+        });
     }
 }
 

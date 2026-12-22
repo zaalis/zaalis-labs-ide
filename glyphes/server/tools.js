@@ -13,6 +13,7 @@ const google = require('./google');
 const web = require('./web');
 const db = require('./db');
 const maps = require('./maps');
+const attachments = require('./attachments');
 
 const str = (description, extra = {}) => ({ type: 'string', description, ...extra });
 const TOOLS = [
@@ -151,6 +152,10 @@ const TOOLS = [
       return { available: true, lat: loc.lat, lng: loc.lng, accuracyMeters: Math.round(loc.accuracy || 0), ageMinutes: Math.round((Date.now() - loc.at) / 60000) };
     } },
   // ------------------------------------------------ The Glyph itself
+  { name: 'read_attachment', plugin: null, kind: 'read', label: 'Lecture fichiers',
+    description: 'Lit le texte d’un fichier joint ou épinglé par l’utilisateur (texte, code, PDF, documents bureautiques).',
+    parameters: { id: str('Id du fichier'), offset: { type: 'integer', description: 'Position de départ, donnée par nextOffset' } }, required: ['id'],
+    run: (u, a) => attachments.read(u, a.id, a.offset) },
   { name: 'send_message', plugin: null, kind: 'internal', label: '',
     description: 'Envoie tout de suite un message séparé dans la conversation (pour enchaîner plusieurs messages).',
     parameters: { text: str('Message') }, required: ['text'], run: (u, a, ctx) => { ctx.say(a.text); return { sent: true }; } },

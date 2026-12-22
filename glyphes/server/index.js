@@ -26,6 +26,8 @@ const push = require('./push');
 const agent = require('./agent');
 const scheduler = require('./scheduler');
 const tools = require('./tools');
+const attachments = require('./attachments');
+const tasks = require('./tasks');
 push.init();
 agent.init(DATA_DIR);
 
@@ -333,6 +335,8 @@ async function api(req, res, url) {
     }
     if (sub === 'messages' && m === 'GET') return send(res, 200, { messages: listMessages(uid, gid, url.searchParams.get('before')), actions: db.all("SELECT * FROM actions WHERE glyph_id = ? AND status = 'pending' ORDER BY created_at", gid).map(agent.publicAction) });
     if (sub === 'messages' && m === 'POST') { const b = await readJson(req); return send(res, 201, { message: agent.userMessage(uid, gid, b.text, b.files, b.reply) }); }
+    if (sub === 'pins' && m === 'GET') return send(res, 200, { pins: attachments.pins(uid, gid) });
+    if (sub === 'pins' && m === 'POST') return send(res, 201, { pins: attachments.pin(uid, gid, await readJson(req)) });
     if (sub === 'read' && m === 'POST') { if (g.unread) agent.setGlyph(uid, gid, { unread: 0 }); return send(res, 200, { ok: true }); }
     if (sub === 'pause' && m === 'POST') { agent.setGlyph(uid, gid, { status: 'paused' }); return send(res, 200, { ok: true }); }
     if (sub === 'resume' && m === 'POST') { agent.setGlyph(uid, gid, { status: 'idle' }); agent.wake(uid, gid); return send(res, 200, { ok: true }); }
@@ -349,6 +353,10 @@ async function api(req, res, url) {
       return send(res, 200, { jobs: jobs.concat(rules) });
     }
   }
+  if ((match = p.match(/^\/api\/glyphs\/(g_[\w-]+)\/pins\/(p_[\w-]+)$/)) && m === 'DELETE') {
+    agent.glyphRow(uid, match[1]);
+    return send(res, 200, { pins: attachments.unpin(uid, match[1], match[2]) });
+  }
   if ((match = p.match(/^\/api\/jobs\/(j_[\w-]+)$/)) && m === 'DELETE') { db.run("UPDATE jobs SET status = 'cancelled' WHERE id = ? AND user_id = ?", match[1], uid); return send(res, 200, { ok: true }); }
   if ((match = p.match(/^\/api\/jobs\/(inbox_[\w-]+)$/)) && m === 'DELETE') {
     db.run('DELETE FROM inbox_rules WHERE id = ? AND user_id = ?', match[1], uid);
@@ -356,24 +364,30 @@ async function api(req, res, url) {
   }
   if (p === '/api/actions' && m === 'GET') return send(res, 200, { actions: db.all("SELECT * FROM actions WHERE user_id = ? AND status = 'pending' ORDER BY created_at", uid).map(agent.publicAction) });
   if ((match = p.match(/^\/api\/actions\/(a_[\w-]+)$/)) && m === 'POST') { const b = await readJson(req); return send(res, 200, { action: await agent.decide(uid, match[1], b.approve === true) }); }
+  // tasks
+  if (p === '/api/tasks' && m === 'GET') return send(res, 200, tasks.list(uid));
+  if ((match = p.match(/^\/api\/tasks\/(run_[\w-]+)$/)) && m === 'DELETE') {
+    const mission = tasks.cancel(uid, match[1]);
+    if (!mission) throw fail(404, 'Tâche introuvable ou déjà terminée.');
+    for (const a of db.all("SELECT * FROM actions WHERE run_id = ? AND status = 'expired'", mission.id)) events.emit(uid, 'action', agent.publicAction(a));
+    const glyph = db.get('SELECT status FROM glyphs WHERE id = ?', mission.glyph_id);
+    if (glyph.status !== 'paused') { agent.setGlyph(uid, mission.glyph_id, { status: 'idle' }); agent.wake(uid, mission.glyph_id); }
+    return send(res, 200, { ok: true });
+  }
   // files
   if (p === '/api/files' && m === 'POST') {
     const data = await readBody(req, 15 * 1024 * 1024);
     if (!data.length) throw fail(400, 'Fichier vide.');
-    const name = decodeURIComponent(String(req.headers['x-file-name'] || 'fichier')).replace(/[\\/\r\n]/g, '_').slice(0, 120);
-    const mime = String(req.headers['content-type'] || 'application/octet-stream').split(';')[0].slice(0, 100);
-    const id = db.newId('f'), dir = path.join(agent.FILES_DIR(), uid);
-    fs.mkdirSync(dir, { recursive: true });
-    fs.writeFileSync(path.join(dir, id), data);
-    db.run('INSERT INTO files (id, user_id, name, mime, size, created_at) VALUES (?, ?, ?, ?, ?, ?)', id, uid, name, mime, data.length, db.now());
-    return send(res, 201, { file: { id, name, mime, size: data.length } });
+    let name = 'fichier';
+    try { name = decodeURIComponent(String(req.headers['x-file-name'] || 'fichier')); } catch { throw fail(400, 'Nom de fichier invalide.'); }
+    return send(res, 201, { file: attachments.save(uid, name, req.headers['content-type'], data) });
   }
   if ((match = p.match(/^\/api\/files\/(f_[\w-]+)$/)) && m === 'GET') {
     const row = db.get('SELECT * FROM files WHERE id = ? AND user_id = ?', match[1], uid);
     const file = row && path.join(agent.FILES_DIR(), uid, row.id);
     if (!row || !fs.existsSync(file)) throw fail(404, 'Fichier introuvable.');
     const safe = /^image\/(png|jpeg|webp|gif)$/.test(row.mime);
-    res.writeHead(200, { 'Content-Type': safe ? row.mime : 'application/octet-stream', 'Content-Disposition': `${safe ? 'inline' : 'attachment'}; filename*=UTF-8''${encodeURIComponent(row.name)}`, 'Cache-Control': 'private, max-age=86400', 'X-Content-Type-Options': 'nosniff' });
+    res.writeHead(200, { 'Content-Type': safe ? row.mime : 'application/octet-stream', 'Content-Disposition': `${safe ? 'inline' : 'attachment'}; filename*=UTF-8''${encodeURIComponent(row.name.split('/').pop())}`, 'Cache-Control': 'private, max-age=86400', 'X-Content-Type-Options': 'nosniff' });
     return fs.createReadStream(file).pipe(res);
   }
   if (p === '/api/transcribe' && m === 'POST') {

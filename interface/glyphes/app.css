@@ -385,3 +385,99 @@ button.item:active { background: var(--line); }
 .reply-q svg { width: 15px; height: 15px; flex: none; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
 .msg.user .bubble.later { background: color-mix(in srgb, var(--text) 10%, transparent); color: var(--text); }
 .ask .confirm-actions .btn { white-space: nowrap; padding: 0 12px; font-size: 15px; }
+
+/* ------------------------------------------------------------ 2026-12 : bulles, tâches, épingles, écrans */
+.msg.glyph { flex-direction: column; }
+.msg.glyph .text { max-width: min(92%, 620px); padding: 11px 16px; border-radius: 22px; background: var(--glass-tint); box-shadow: inset 0 0 0 1px var(--rim-b), 0 2px 8px rgba(0, 0, 0, .12); }
+.msg.glyph .text pre { max-width: 100%; overflow-x: auto; }
+.user-col { flex: 1; min-width: 0; }
+.msg.user .bubble { overflow-wrap: break-word; }
+.files .file { max-width: 100%; overflow-wrap: anywhere; }
+.event { text-align: center; overflow-wrap: anywhere; border-radius: 16px; }
+.mission-card { align-self: flex-start; flex: none; width: min(100%, 520px); margin: 6px 0; border-radius: 22px; background: var(--card); border: 1px solid var(--line); overflow: hidden; animation: rise .42s var(--ease) both; }
+.mc-head { display: flex; gap: 12px; align-items: flex-start; padding: 14px 16px; }
+.mc-ic { width: 36px; height: 36px; flex: none; display: grid; place-items: center; border-radius: 12px; background: color-mix(in srgb, var(--accent) 18%, transparent); color: var(--accent-2); }
+.mc-title { min-width: 0; } .mc-title strong { display: block; font-size: 15px; }
+.mc-title small { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; color: var(--text-2); font-size: 13.5px; overflow-wrap: anywhere; }
+.mission-card details { border-top: 1px solid var(--line); }
+.mission-card summary { padding: 11px 16px; cursor: pointer; color: var(--text-2); font-size: 13.5px; }
+.mission-card details p { margin: 0; padding: 0 16px 14px; color: var(--text-2); font-size: 14px; white-space: pre-wrap; overflow-wrap: anywhere; }
+
+/* barre du haut : deux boutons à droite, le nom peut rétrécir */
+.topbar { grid-template-columns: minmax(44px, auto) minmax(0, 1fr) auto; gap: 6px; }
+.top-glyph { min-width: 0; }
+.top-glyph-text strong { max-width: 100%; }
+.top-glyph-text small { overflow: hidden; text-overflow: ellipsis; max-width: 100%; }
+.top-actions { grid-column: 3; display: flex; gap: 6px; justify-self: end; }
+.tasks-count { position: absolute; top: -2px; right: -2px; min-width: 18px; height: 18px; padding: 0 5px; border-radius: 9px; background: var(--accent); color: #fff; font-size: 11px; font-weight: 700; display: grid; place-items: center; }
+
+/* volet des tâches */
+.side-panel { display: none; }
+@media (min-width: 1200px) {
+  .app.panel-open .side-panel { display: flex; flex-direction: column; flex: none; width: 340px; min-height: 0; background: var(--bg-2); border-left: 1px solid var(--line); }
+}
+.panel-head { display: flex; align-items: center; justify-content: space-between; padding: calc(10px + var(--sat)) 10px 8px 18px; }
+.panel-head h2 { margin: 0; font-size: 17px; }
+.panel-body { flex: 1; min-height: 0; overflow-y: auto; padding: 4px 14px 18px; }
+.task-section { margin-bottom: 18px; }
+.task { margin-bottom: 8px; border-radius: 18px; background: var(--bg-3); overflow: hidden; }
+.task summary { display: flex; align-items: center; gap: 10px; padding: 12px; cursor: pointer; list-style: none; }
+.task summary::-webkit-details-marker { display: none; }
+.task-glyph { width: 30px; height: 30px; flex: none; } .task-glyph svg { width: 100%; height: 100%; overflow: visible; }
+.task-text { flex: 1; min-width: 0; }
+.task-text strong { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; font-size: 14px; line-height: 1.3; overflow-wrap: anywhere; }
+.task-text small { display: block; color: var(--text-2); font-size: 12.5px; overflow-wrap: anywhere; }
+.task-text .st.running, .task-text .st.queued { color: var(--accent-2); }
+.task-text .st.waiting, .task-text .st.limited, .task-text .st.uncertain { color: var(--warn); }
+.task-text .st.failed { color: var(--danger); }
+.task-body { padding: 0 12px 12px; border-top: 1px solid var(--line); }
+.task-label { margin: 10px 0 4px; font-size: 11.5px; text-transform: uppercase; letter-spacing: .4px; color: var(--text-3); }
+.task-prompt { margin: 0; font-size: 13.5px; white-space: pre-wrap; overflow-wrap: anywhere; max-height: 180px; overflow-y: auto; }
+.task-steps { list-style: none; margin: 0; padding: 0; }
+.task-steps li { position: relative; padding: 3px 0 3px 18px; font-size: 13.5px; overflow-wrap: anywhere; }
+.task-steps li::before { content: ''; position: absolute; left: 2px; top: 10px; width: 8px; height: 8px; border-radius: 50%; background: var(--text-3); }
+.task-steps li.ok::before { background: var(--ok); } .task-steps li.ko::before { background: var(--danger); } .task-steps li.wait::before { background: var(--warn); }
+.task-steps li.now::before { background: var(--accent-2); animation: blink 1s ease-in-out infinite; }
+@keyframes blink { 50% { opacity: .25; } }
+.task-steps small { display: block; color: var(--text-2); }
+.task-stop { min-height: 40px; width: 100%; margin-top: 12px; font-size: 14px; }
+.task-empty { margin: 0 4px 14px; }
+.pins-head { display: flex; align-items: center; justify-content: space-between; }
+.pins-add { width: 36px; height: 36px; }
+.pill.danger-pill { background: color-mix(in srgb, var(--danger) 16%, transparent); color: var(--danger); }
+.item .lbl { overflow-wrap: anywhere; }
+.pin-chip { flex: none; align-self: center; padding: 8px 14px; border-radius: 99px; background: var(--bg-3); font-size: 13px; font-weight: 600; }
+
+/* glisser-déposer */
+.drop-veil { position: fixed; inset: 0; z-index: 80; display: grid; place-items: center; padding: 16px; background: var(--scrim); backdrop-filter: blur(6px); -webkit-backdrop-filter: blur(6px); pointer-events: none; }
+.drop-veil > div { width: min(420px, 100%); padding: 34px 22px; text-align: center; border: 2px dashed var(--accent-2); border-radius: 28px; background: var(--glass-strong); }
+.drop-veil strong { display: block; font-size: 20px; } .drop-veil small { color: var(--text-2); }
+
+/* bords : le liseré suit exactement l'arrondi de la surface (fini les petits rectangles dans les coins) */
+.app .drawer { border-radius: 0 28px 28px 0; }
+.app .drawer::before, .app .sheet::before { border-radius: inherit; }
+@media (min-width: 900px) {
+  .app .drawer { border-radius: 0; box-shadow: none; border-right: 1px solid var(--line); }
+  .app .drawer::before { display: none; }
+}
+
+/* petits écrans et fenêtres basses : rien ne se coupe */
+.seg { grid-auto-flow: row; grid-template-columns: repeat(auto-fit, minmax(72px, 1fr)); }
+.confirm-actions { grid-template-columns: repeat(auto-fit, minmax(130px, 1fr)); }
+.ask .confirm-actions .btn { white-space: normal; }
+.ask-label, .confirm-head strong { min-width: 0; overflow-wrap: anywhere; }
+/* question du Glyphe : seules les propositions défilent, les boutons restent entiers en bas */
+.confirm.ask:not([hidden]) { display: flex !important; flex-direction: column; }
+.confirm.ask > * { flex: none; }
+.confirm.ask .ask-options { flex: 0 1 auto; min-height: 52px; overflow-y: auto; }
+.ask-head { display: flex; align-items: center; gap: 10px; }
+.ask-head .who { width: 30px; height: 30px; flex: none; } .ask-head .who svg { width: 100%; height: 100%; overflow: visible; }
+.thread, .confirm, .sheet-body, .panel-body, .glyph-list, .ask-options { scrollbar-width: thin; scrollbar-color: var(--line-2) transparent; }
+@media (max-width: 420px) {
+  .topbar .top-glyph-icon { width: 30px; height: 30px; }
+  .app .topbar .icon-btn { width: 40px; height: 40px; }
+  .dock .confirm { padding: 12px; }
+  .confirm-actions .btn { font-size: 14px; padding-left: 8px; padding-right: 8px; }
+}
+@media (max-height: 640px) { .confirm { max-height: calc(var(--vh) - 130px); } .ask-option { padding: 6px 10px; } .ask-free { padding: 8px 12px; } .confirm-actions { margin-top: 8px; } .confirm-actions .btn { min-height: 40px; } }
+

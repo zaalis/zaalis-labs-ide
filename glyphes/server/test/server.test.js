@@ -306,3 +306,36 @@ test('Gmail rules require confirmation and queue each matching email once', asyn
     db.run("UPDATE google_tokens SET scopes = replace(scopes, ' https://www.googleapis.com/auth/gmail.modify', '') WHERE user_id = ?", alice.id);
   }
 });
+
+test('files of any format, pinned folders and the task list stay per account', async () => {
+  const glyph = (await call(aliceToken, 'GET', '/api/glyphs')).body.glyphs[0];
+  const upload = (token, name, data) => fetch(base + '/api/files', { method: 'POST', body: data,
+    headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/octet-stream', 'X-File-Name': encodeURIComponent(name) } }).then(r => r.json()).then(r => r.file);
+  const note = await upload(aliceToken, 'projet/../../docs\\plan.md', 'Le code secret du plan est 4812.');
+  assert.equal(note.name, 'projet/docs/plan.md', 'no way up or out of a folder path');
+  assert.equal(note.mime, 'text/markdown');
+  const blob = await upload(aliceToken, 'projet/data.bin', Buffer.from([0, 1, 2, 3]));
+  const pinned = await call(aliceToken, 'POST', `/api/glyphs/${glyph.id}/pins`, { kind: 'folder', name: 'projet', files: [{ id: note.id }, { id: blob.id }] });
+  assert.equal(pinned.status, 201);
+  assert.equal(pinned.body.pins[0].files.length, 2);
+  assert.equal((await call(bobToken, 'GET', `/api/glyphs/${glyph.id}/pins`)).status, 404);
+  const bobs = (await call(bobToken, 'GET', '/api/glyphs')).body.glyphs[0];
+  assert.equal((await call(bobToken, 'POST', `/api/glyphs/${bobs.id}/pins`, { files: [{ id: note.id }] })).status, 400, 'another account’s file cannot be pinned');
+
+  calls.length = 0;
+  script = [toolCall('read_attachment', { id: note.id }), toolCall('read_attachment', { id: blob.id }), { content: 'Lu.' }];
+  await call(aliceToken, 'POST', `/api/glyphs/${glyph.id}/messages`, { text: 'Lis le plan épinglé' });
+  await settle(glyph.id);
+  assert.match(calls[0].messages[0].content, /Dossier « projet »/);
+  assert.match(calls[1].messages.at(-1).content, /4812/);
+  assert.match(calls[2].messages.at(-1).content, /"readable":false/);
+
+  const tasks = (await call(aliceToken, 'GET', '/api/tasks')).body;
+  const task = tasks.recent.find(t => t.prompt === 'Lis le plan épinglé');
+  assert.equal(task.status, 'done');
+  assert.deepEqual(task.steps.map(s => [s.tool, s.done, s.ok]), [['read_attachment', true, true], ['read_attachment', true, true]]);
+  assert.equal(task.reply, 'Lu.');
+  assert.ok(!(await call(bobToken, 'GET', '/api/tasks')).body.recent.some(t => t.id === task.id));
+  assert.equal((await call(aliceToken, 'DELETE', `/api/tasks/${task.id}`)).status, 404, 'a finished task cannot be stopped');
+  assert.equal((await call(aliceToken, 'DELETE', `/api/glyphs/${glyph.id}/pins/${pinned.body.pins[0].id}`)).body.pins.length, 0);
+});

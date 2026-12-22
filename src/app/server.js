@@ -2981,6 +2981,23 @@ app.get('/api/file', (req, res) => {
   }
 });
 
+// Raw bytes of a project file, for attaching images and documents to the chat.
+// Always sent as opaque data so a project file can never run as a page.
+app.get('/api/file/raw', (req, res) => {
+  try {
+    const base = resolveBase(req.query.root);
+    const fullPath = path.resolve(base, req.query.path || '');
+    if (!req.query.root || !isInsideBase(base, fullPath)) return res.status(403).json({ error: 'Access denied' });
+    if (!fs.existsSync(fullPath) || !fs.statSync(fullPath).isFile()) return res.status(404).json({ error: 'File not found' });
+    if (fs.statSync(fullPath).size > 20 * 1024 * 1024) return res.status(413).json({ error: 'File too large' });
+    res.setHeader('Content-Type', 'application/octet-stream');
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.send(fs.readFileSync(fullPath));
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
 // Binary exports need a download route; /api/file intentionally reads text.
 app.get('/api/artifact', (req, res) => {
   if (req.isMobile || req.isBrowser || req.isTunnel) return res.status(403).json({ error: 'Téléchargement desktop uniquement.' });

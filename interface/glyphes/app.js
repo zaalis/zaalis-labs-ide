@@ -130,6 +130,7 @@
         select(glyphOf(wanted) ? wanted : (S.glyphs[0] && S.glyphs[0].id));
         connectEvents();
         refreshActions();
+        initPanel();
         if (!IDE) { registerWorker(); startLocation(); }
         loadModels().catch(() => {});
     }
@@ -226,6 +227,7 @@
     async function select(id, preserve = false) {
         if (!id) { S.current = null; clearThread(); return; }
         S.current = id; safeSet('glyphes-current', id);
+        refreshTasks();
         const g = glyphOf(id);
         renderTop(); renderList();
         if (!preserve) clearThread();
@@ -309,6 +311,7 @@
         if (scrollToEnd || nearEnd) requestAnimationFrame(() => { thread.scrollTop = thread.scrollHeight; });
     }
     function renderMessage(m, prev, g) {
+        if (m.role === 'user' && m.data && m.data.scheduled) return missionCard(m);
         if (m.role === 'user' && m.data && m.data.event) return el('div', 'event ' + (m.data.ok ? 'ok' : 'no'), m.data.label || m.content);
         if (m.role === 'card') {
             const card = linkCard(m.data);
@@ -318,11 +321,14 @@
         if (m.role === 'user') {
             const row = el('div', 'msg user'), col = el('div', 'user-col');
             if (m.data && m.data.files && m.data.files.length) {
-                const files = el('div', 'files');
+                const files = el('div', 'files'), folders = new Map();
                 for (const f of m.data.files) {
-                    if (/^image\//.test(f.mime)) { const img = el('img'); img.src = apiUrl(`/api/files/${f.id}`); img.alt = f.name; img.loading = 'lazy'; files.append(img); }
+                    const slash = f.name.indexOf('/');
+                    if (slash > 0) { const top = f.name.slice(0, slash); folders.set(top, (folders.get(top) || 0) + 1); }
+                    else if (/^image\/(png|jpeg|webp|gif)$/.test(f.mime)) { const img = el('img'); img.src = apiUrl(`/api/files/${f.id}`); img.alt = f.name; img.loading = 'lazy'; files.append(img); }
                     else files.append(el('span', 'file', '📎 ' + f.name));
                 }
+                for (const [name, n] of folders) files.append(el('span', 'file', `📁 ${name} · ${n} fichier${n > 1 ? 's' : ''}`));
                 col.append(files);
             }
             if (m.data && m.data.reply) {
@@ -339,10 +345,20 @@
         const row = el('div', 'msg glyph' + (m.data && m.data.error ? ' error' : ''));
         const cont = prev && prev.role === 'assistant' && m.createdAt - prev.createdAt < 5 * 60000;
         if (cont) row.classList.add('cont'); else if (prev) row.classList.add('gap');
-        const who = el('span', 'who'); who.append(staticGlyph(g.variant, 28));
         const text = el('div', 'text'); text.innerHTML = md(m.content);
-        row.append(who, text);
+        row.append(text);
         return row;
+    }
+    // A programmed mission: a tidy card, the full instruction folded away.
+    function missionCard(m) {
+        const card = el('div', 'mission-card'), head = el('div', 'mc-head'), ic = el('span', 'mc-ic'), title = el('div', 'mc-title');
+        const prompt = m.content.replace(/^\[Mission programmée\]\s*/, '');
+        ic.append(svgIcon(ICON.clock));
+        title.append(el('strong', '', 'Mission programmée'), el('small', '', prompt));
+        head.append(ic, title);
+        const more = el('details'); more.append(el('summary', '', 'Voir la consigne complète'), el('p', '', prompt));
+        card.append(head, more);
+        return card;
     }
     let googleMapsReady;
     function loadGoogleMaps() {
@@ -631,7 +647,7 @@
             const i = S.glyphs.findIndex(x => x.id === g.id);
             if (g.id === S.current && document.visibilityState === 'visible') g.unread = 0;
             if (i >= 0) { const was = S.glyphs[i].status; S.glyphs[i] = g; if (g.id === S.current && was !== g.status) renderThread(); } else S.glyphs.push(g);
-            renderList(); renderTop();
+            renderList(); renderTop(); refreshTasks();
         });
         source.addEventListener('glyph-deleted', (e) => {
             const { id } = JSON.parse(e.data);
@@ -640,6 +656,7 @@
         });
         source.addEventListener('action', (e) => mergeAction(JSON.parse(e.data)));
         source.addEventListener('plugins', (e) => { S.plugins = JSON.parse(e.data); });
+        source.addEventListener('task', () => refreshTasks());
         source.addEventListener('error', () => {
             if (source?.readyState === EventSource.CLOSED && !document.hidden) {
                 source.close(); clearTimeout(retryTimer);
@@ -657,7 +674,7 @@
         }
         connectEvents();
         loadGlyphs().then(() => select(glyphOf(S.current) ? S.current : S.glyphs[0]?.id, true)).catch(() => {});
-        refreshActions(); startLocation();
+        refreshActions(); refreshTasks(); startLocation();
     });
 
     // ------------------------------------------------------------------ composer
@@ -702,15 +719,37 @@
         const b = e.target.closest('button[data-pick]'); if (!b) return;
         toggleMenu(false); $('pick-' + b.dataset.pick).click();
     });
-    for (const id of ['pick-camera', 'pick-photos', 'pick-files']) $(id).addEventListener('change', (e) => { for (const f of e.target.files) upload(f); e.target.value = ''; });
-    async function upload(file) {
-        if (file.size > 15 * 1024 * 1024) return toast(`« ${file.name} » dépasse 15 Mo.`, true);
-        if (S.files.length >= 8) return toast('8 fichiers maximum par message.', true);
-        const entry = { name: file.name, mime: file.type, preview: /^image\//.test(file.type) ? URL.createObjectURL(file) : null };
-        S.files.push(entry); renderAttachments(); syncSend();
+    for (const id of ['pick-camera', 'pick-photos', 'pick-files', 'pick-folder']) $(id).addEventListener('change', (e) => {
+        const picked = [...e.target.files].map(file => ({ file, path: file.webkitRelativePath || file.name }));
+        e.target.value = '';
+        addFiles(picked);
+    });
+    const MAX_FILE = 15 * 1024 * 1024, MAX_FILES = 200, MAX_TOTAL = 80 * 1024 * 1024;
+    const SKIPPED = /(^|\/)(node_modules|\.git|__pycache__|\.DS_Store|Thumbs\.db)(\/|$)/;
+    // items: [{ file, path }] ; a path with a "/" belongs to a dropped or picked folder.
+    function addFiles(items) {
+        let total = S.files.reduce((n, f) => n + (f.size || 0), 0), skipped = 0;
+        const queue = [];
+        for (const { file, path } of items) {
+            if (SKIPPED.test(path)) continue;
+            if (file.size > MAX_FILE || !file.size || S.files.length >= MAX_FILES || total + file.size > MAX_TOTAL) { skipped++; continue; }
+            total += file.size;
+            const slash = path.indexOf('/');
+            const entry = { name: path, size: file.size, group: slash > 0 ? path.slice(0, slash) : null, preview: /^image\//.test(file.type) && slash < 0 ? URL.createObjectURL(file) : null };
+            S.files.push(entry); queue.push([entry, file]);
+        }
+        if (skipped) toast(`${skipped} fichier${skipped > 1 ? 's ignorés' : ' ignoré'} (vide, plus de 15 Mo, ou au-delà de 200 fichiers / 80 Mo).`, true);
+        renderAttachments(); syncSend();
+        const next = async () => { const job = queue.shift(); if (!job) return; if (S.files.includes(job[0])) await upload(...job); await next(); };
+        for (let i = 0; i < 3; i++) next();
+    }
+    async function upload(entry, file) {
         try {
-            const blob = /^image\/(jpeg|png|heic|heif|webp)$/.test(file.type) ? await shrink(file) : file;
-            const r = await api('POST', '/api/files', blob, { headers: { 'Content-Type': blob.type || 'application/octet-stream', 'X-File-Name': encodeURIComponent(file.name) } });
+            const image = /^image\/(jpeg|png|heic|heif|webp)$/.test(file.type) && !entry.group;
+            const blob = image ? await shrink(file) : file;
+            // Sent as raw bytes: the server recognises the format from the name.
+            const type = /^image\//.test(blob.type) ? blob.type : 'application/octet-stream';
+            const r = await api('POST', '/api/files', new Blob([blob], { type }), { headers: { 'Content-Type': type, 'X-File-Name': encodeURIComponent(entry.name) } });
             entry.id = r.file.id;
         } catch (error) { toast(error.message, true); S.files = S.files.filter(f => f !== entry); }
         renderAttachments(); syncSend();
@@ -730,15 +769,68 @@
         const box = $('attachments');
         box.replaceChildren();
         box.hidden = !S.files.length;
+        const chips = new Map();
         for (const f of S.files) {
-            const chip = el('div', 'chip' + (f.id ? '' : ' loading'));
+            const key = f.group ? 'dir:' + f.group : f;
+            if (!chips.has(key)) chips.set(key, []);
+            chips.get(key).push(f);
+        }
+        for (const files of chips.values()) {
+            const f = files[0], chip = el('div', 'chip' + (files.every(x => x.id) ? '' : ' loading'));
             if (f.preview) { const img = el('img'); img.src = f.preview; img.alt = ''; chip.append(img); }
-            chip.append(el('span', '', f.name));
+            chip.append(el('span', '', f.group ? `📁 ${f.group} · ${files.length}` : f.name));
             const x = el('button'); x.type = 'button'; x.setAttribute('aria-label', 'Retirer'); x.append(svgIcon('<path d="M6 6l12 12M18 6 6 18"/>'));
-            x.addEventListener('click', () => { S.files = S.files.filter(y => y !== f); renderAttachments(); syncSend(); });
+            x.addEventListener('click', () => { S.files = S.files.filter(y => !files.includes(y)); renderAttachments(); syncSend(); });
             chip.append(x); box.append(chip);
         }
+        if (S.files.length && S.files.every(f => f.id)) {
+            const pin = el('button', 'pin-chip', '📌 Épingler'); pin.type = 'button'; pin.title = 'Garder ces fichiers pour toutes les missions';
+            pin.addEventListener('click', async () => {
+                haptic(); pin.disabled = true;
+                const files = S.files;
+                try { await pinFiles(files); S.files = S.files.filter(f => !files.includes(f)); renderAttachments(); syncSend(); }
+                catch (error) { toast(error.message, true); pin.disabled = false; }
+            });
+            box.append(pin);
+        }
     }
+    async function pinFiles(files) {
+        const groups = new Map();
+        for (const f of files) { const key = f.group || f.name; if (!groups.has(key)) groups.set(key, []); groups.get(key).push(f); }
+        for (const [name, list] of groups) await api('POST', `/api/glyphs/${S.current}/pins`, { kind: list[0].group ? 'folder' : 'file', name, files: list.map(f => ({ id: f.id })) });
+        toast(`Épinglé à ${glyphOf(S.current)?.name || 'ton Glyphe'}.`);
+        refreshTasks();
+    }
+
+    // Drag and drop anywhere on the app: photos, files and whole folders.
+    async function readEntry(entry, out, prefix = '') {
+        if (out.length > MAX_FILES) return;
+        const path = prefix + entry.name;
+        if (entry.isFile) { const file = await new Promise((ok, ko) => entry.file(ok, ko)).catch(() => null); if (file) out.push({ file, path }); return; }
+        if (SKIPPED.test(path)) return;
+        const reader = entry.createReader();
+        for (;;) {
+            const batch = await new Promise((ok) => reader.readEntries(ok, () => ok([])));
+            if (!batch.length) break;
+            for (const child of batch) await readEntry(child, out, path + '/');
+        }
+    }
+    const carriesFiles = (e) => [...(e.dataTransfer?.types || [])].includes('Files');
+    let dragDepth = 0;
+    const veil = (on) => { $('drop-veil').hidden = !on; if (!on) dragDepth = 0; };
+    addEventListener('dragenter', (e) => { if (!carriesFiles(e) || app.dataset.view !== 'main') return; e.preventDefault(); dragDepth++; veil(true); });
+    addEventListener('dragover', (e) => { if (!carriesFiles(e)) return; e.preventDefault(); e.dataTransfer.dropEffect = 'copy'; });
+    addEventListener('dragleave', (e) => { if (carriesFiles(e) && --dragDepth <= 0) veil(false); });
+    addEventListener('drop', async (e) => {
+        if (!carriesFiles(e)) return;
+        e.preventDefault(); veil(false);
+        if (app.dataset.view !== 'main' || !S.current) return;
+        // Entries must be taken before the first await: the list empties afterwards.
+        const entries = [...e.dataTransfer.items].map(i => i.webkitGetAsEntry?.()).filter(Boolean);
+        const loose = entries.length ? [] : [...e.dataTransfer.files].map(file => ({ file, path: file.name }));
+        for (const entry of entries) await readEntry(entry, loose);
+        closeSheet(); addFiles(loose); input.focus();
+    });
 
     // Dictation: recorded on the device, transcribed by whisper on the server
     // (same engine as zaalis Labs IDE); the device's own recogniser is the fallback.
@@ -856,13 +948,14 @@
         return s;
     }
     const ICON = {
+        tasks: '<path d="M4 6h11M4 12h11M4 18h11M20 6h.01M20 12h.01M20 18h.01"/>',
         user: '<circle cx="12" cy="8" r="4"/><path d="M4 21a8 8 0 0 1 16 0"/>',
         chart: '<path d="M4 20V10M12 20V4M20 20v-8"/>', sun: '<circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/>',
         bell: '<path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9M10.3 21a1.9 1.9 0 0 0 3.4 0"/>', pin: '<path d="M12 22s7-6.2 7-12a7 7 0 0 0-14 0c0 5.8 7 12 7 12z"/><circle cx="12" cy="10" r="2.5"/>',
         wave: '<path d="M2 12h2M6 8v8M10 5v14M14 8v8M18 10v4M22 12h0"/>', cpu: '<rect x="5" y="5" width="14" height="14" rx="2"/><path d="M9 9h6v6H9zM9 2v3M15 2v3M9 19v3M15 19v3M2 9h3M2 15h3M19 9h3M19 15h3"/>',
         out: '<path d="M15 4h4v16h-4M10 8l-4 4 4 4M6 12h11"/>', trash: '<path d="M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3"/>',
         mail: '<rect x="3" y="5" width="18" height="14" rx="2"/><path d="m3 7 9 6 9-6"/>', cal: '<rect x="3" y="5" width="18" height="16" rx="2"/><path d="M8 3v4M16 3v4M3 10h18"/>',
-        check: '<path d="M4 12.5 9 17 20 6"/>', note: '<path d="M6 3h9l4 4v14H6z"/><path d="M14 3v5h5M9 13h7M9 17h5"/>', map: '<path d="m3 6 6-3 6 3 6-3v15l-6 3-6-3-6 3z"/><path d="M9 3v15M15 6v15"/>',
+        check: '<path d="M4 12.5 9 17 20 6"/>', folder: '<path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/>', image: '<rect x="3" y="4" width="18" height="16" rx="3"/><circle cx="9" cy="10" r="2"/><path d="m4 18 5-5 4 4 3-3 4 4"/>', note: '<path d="M6 3h9l4 4v14H6z"/><path d="M14 3v5h5M9 13h7M9 17h5"/>', map: '<path d="m3 6 6-3 6 3 6-3v15l-6 3-6-3-6 3z"/><path d="M9 3v15M15 6v15"/>',
         globe: '<circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18"/>', clock: '<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>',
         mic: '<rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/>',
         reply: '<path d="M10 8 5 12l5 4"/><path d="M5 12h9a5 5 0 0 1 5 5v1"/>',
@@ -874,6 +967,8 @@
     $('plug-btn').addEventListener('click', () => { haptic(); openSheet('Plugins', buildPlugins); });
     function connectUrl(plugins) { return `/auth/google/start?plugins=${plugins}&return=${encodeURIComponent('/?g=' + (S.current || ''))}`; }
     function buildPlugins(body) {
+        const tasksRow = item({ icon: ICON.tasks, color: '#5f62e8', label: 'Tâches en cours', sub: 'Consignes données et travail du Glyphe', chevron: true, onClick: () => openSheet('Tâches', buildTasks, { back: true }) });
+        body.append(group('', tasksRow));
         body.append(el('p', 'hint', 'Ce à quoi tes Glyphes sont branchés. Gmail, Agenda, Tasks et Notes utilisent ton compte Google ; Maps et le web sont toujours disponibles.'));
         const rows = S.plugins.map(p => {
             const [icon, color] = PLUGIN_ICON[p.id] || ['globe', '#5f62e8'];
@@ -892,6 +987,151 @@
             body.append(all);
         }
     }
+    // ------------------------------------------------------------------ tasks (window and side panel)
+    const openTasks = new Set();
+    const TASK_STATE = { queued: 'En attente', running: 'En cours', waiting: 'Attend ta confirmation', done: 'Terminée', failed: 'Échec', cancelled: 'Arrêtée', uncertain: 'À vérifier', limited: 'Limite atteinte' };
+    const REPEAT = { daily: 'chaque jour', weekdays: 'en semaine', weekly: 'chaque semaine', monthly: 'chaque mois' };
+    const wide = matchMedia('(min-width: 1200px)');
+    let taskData = null, taskTimer = null;
+
+    function taskCard(key, glyphId, prompt, state, stateClass, extra) {
+        const g = glyphOf(glyphId), card = el('details', 'task');
+        card.open = openTasks.has(key);
+        card.addEventListener('toggle', () => { if (card.open) openTasks.add(key); else openTasks.delete(key); });
+        const head = el('summary'), ic = el('span', 'task-glyph'), text = el('span', 'task-text');
+        ic.append(staticGlyph(g ? g.variant : 'nova', 30));
+        text.append(el('strong', '', prompt || 'Sans texte'), el('small', 'st ' + stateClass, `${g ? g.name + ' · ' : ''}${state}`));
+        head.append(ic, text);
+        const body = el('div', 'task-body');
+        body.append(el('div', 'task-label', 'Consigne donnée'), el('p', 'task-prompt', prompt));
+        extra(body);
+        card.append(head, body);
+        return card;
+    }
+    function missionTask(t, running) {
+        const last = t.steps[t.steps.length - 1];
+        const doing = t.status === 'running' && last && !last.done ? last.label || last.tool : TASK_STATE[t.status] || t.status;
+        return taskCard(t.id, t.glyphId, t.prompt, doing, t.status, (body) => {
+            body.append(el('div', 'task-label', 'Ce que fait l’IA'));
+            const steps = el('ol', 'task-steps');
+            for (const s of t.steps) {
+                const li = el('li', s.done ? (s.waiting ? 'wait' : s.ok ? 'ok' : 'ko') : 'now');
+                li.append(el('span', '', s.label || s.tool.replace(/_/g, ' ')));
+                if (s.detail) li.append(el('small', '', s.detail));
+                steps.append(li);
+            }
+            if (!t.steps.length) steps.append(el('li', t.status === 'running' ? 'now' : 'wait', t.status === 'running' ? 'Réfléchit…' : 'Aucune action pour l’instant'));
+            body.append(steps);
+            if (t.reply) body.append(el('div', 'task-label', 'Réponse'), el('p', 'task-prompt', t.reply));
+            if (!running) return;
+            const stop = el('button', 'btn btn-danger task-stop', 'Arrêter'); stop.type = 'button';
+            stop.addEventListener('click', async () => { haptic(); stop.disabled = true; try { await api('DELETE', `/api/tasks/${t.id}`); } catch (error) { toast(error.message, true); } refreshTasks(); });
+            body.append(stop);
+        });
+    }
+    function scheduledTask(j) {
+        const when = j.kind === 'inbox' ? 'À chaque e-mail : ' + j.query
+            : new Date(j.at).toLocaleString('fr-FR', { weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit', ...(j.timeZone ? { timeZone: j.timeZone } : {}) }) + (j.repeat ? ' · ' + REPEAT[j.repeat] : '');
+        return taskCard(j.id, j.glyphId, j.prompt, when, 'planned', (body) => {
+            const stop = el('button', 'btn btn-danger task-stop', 'Annuler'); stop.type = 'button';
+            stop.addEventListener('click', async () => { haptic(); stop.disabled = true; try { await api('DELETE', `/api/jobs/${j.id}`); } catch (error) { toast(error.message, true); } refreshTasks(); });
+            body.append(stop);
+        });
+    }
+    function pinsBlock(pins) {
+        const g = glyphOf(S.current), wrap = el('div');
+        const head = el('div', 'pins-head'); head.append(el('div', 'group-label', `Épinglé à ${g ? g.name : 'ce Glyphe'}`));
+        const add = el('button', 'icon-btn pins-add'); add.type = 'button'; add.setAttribute('aria-label', 'Épingler une image, un fichier ou un dossier'); add.append(svgIcon('<path d="M12 5v14M5 12h14"/>'));
+        add.addEventListener('click', (e) => { e.stopPropagation(); haptic(); popMenu(add, [
+            { label: 'Image', icon: 'image', onClick: () => pickPin('image/*', false) },
+            { label: 'Fichier', icon: 'note', onClick: () => pickPin('', false) },
+            { label: 'Dossier', icon: 'folder', onClick: () => pickPin('', true) },
+        ]); });
+        head.append(add); wrap.append(head);
+        if (!pins.length) { wrap.append(el('p', 'hint task-empty', 'Ajoute avec + une image, un fichier ou un dossier qu’il gardera sous les yeux.')); return wrap; }
+        const rows = pins.map(p => {
+            const x = el('button', 'pill danger-pill', 'Retirer'); x.type = 'button';
+            x.addEventListener('click', async () => { haptic(); try { await api('DELETE', `/api/glyphs/${S.current}/pins/${p.id}`); } catch (error) { toast(error.message, true); } refreshTasks(); });
+            return item({ icon: ICON[p.kind === 'folder' ? 'folder' : 'note'], color: '#8e8e93', label: p.name, sub: p.kind === 'folder' ? `${p.files.length} fichier${p.files.length > 1 ? 's' : ''}` : '', control: x });
+        });
+        wrap.append(group('', ...rows));
+        return wrap;
+    }
+    // Pinning from the window: its own picker, so the message being written is left alone.
+    function pickPin(accept, folder) {
+        const picker = el('input'); picker.type = 'file'; picker.multiple = true; picker.hidden = true;
+        if (accept) picker.accept = accept;
+        if (folder) picker.webkitdirectory = true;
+        const glyphId = S.current;
+        picker.addEventListener('change', async () => {
+            const chosen = [...picker.files].map(file => ({ file, path: file.webkitRelativePath || file.name }))
+                .filter(x => !SKIPPED.test(x.path) && x.file.size && x.file.size <= MAX_FILE).slice(0, MAX_FILES);
+            picker.remove();
+            if (!chosen.length) return toast('Aucun fichier utilisable (15 Mo maximum chacun).', true);
+            toast('Envoi en cours…');
+            try {
+                const groups = new Map();
+                for (const { file, path } of chosen) {
+                    const r = await api('POST', '/api/files', new Blob([file], { type: 'application/octet-stream' }), { headers: { 'Content-Type': 'application/octet-stream', 'X-File-Name': encodeURIComponent(path) } });
+                    const key = path.includes('/') ? path.slice(0, path.indexOf('/')) : path;
+                    if (!groups.has(key)) groups.set(key, { kind: path.includes('/') ? 'folder' : 'file', files: [] });
+                    groups.get(key).files.push({ id: r.file.id });
+                }
+                for (const [name, pin] of groups) await api('POST', `/api/glyphs/${glyphId}/pins`, { name, ...pin });
+                toast('Épinglé.');
+            } catch (error) { toast(error.message, true); }
+            refreshTasks();
+        });
+        document.body.append(picker); picker.click();
+    }
+    function fillTasks(box) {
+        if (!taskData) { box.replaceChildren(el('p', 'hint', 'Chargement…')); return; }
+        const { active, recent, scheduled, pins } = taskData;
+        const section = (label, nodes, empty) => {
+            const wrap = el('div', 'task-section'); wrap.append(el('div', 'group-label', label));
+            if (nodes.length) wrap.append(...nodes); else wrap.append(el('p', 'hint task-empty', empty));
+            return wrap;
+        };
+        box.replaceChildren(
+            section('En cours', active.map(t => missionTask(t, true)), 'Rien en cours. Demande-lui quelque chose.'),
+            section('Programmées', scheduled.map(scheduledTask), 'Aucune mission programmée.'),
+            pinsBlock(pins),
+            ...(recent.length ? [section('Récentes', recent.map(t => missionTask(t, false)), '')] : []));
+    }
+    function paintTasks() {
+        const n = taskData ? taskData.active.length : 0;
+        $('tasks-count').hidden = !n; $('tasks-count').textContent = String(n);
+        if (app.classList.contains('panel-open')) fillTasks($('panel-body'));
+        const top = sheetStack[sheetStack.length - 1];
+        if (app.classList.contains('sheet-open') && top && top.title === 'Tâches') fillTasks($('sheet-body'));
+    }
+    function refreshTasks() {
+        clearTimeout(taskTimer);
+        taskTimer = setTimeout(async () => {
+            const glyphId = S.current;
+            try {
+                const [tasks, pinned] = await Promise.all([api('GET', '/api/tasks'), glyphId ? api('GET', `/api/glyphs/${glyphId}/pins`) : { pins: [] }]);
+                if (glyphId !== S.current) return;
+                taskData = { ...tasks, pins: pinned.pins };
+                paintTasks();
+            } catch {}
+        }, 250);
+    }
+    function buildTasks(body) { fillTasks(body); refreshTasks(); }
+    function setPanel(open) {
+        app.classList.toggle('panel-open', open);
+        if (open) refreshTasks();
+    }
+    function initPanel() { setPanel(wide.matches && safeGet('glyphes-panel') !== 'off'); refreshTasks(); }
+    wide.addEventListener('change', () => { if (app.dataset.view === 'main') initPanel(); });
+    $('tasks-btn').addEventListener('click', () => {
+        haptic();
+        if (!wide.matches) return openSheet('Tâches', buildTasks);
+        const open = !app.classList.contains('panel-open');
+        safeSet('glyphes-panel', open ? 'on' : 'off'); setPanel(open);
+    });
+    $('panel-close').addEventListener('click', () => { safeSet('glyphes-panel', 'off'); setPanel(false); });
+
     // In the IDE, Google pages open in the system browser; on the phone, in place.
     async function openExternal(path) {
         if (!IDE) { location.href = path; return; }

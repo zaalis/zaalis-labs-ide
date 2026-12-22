@@ -862,6 +862,11 @@ function renderTree(files, container, depth) {
         const item = document.createElement('div');
         item.className = 'tree-item';
         item.style.paddingLeft = (12 + depth * 16) + 'px';
+        item.draggable = true;
+        item.addEventListener('dragstart', e => {
+            e.dataTransfer.setData('application/x-zaalis-path', JSON.stringify({ path: f.path, name: f.name, isDirectory: f.isDirectory }));
+            e.dataTransfer.effectAllowed = 'copy';
+        });
 
         if (f.isDirectory) {
             item.innerHTML = `${ICON_CHEVRON_R} ${ICON_FOLDER} <span class="tree-label">${f.name}</span>`;
