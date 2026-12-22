@@ -23,6 +23,7 @@
   "pkg": {
     "assets": [
       "interface/**/*",
+      "src/mac-build/*.sh",
       "zaalis-browser/app/interface/**/*",
       "zaalis-browser/app/assets/**/*",
       "zaalis-browser/app/src/**/*",

@@ -226,4 +226,4 @@ class TerminalManager {
   }
 }
 
-module.exports = { TerminalManager, TERMINAL_PROFILE_IDS, DEFAULT_TERMINAL_PROFILE };
+module.exports = { ptyModule, TerminalManager, TERMINAL_PROFILE_IDS, DEFAULT_TERMINAL_PROFILE };

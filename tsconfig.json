@@ -1,4 +1,4 @@
 {
   "compilerOptions": { "allowJs": true, "checkJs": false, "noEmit": true, "module": "node16", "moduleResolution": "node16", "target": "es2023", "lib": ["es2023", "dom", "dom.iterable"], "types": ["node"], "strict": false, "skipLibCheck": true, "resolveJsonModule": true, "maxNodeModuleJsDepth": 0 },
-  "include": ["src/app/types.d.ts", "src/app/server.js", "src/app/server/*.js", "src/app/*-routes.js", "src/app/request-guard.js", "src/app/secret-scan.js", "src/services/install-secret.js"]
+  "include": ["src/app/types.d.ts", "src/app/server.js", "src/app/server/*.js", "src/app/*-routes.js", "src/app/request-guard.js", "src/app/secret-scan.js", "src/services/install-secret.js", "src/mac-build/*.js"]
 }
