@@ -102,3 +102,5 @@ app.get('/api/gitdiff', async (req, res) => {
 });
 
 require('../git-routes').register(app, { resolveBase, environment: () => platformRuntime.environment(), githubToken: (id) => githubIntegration.token(id) || '' });
+const githubReviews = require('../../integrations/github-reviews');
+githubReviews.register(app, { resolveBase, reviews: new githubReviews.GitHubReviews({ github: githubIntegration, git: (root, args) => githubIntegration.git(root, args) }) });

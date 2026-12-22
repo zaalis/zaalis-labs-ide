@@ -145,20 +145,22 @@ test('RustAgentBridge swarm methods work end-to-end against real zaalis-agentd',
   assert.equal(added.agent.roster_name, 'worker-1');
   assert.equal(added.agent.swarm_role, 'worker');
 
-  // Wait for worker-1's initial wakeup turn on the local fixture to complete and enter Sleeping.
-  const waitStart = Date.now();
-  while (Date.now() - waitStart < 5000) {
-    const snap = await bridge.swarmState('user_1', sid);
-    const workerNode = snap.agents.find((a) => a.id === added.agent.id);
-    if (workerNode && ['sleeping', 'stopped'].includes(workerNode.state?.state)) break;
-    await new Promise((resolve) => setTimeout(resolve, 25));
-  }
-
-  const switched = await bridge.swarmSwitchModel('user_1', sid, {
+  // worker-1 answers its brief first, and a member at work keeps its model. It
+  // also looks asleep just before that turn, so the switch itself is retried.
+  const switchModel = () => bridge.swarmSwitchModel('user_1', sid, {
     name: 'worker-1',
     model: { provider: 'compat', model: 'custom::fixture-2' },
     reason: 'quota fallback',
   });
+  const waitStart = Date.now();
+  let switched;
+  while (!switched) {
+    try { switched = await switchModel(); }
+    catch (error) {
+      if (!/tour actif/.test(error.message) || Date.now() - waitStart > 5000) throw error;
+      await new Promise((resolve) => setTimeout(resolve, 25));
+    }
+  }
   assert.equal(switched.agent?.model?.provider, 'compat');
   assert.equal(switched.agent?.model?.model, 'custom::fixture-2');
 

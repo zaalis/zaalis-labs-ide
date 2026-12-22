@@ -1011,7 +1011,7 @@ const SLASH = [
   { name: 'diff', category: 'tools', desc: 'afficher le diff Git', usage: '[staged|unstaged]' },
   { name: 'run', category: 'tools', desc: 'executer une commande', usage: '<commande>', args: true },
   { name: 'files', category: 'tools', desc: 'lister les fichiers du projet' },
-  { name: 'review', category: 'review', desc: 'revue du diff Git' },
+  { name: 'review', category: 'review', desc: 'revue du diff Git local, ou d une pull request', usage: '[numéro de PR]', args: true },
   { name: 'security-review', category: 'review', desc: 'revue securite du diff' },
   { name: 'context', category: 'context', desc: 'afficher le contexte courant' },
   { name: 'status', category: 'context', desc: 'etat du CLI et du projet' },
@@ -1277,7 +1277,8 @@ async function runSlashCommand(ev, me) {
     if (known.some((c) => c.name === name)) return { chat: ev.raw || `/${name} ${arg}`.trim() };
     console.log(brand('✗ ') + `Commande inconnue : /${name}`); return;
   }
-  if (await extraCommands.run(name, arg, { history, permission: currentPermission().id })) return;
+  const handled = await extraCommands.run(name, arg, { history, permission: currentPermission().id });
+  if (handled) return handled === true ? undefined : handled;
 
   if (['session','sessions','resume','fork','rename','archive','delete'].includes(name)) { await conversationCommand(name, arg); return; }
   if (['tools','tasks','knowledge'].includes(name)) {

@@ -76,7 +76,7 @@ test('git branch names are validated and CLI helpers parse their input', () => {
   assert.equal(interval('1d'), 1440);
   assert.equal(interval('abc'), null);
   assert.deepEqual(words('read mock "mem://a b"'), ['read', 'mock', 'mem://a b']);
-  for (const name of ['mcp', 'skills', 'rewind', 'btw', 'commit', 'pr', 'branch', 'pr-comments', 'add-dir', 'hooks', 'loop', 'commands', 'keybindings']) {
+  for (const name of ['mcp', 'skills', 'rewind', 'btw', 'commit', 'pr', 'branch', 'pr-comments', 'prs', 'issue', 'add-dir', 'hooks', 'loop', 'commands', 'keybindings']) {
     assert.ok(SPECS.some((spec) => spec.name === name), name);
   }
 });

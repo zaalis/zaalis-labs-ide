@@ -1836,4 +1836,9 @@ body.ai-busy.project-open .project-history-list .convo-item.active::before{
 .mcp-dir-badges span{font-size:11px;padding:1px 7px;border-radius:99px;border:1px solid var(--border);color:var(--text-2)}
 .mcp-dir-badges span:empty{display:none}
 .zx-actions{display:flex;gap:8px;flex-wrap:wrap;margin-top:10px}
+.zx-review{display:flex;flex-direction:column;gap:10px;padding:10px 12px}
+.zx-review textarea{width:100%;box-sizing:border-box;resize:vertical;padding:8px;font:inherit;font-size:12px;color:var(--text-1);background:transparent;border:1px solid var(--border);border-radius:6px}
+.zx-review textarea:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
+.zx-remark{display:flex;flex-direction:column;gap:6px}
+.zx-remark label{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
 .tool-card .grep-row .zx-action{margin-left:auto;flex:0 0 auto;align-self:center;padding:3px 10px;font-size:12px}

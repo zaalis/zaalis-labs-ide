@@ -62,6 +62,10 @@ GET /api/git/branches
 GET /api/git/ci
 GET /api/git/pr-comments
 GET /api/gitdiff
+GET /api/github/issue
+GET /api/github/issues
+GET /api/github/pull
+GET /api/github/pulls
 GET /api/glob
 GET /api/glyphes/status
 GET /api/hf-files
@@ -167,6 +171,8 @@ POST /api/git/commit
 POST /api/git/fetch
 POST /api/git/pr
 POST /api/git/pull
+POST /api/github/review/check
+POST /api/github/review/publish
 POST /api/glyphes/link/poll
 POST /api/glyphes/link/start
 POST /api/glyphes/open
