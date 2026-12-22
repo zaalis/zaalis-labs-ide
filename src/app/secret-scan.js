@@ -32,4 +32,20 @@ function scanStaged(names, patch) {
   return found;
 }
 
-module.exports = { scanStaged };
+// The same rules for a file on its own: what the Mac build may not send.
+const secretName = (name) => FILE_NAMES.test(name);
+// A source file may name the header of a key (this one does): there, a key is
+// a header followed by its body.
+const KEY_BODY = /-----BEGIN [A-Z ]*PRIVATE KEY(?: BLOCK)?-----(?:\\?[rn"'`+,\s]|\\n)*(?:[A-Za-z-]+: [^\n]*\n\s*)*[A-Za-z0-9+/]{40}/;
+// Tests and documentation show invented ones: "AKIA…EXAMPLE", "ghp_AAAAAAAA…".
+const invented = (value) => /(.)\1{7}|EXAMPLE/.test(value);
+function secretContent(text) {
+  for (const [reason, pattern] of PATTERNS) {
+    if (reason === 'clé privée') { if (KEY_BODY.test(text)) return reason; continue; }
+    if (!pattern.test(text)) continue;
+    for (const [value] of text.matchAll(new RegExp(pattern.source, 'g'))) if (!invented(value)) return reason;
+  }
+  return '';
+}
+
+module.exports = { scanStaged, secretName, secretContent };

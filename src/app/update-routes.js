@@ -136,9 +136,10 @@ function register(app, { appDir, dataDir, version, stopEngine, fetchImpl = fetch
         if (await sha256File(dest) !== asset.sha256) throw new Error('Le fichier téléchargé ne correspond pas à l’empreinte SHA-256 publiée. Il a été supprimé.');
         downloadedInstallerPath = dest;
         downloadProgress = 100;
-      }).catch((error) => {
+      }).catch(async (error) => {
+        // Deleted before the failure is announced: a retry writes the same file.
+        await fs.promises.rm(dest, { force: true }).catch(() => { /* still open: the next download replaces it */ });
         downloadError = error.message; downloadProgress = -1;
-        fs.rm(dest, { force: true }, () => {});
       });
       res.json({ success: true, dest });
     } catch (err) {

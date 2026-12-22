@@ -38,6 +38,8 @@ function fakeMac({ cpu = 'arm64', session = cpu, password = 'mot de passe', auth
   for (const dir of [home, bin, data]) fs.mkdirSync(dir, { recursive: true });
   const bash = process.env.ZAALIS_TEST_BASH;
   for (const [name, body] of Object.entries(PROGRAMS)) fs.writeFileSync(path.join(bin, name), `#!/bin/bash\n${body}\n`, { mode: 0o755 });
+  // macOS has the tar of BSD: ZAALIS_TEST_TAR=bsdtar tries it.
+  if (process.env.ZAALIS_TEST_TAR) fs.writeFileSync(path.join(bin, 'tar'), `#!/bin/bash\nexec ${process.env.ZAALIS_TEST_TAR} "$@"\n`, { mode: 0o755 });
   const write = (name, value) => fs.writeFileSync(path.join(mac, name), value);
   write('cpu', cpu); write('session', session); write('developer', '/Applications/Xcode.app/Contents/Developer\n');
   write('rust-targets', cpu === 'arm64' ? 'aarch64-apple-darwin\n' : 'x86_64-apple-darwin\n');

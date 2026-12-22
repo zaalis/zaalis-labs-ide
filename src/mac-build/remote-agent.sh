@@ -7,9 +7,9 @@
 #   .zaalis/<project>/         what Zaalis knows about it (list of files sent)
 #   .zaalis/<project>/runs/<id>/  one build: command, log, result, files
 set -u
-LC_ALL=en_US.UTF-8; export LC_ALL
+unset LC_ALL; LANG=en_US.UTF-8; export LANG
 umask 077
-SELF="$0"
+case "$0" in /*) SELF="$0" ;; *) SELF="$PWD/$0" ;; esac
 BASE="$HOME/ZaalisBuilds"
 META="$BASE/.zaalis"
 
@@ -55,7 +55,7 @@ run_dir() {
   case "$1" in ''|-*|*[!A-Za-z0-9-]*) fail bad_argument run ;; esac
   R="$M/runs/$1"
 }
-sum() { if has shasum; then shasum -a 256; else sha256sum; fi; }
+sum() { if has shasum; then shasum -a 256; else sha256sum; fi 2>/dev/null; }
 born() { ps -o lstart= -p "$1" 2>/dev/null | tr -s ' ' '_'; }
 alive() { [ -n "${1:-}" ] && kill -0 "$1" 2>/dev/null && [ "$(born "$1")" = "${2:-}" ]; }
 
@@ -71,12 +71,19 @@ family() {
     }'
 }
 end_family() {
-  local list left i
+  local list left i p state
   list="$(family "$1")"
   [ -n "$list" ] || return 0
   for i in $list; do kill -TERM -- "$i" 2>/dev/null; done
   for i in 1 2 3 4 5 6 7 8 9 10 11 12; do
-    left="$(for p in $list; do case "$p" in -*) ;; *) kill -0 "$p" 2>/dev/null && ps -o stat= -p "$p" 2>/dev/null | grep -qv '^Z' && echo "$p" ;; esac; done)"
+    left=''
+    for p in $list; do
+      # No `case` inside $( ): the bash of macOS cannot read it.
+      [ "${p#-}" = "$p" ] || continue
+      kill -0 "$p" 2>/dev/null || continue
+      state="$(ps -o stat= -p "$p" 2>/dev/null)"
+      [ -n "$state" ] && [ "${state#Z}" = "$state" ] && left=1
+    done
     [ -z "$left" ] && return 0
     sleep 0.25
   done
@@ -151,7 +158,7 @@ hashes)
   project "$A1"
   mkdir -p "$P" "$M" || fail disk_full
   cd "$P" || fail disk_full
-  if has shasum; then xargs -0 shasum -a 256 2>/dev/null; else xargs -0 sha256sum 2>/dev/null; fi
+  if has shasum; then xargs -0 shasum -a 256 -- 2>/dev/null; else xargs -0 sha256sum -- 2>/dev/null; fi
   exit 0 ;;
 
 sent) project "$A1"; [ -f "$M/sent" ] && cat "$M/sent"; exit 0 ;;
@@ -170,7 +177,7 @@ delete)
 # stdin: a tar archive made by the PC.
 extract)
   project "$A1"; mkdir -p "$P" && cd "$P" || fail disk_full
-  out="$(tar -xpf - 2>&1)" || { case "$out" in *"No space left"*|*"disk full"*) fail disk_full ;; *) fail connection_lost "$(printf '%s' "$out" | tail -n 1)" ;; esac; } ;;
+  out="$(tar -xpmf - 2>&1)" || { case "$out" in *"No space left"*|*"disk full"*) fail disk_full ;; *) fail connection_lost "$(printf '%s' "$out" | tail -n 1)" ;; esac; } ;;
 
 commit) # stdin: the full list of files now sent
   project "$A1"; mkdir -p "$M" && cat > "$M/sent.part" && mv -f "$M/sent.part" "$M/sent" || fail disk_full ;;
@@ -203,8 +210,11 @@ supervise)
   printf '%s %s %s\n' "$A1/$A2" "$$" "$(born $$)" > "$META/active/owner.part"
   cp "$META/active/owner.part" "$R/supervisor"; mv -f "$META/active/owner.part" "$META/active/owner"
   tools_path
+  # What is built is meant for others: readable by every account.
+  umask 022
   cd "$P" || exit 1
   : > "$R/since"; sleep 1
+  ZAALIS_OUT="$R/made"; export ZAALIS_OUT; mkdir -p "$ZAALIS_OUT"
   awake=''; has caffeinate && awake='caffeinate -i -m -s'
   set -m
   $awake "$BASH" "$R/command.sh" >> "$R/log" 2>&1 </dev/null &
@@ -236,35 +246,44 @@ collect)
   project "$A1"; run_dir "$A2"; cd "$P" || exit 1
   tools_path
   rm -rf "$R/out"; mkdir -p "$R/out"; : > "$R/list"
-  prune=(-name node_modules -o -name .git -o -name Pods -o -name '*.app' -o -name dist-mac)
   find_in() { # kind, pattern, extra test
     case "$1" in
-      path) find . \( -path "./$2" "${@:3}" -print0 \) -o \( -type d \( -name node_modules -o -name .git -o -name dist-mac \) -prune \) ;;
-      search) find . \( \( -name '*.dmg' -o -name '*.pkg' -o -name '*.ipa' -o -name '*.app' \) "${@:3}" -print0 -prune \) -o \( -type d \( "${prune[@]}" -o -name DerivedData -o -name Build -o -name deps -o -name build \) -prune \) ;;
-      binary) find . -path "./$2" -type f "${@:3}" -print0 ;;
+      path) find . -type d \( -name node_modules -o -name .git -o -name dist-mac \) -prune -o -path "./$2" "${@:3}" -print0 ;;
+      search) find . -type d \( -name node_modules -o -name .git -o -name Pods -o -name dist-mac -o -name DerivedData -o -name deps \) -prune \
+        -o \( -name '*.dmg' -o -name '*.pkg' -o -name '*.ipa' -o -name '*.app' \) "${@:3}" -print0 ;;
+      made) find "$R/made" -mindepth 1 -maxdepth 1 -print0 ;;
     esac
   }
   while IFS="$(printf '\t')" read -r kind pattern; do
     [ -n "$kind" ] || continue
+    before="$(wc -c < "$R/list")"
+    if [ "$kind" = made ]; then find_in made >> "$R/list"; continue; fi
     find_in "$kind" "$pattern" -newer "$R/since" >> "$R/list"
     # An up-to-date build rewrites nothing: its last files are the right ones.
-    [ -s "$R/list" ] || [ "$kind" = search ] || find_in "$kind" "$pattern" >> "$R/list"
+    [ "$(wc -c < "$R/list")" -gt "$before" ] || [ "$kind" = search ] || find_in "$kind" "$pattern" >> "$R/list"
   done < "$R/artifacts"
   count=0
   while IFS= read -r -d '' item; do
     case "$item" in */*.app/*) continue ;; esac
     name="$(basename -- "$item")"
-    parent="$(basename -- "$(dirname -- "$item")")"
+    # The folder of a Rust target says which processor the file is for.
+    case "$item" in *aarch64-apple-*) tag=-arm64 ;; *x86_64-apple-*) tag=-x64 ;; *) tag='' ;; esac
+    pack=''
     if [ -d "$item" ]; then
-      case "$name" in *.app) ;; *) continue ;; esac
-      target="$name.zip"; [ -e "$R/out/$target" ] && target="$parent-$target"; [ -e "$R/out/$target" ] && continue
-      ditto -c -k --sequesterRsrc --keepParent "$item" "$R/out/$target" || exit 1
+      case "$name" in *.app) pack=1; target="${name%.app}$tag.app.zip" ;; *) continue ;; esac
     else
-      target="$name"; [ -e "$R/out/$target" ] && target="$parent-$target"; [ -e "$R/out/$target" ] && continue
-      cp -p "$item" "$R/out/$target" || exit 1
+      case "$name" in *.*) target="$name" ;; *) pack=1; target="$name$tag.zip" ;; esac
     fi
+    if [ -e "$R/out/$target" ]; then
+      target="$(printf '%s' "${item#./}" | tr / -)"; [ -n "$pack" ] && target="$target.zip"
+      [ -e "$R/out/$target" ] && continue
+    fi
+    # ditto keeps the rights, the links and the signature of an application.
+    if [ -n "$pack" ]; then ditto -c -k --sequesterRsrc --keepParent "$item" "$R/out/$target" || exit 1
+    else cp -p "$item" "$R/out/$target" || exit 1; fi
     count=$((count + 1)); [ $count -ge 40 ] && break
   done < "$R/list"
+  rm -rf "$R/made"
   cd "$R/out" && : > "$R/sums"
   for file in *; do
     [ -f "$file" ] || continue

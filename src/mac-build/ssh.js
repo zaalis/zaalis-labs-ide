@@ -150,8 +150,10 @@ class SshLink {
       const child = spawn(this.sshExe, [...this.sshPrefix, ...args], { cwd: this.directory, windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'], env: this.env });
       this.active.add(child);
       const chunks = []; let stderr = '', timedOut = false, failure = null;
-      const timer = timeout ? setTimeout(() => { timedOut = true; child.kill(); }, timeout) : null;
-      const abort = () => child.kill();
+      // Killed on purpose: what may still hold its pipes is not waited for.
+      const cut = () => { child.once('exit', () => { child.stdout.destroy(); child.stderr.destroy(); }); child.kill(); };
+      const timer = timeout ? setTimeout(() => { timedOut = true; cut(); }, timeout) : null;
+      const abort = () => cut();
       signal?.addEventListener('abort', abort, { once: true });
       const finish = () => { if (timer) clearTimeout(timer); signal?.removeEventListener('abort', abort); this.active.delete(child); };
       child.on('error', (error) => { finish(); reject(error.code === 'ENOENT' ? new MacError('ssh_missing') : error); });
@@ -161,7 +163,7 @@ class SshLink {
         const wait = onData(chunk);
         if (wait && typeof wait.then === 'function') {
           child.stdout.pause();
-          wait.then(() => child.stdout.resume(), (error) => { failure = error; child.kill(); });
+          wait.then(() => child.stdout.resume(), (error) => { failure = error; cut(); });
         }
       });
       child.stderr.on('data', (chunk) => { stderr = (stderr + chunk).slice(-8000); });
@@ -172,7 +174,7 @@ class SshLink {
         else resolve({ code: code ?? 255, stdout: Buffer.concat(chunks), stderr, timedOut });
       });
       if (input && typeof input.pipe === 'function') {
-        input.on('error', (error) => { failure = error; child.kill(); });
+        input.on('error', (error) => { failure = error; cut(); });
         input.pipe(child.stdin);
       } else child.stdin.end(input || undefined);
     });
