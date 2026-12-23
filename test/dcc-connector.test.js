@@ -183,7 +183,7 @@ bridge.stop()
   await new Promise((resolve) => setTimeout(resolve, 100)); halt.abort(); await given;
   assert.equal((await dcc.send({ command: 'ping' }, { port: info.port, token: info.token })).result.busy, true, 'a long command does not hide the bridge');
   assert.deepEqual([(await slow).result, (await next).result], ['long', 'suivant']);
-  assert.deepEqual(fs.readFileSync(log, 'utf8').trim().split('\n'), ['long', 'suivant']);
+  assert.deepEqual(fs.readFileSync(log, 'utf8').trim().split(/\r?\n/), ['long', 'suivant']); // Python writes CRLF on Windows
   child.stdin.end(); await new Promise((resolve) => child.once('exit', resolve)); assert.deepEqual(dcc.announced('maya', env), []);
 });
 

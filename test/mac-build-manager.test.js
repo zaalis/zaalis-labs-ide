@@ -173,7 +173,7 @@ test('Zaalis closed during a build finds it again; a stop asked while the Mac wa
     env.net.open = []; env.clock.shift += 60000; await env.shop.tick();
     env.mac.set({ offline: false }); env.net.open = ['192.168.1.40']; env.clock.shift += 60000; await env.shop.tick();
     await until(() => !env.shop.data.stops.length, 'the stop to be delivered');
-    assert.equal(execFileSync('bash', ['-c', 'pgrep -fc "[s]leep 60" || true']).toString().trim(), '0');
+    assert.equal(execFileSync('bash', ['-c', 'pgrep -f "[s]leep 60" || true']).toString().trim(), '', 'no process is left'); // the pgrep of macOS cannot count
   } finally { env.dispose(); }
 });
 

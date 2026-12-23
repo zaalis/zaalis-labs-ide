@@ -32,7 +32,10 @@ jobs:
         with:
           node-version: "22"
       - name: Install dependencies
-        run: npm ci --ignore-scripts
+        run: |
+          npm ci --ignore-scripts
+          # Without its install script, the terminal helper is not executable.
+          chmod +x node_modules/node-pty/prebuilds/darwin-*/spawn-helper
       - name: Build the assistant (arm64 + x86_64)
         run: sh native/mac-assistant/build.sh "$RUNNER_TEMP/zaalis-assistant-mac.zip"
       - name: Open the assistant and look for it on the network
@@ -45,13 +48,24 @@ jobs:
           kill "$pid"
       - name: Turn on Remote Login for this runner
         run: sudo launchctl load -w /System/Library/LaunchDaemons/ssh.plist || sudo systemsetup -f -setremotelogin on
+      - name: Check that this runner accepts a key over SSH
+        run: |
+          # sshd ignores the keys of a home that others can write into.
+          ls -lde "$HOME" "$HOME/.ssh" 2>/dev/null || true
+          chmod go-w "$HOME"
+          mkdir -p "$HOME/.ssh" && chmod 700 "$HOME/.ssh"
+          ssh-keygen -q -t ed25519 -N "" -f "$RUNNER_TEMP/probe"
+          cat "$RUNNER_TEMP/probe.pub" >> "$HOME/.ssh/authorized_keys"
+          chmod 600 "$HOME/.ssh/authorized_keys"
+          ssh -v -i "$RUNNER_TEMP/probe" -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=accept-new "$(whoami)@127.0.0.1" true || echo "::warning::SSH by key does not work on this runner"
       - name: Tests
         env:
           ZAALIS_REAL_MAC: "1"
         run: node --test test/mac-build-*.test.js
       - uses: actions/upload-artifact@v4
-        if: matrix.runner == 'macos-15'
+        # Kept even when a test fails: it is universal, either Mac can build it.
+        if: always()
         with:
-          name: zaalis-assistant-mac
+          name: zaalis-assistant-mac-${{ matrix.runner }}
           path: ${{ runner.temp }}/zaalis-assistant-mac.zip
           if-no-files-found: error

@@ -31,5 +31,5 @@ Apple Silicon reste aussi à essayer.
 ## Assistant Mac
 
 L'assistant est compilé par GitHub (workflow « Mac de compilation », artefact
-`zaalis-assistant-mac`). Il n'est pas signé : macOS demandera une confirmation à la première ouverture.
+`zaalis-assistant-mac-macos-15-intel`). Il n'est pas signé : macOS demandera une confirmation à la première ouverture.
 Sa fenêtre et son association restent à essayer.

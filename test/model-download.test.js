@@ -12,7 +12,8 @@ const path = require('node:path');
 
 const root = fs.mkdtempSync(path.join(os.tmpdir(), 'zaalis-models-'));
 process.env.ZAALIS_DATA_DIR = path.join(root, 'data');
-test.after(() => fs.rmSync(root, { recursive: true, force: true }));
+// Windows refuses to delete the database the server still holds: it stays in the temporary folder.
+test.after(() => { try { fs.rmSync(root, { recursive: true, force: true }); } catch (error) { if (error.code !== 'EBUSY') throw error; } });
 const { download } = require('../src/services/model-download');
 const ggufProcess = require('../src/runtime/gguf-process');
 
