@@ -235,7 +235,7 @@ async function ensureServer({ quiet } = {}) {
   } else {
     // Dev: run the Node source directly. (cwd must be a real folder, not the
     // pkg virtual snapshot — hence __dirname only matters when not packaged.)
-    child = spawn(process.execPath, [path.join(__dirname, 'server.js')], {
+    child = spawn(process.execPath, [path.join(__dirname, '..', 'app', 'server.js')], {
       detached: true, windowsHide: true, stdio: 'ignore', cwd: APP_DIR,
     });
   }
