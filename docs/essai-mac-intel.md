@@ -1,8 +1,9 @@
 # À tester sur un vrai Mac Intel
 
-La fonction « Mac de compilation » a été testée avec un faux Mac seulement.
-Elle n'a jamais été essayée sur un vrai Mac. Le Mac disponible pour l'essai est un **Intel**.
-Apple Silicon reste aussi à essayer.
+Les tests de « Mac de compilation » passent sur les Mac de GitHub, Intel et Apple Silicon
+(macOS 15) : association par clé, détection, puis un `.dmg` et un `.ipa` avec Xcode.
+Le Mac s'y connecte à lui-même : **aucun essai n'a relié un PC Windows à un Mac par le réseau**.
+Le Mac disponible pour cet essai est un **Intel**.
 
 ## Avant de commencer
 
@@ -31,5 +32,8 @@ Apple Silicon reste aussi à essayer.
 ## Assistant Mac
 
 L'assistant est compilé par GitHub (workflow « Mac de compilation », artefact
-`zaalis-assistant-mac-macos-15-intel`). Il n'est pas signé : macOS demandera une confirmation à la première ouverture.
+`zaalis-assistant-mac-macos-15-intel`).
+Pour l'inclure dans Zaalis, le placer en `src/mac-build/assistant/zaalis-assistant-mac.zip`
+avant de construire la version Windows.
+Il n'est pas signé : macOS demandera une confirmation à la première ouverture.
 Sa fenêtre et son association restent à essayer.
