@@ -1,0 +1,92 @@
+<!doctype html>
+<html lang="fr" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
+<title>Glyphes — maquette</title>
+<link rel="stylesheet" href="maquette.css">
+</head>
+<body>
+<div class="app" id="app">
+
+  <aside class="side" id="side" aria-label="Tes Glyphes">
+    <header class="side-head">
+      <strong class="brand">Glyphes</strong>
+      <button class="icon" id="new-glyph" type="button" aria-label="Nouveau Glyphe"><svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg></button>
+    </header>
+    <nav class="side-list" id="glyph-list"></nav>
+    <button class="account" id="theme-btn" type="button">
+      <span class="avatar">B</span>
+      <span class="grow"><strong>Bryan</strong><small id="theme-label">Thème sombre</small></span>
+    </button>
+  </aside>
+
+  <main class="chat">
+    <header class="top">
+      <button class="icon only-narrow" id="open-side" type="button" aria-label="Ouvrir la liste des Glyphes"><svg viewBox="0 0 24 24"><path d="M4 7h16M4 12h16M4 17h10"/></svg></button>
+      <span class="g g36" id="top-glyph"></span>
+      <span class="grow top-text"><strong id="top-name">Nova</strong><small id="top-status"></small></span>
+      <button class="pill-btn" id="open-panel" type="button" aria-label="Missions et activité">
+        <svg viewBox="0 0 24 24"><path d="M9 6h11M9 12h11M9 18h11M4 6h.01M4 12h.01M4 18h.01"/></svg>
+        <span class="pill-label">Missions</span><b id="mission-count">0</b>
+      </button>
+    </header>
+
+    <div class="thread" id="thread" role="log" aria-live="polite"><div class="thread-in" id="feed"></div></div>
+
+    <footer class="dock">
+      <div class="dock-in">
+        <div class="chips" id="chips"></div>
+        <form class="composer" id="composer" autocomplete="off">
+          <button class="icon round" id="open-mission" type="button" aria-label="Confier une mission"><svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg></button>
+          <textarea id="input" rows="1" placeholder="Confie une tâche…" aria-label="Message"></textarea>
+          <button class="send" type="submit" aria-label="Envoyer"><svg viewBox="0 0 24 24"><path d="M12 19V5M5 12l7-7 7 7"/></svg></button>
+        </form>
+      </div>
+    </footer>
+  </main>
+
+  <aside class="panel" id="panel" aria-label="Missions et activité">
+    <header class="panel-head">
+      <div class="seg" role="tablist">
+        <button type="button" role="tab" data-tab="missions" aria-selected="true">Missions</button>
+        <button type="button" role="tab" data-tab="journal" aria-selected="false">Activité</button>
+      </div>
+      <button class="icon" id="close-panel" type="button" aria-label="Fermer"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></svg></button>
+    </header>
+    <div class="panel-body" id="tab-missions"></div>
+    <div class="panel-body" id="tab-journal" hidden></div>
+  </aside>
+
+  <div class="scrim" id="scrim"></div>
+
+  <dialog class="modal" id="modal" aria-labelledby="modal-title">
+    <form method="dialog" id="mission-form">
+      <header><h2 id="modal-title">Confier une mission</h2><button class="icon" type="button" id="modal-close" aria-label="Fermer"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></svg></button></header>
+      <label class="field">Que doit-il faire ?
+        <textarea id="m-text" rows="3" required placeholder="Ex. : prépare-moi un résumé de ma semaine"></textarea>
+      </label>
+      <fieldset class="field"><legend>Quand ?</legend>
+        <div class="choices">
+          <label><input type="radio" name="when" value="now"><span>Maintenant</span></label>
+          <label><input type="radio" name="when" value="night" checked><span>Cette nuit</span></label>
+          <label><input type="radio" name="when" value="daily"><span>Chaque soir</span></label>
+          <label><input type="radio" name="when" value="weekly"><span>Chaque lundi</span></label>
+        </div>
+      </fieldset>
+      <fieldset class="field"><legend>Autonomie</legend>
+        <div class="choices">
+          <label><input type="radio" name="mode" value="ask" checked><span>Me demander avant d’agir</span></label>
+          <label><input type="radio" name="mode" value="auto"><span>Autonome</span></label>
+        </div>
+      </fieldset>
+      <p class="note">Une suppression définitive te sera toujours demandée.</p>
+      <button class="btn primary wide" type="submit" value="ok">Lancer la mission</button>
+    </form>
+  </dialog>
+</div>
+
+<script src="../../interface/glyphes/glyph.js"></script>
+<script src="maquette.js"></script>
+</body>
+</html>
