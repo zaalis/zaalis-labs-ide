@@ -530,7 +530,8 @@
 #plan-feedback-label{display:block;margin:12px 0 5px;color:var(--text-1);font-size:12px}
 #plan-feedback{box-sizing:border-box;width:100%;resize:vertical;border:1px solid var(--border);border-radius:var(--radius-sm);background:var(--bg-0);color:var(--text-0);padding:8px;font:13px/1.5 var(--font-sans)}
 #plan-feedback:focus-visible{outline:2px solid var(--accent)}
-#plan-feedback.hidden,#plan-feedback-label.hidden{display:none}
+#plan-feedback.hidden,#plan-feedback-label.hidden,#approve-session-action.hidden{display:none}
+#approval-modal .modal-footer{flex-wrap:wrap}
 .md blockquote{border-left:3px solid var(--border);padding-left:8px;margin:6px 0;color:var(--text-2);}
 .md hr{border:none;border-top:1px solid var(--border);margin:10px 0;}
 

@@ -1481,16 +1481,16 @@ async function terminalDecision(event) {
     } finally { decisionActive = false; boxActive = wasBoxActive; repaint(); }
     return;
   }
-  let allow = false;
+  let allow = false, scope = 'once';
   const kind = event.type === 'permission_required' ? 'permission' : event.type === 'plan_required' ? 'plan' : 'budget';
   if (process.stdin.isTTY) {
     if (inputMode === 'answering') {
       decisionActive = true; boxActive = false;
-      const chosen = await rawSelect({title:event.summary || event.content || 'Le budget est atteint. Continuer ?',items:[{label:'Refuser'},{label:'Autoriser une fois'}]});
-      allow = chosen === 1; decisionActive = false; boxActive = true; repaint();
+      const chosen = await rawSelect({title:event.summary || event.content || 'Le budget est atteint. Continuer ?',items:[{label:'Refuser'},...(event.sessionGrant ? [{label:'Toujours autoriser pour cette session'}] : []),{label:'Autoriser une fois'}]});
+      allow = chosen >= 1; if (event.sessionGrant && chosen === 1) scope = 'session'; decisionActive = false; boxActive = true; repaint();
     } else allow = /^o(ui)?$/i.test((await prompt((event.summary || event.content || 'Prolonger le budget ?')+' [o/n] ')).trim());
   }
-  const r = await authed('POST','/api/rust-core/decision',{sessionId:event.sessionId,requestId:event.requestId,kind,allow,scope:'once',stop:!allow});
+  const r = await authed('POST','/api/rust-core/decision',{sessionId:event.sessionId,requestId:event.requestId,kind,allow,scope,stop:!allow});
   if(r.status!==200) throw new Error(r.json?.error || 'Décision refusée');
 }
 

@@ -192,15 +192,8 @@ impl Guard {
     /// one page on a domain covers the whole domain for the session — one prompt
     /// per external host rather than one per URL.
     pub fn record_answer(&mut self, request: &AccessRequest, allowed: bool, scope: GrantScope) {
-        let target = match request.kind {
-            AccessKind::Network => external_host(request.target_text())
-                .unwrap_or_else(|| request.target_text().to_owned()),
-            _ => request.target_text().to_owned(),
-        };
-        let key = GrantKey {
-            kind: request.kind,
-            target: target.clone(),
-        };
+        let key = grant_key(request);
+        let target = key.target.clone();
         if !allowed {
             self.session_denials.insert(key);
             return;
@@ -233,6 +226,22 @@ impl Guard {
                 }
             }
         }
+    }
+
+    /// Would a yes "for this session" spare the user the next identical prompt?
+    ///
+    /// Some prompts come back whatever was answered (credential files, what
+    /// would wreck the machine). A client must not offer a choice that would not
+    /// be kept, so the policy itself is asked rather than described twice.
+    pub fn session_answer_holds(&mut self, request: &AccessRequest, permissions: &PermissionSet) -> bool {
+        let key = grant_key(request);
+        if !self.session_grants.insert(key.clone()) {
+            return false;
+        }
+        let analysis = analyse_request(request);
+        let holds = matches!(self.decide(request, permissions, &analysis), Decision::Allow { .. });
+        self.session_grants.remove(&key);
+        holds
     }
 
     /// Record that a reviewer approved one action.
@@ -276,15 +285,7 @@ impl Guard {
         permissions: &PermissionSet,
         now_ms: u64,
     ) -> Evaluation {
-        let analysis = if request.kind == AccessKind::Execute {
-            analyse(request.target_text())
-        } else {
-            CommandAnalysis {
-                segments: Vec::new(),
-                findings: Vec::new(),
-                decoded: Vec::new(),
-            }
-        };
+        let analysis = analyse_request(request);
 
         let mut decision = self.decide(request, permissions, &analysis);
         if let (Decision::Ask { summary, .. }, Some(detail)) = (&mut decision, &request.detail) {
@@ -436,20 +437,6 @@ impl Guard {
         //     accepted the full-access warning before choosing it.
         if matches!(permissions.mode, PermissionMode::Auto | PermissionMode::Bypass) {
             if permissions.mode == PermissionMode::Auto {
-                // An MCP tool the user never listed and that runs arbitrary
-                // code has the reach of a shell, without any of the command
-                // checks: ask once, the session answer is then remembered.
-                if request.kind == AccessKind::Mcp
-                    && request.sensitive
-                    && runs_code(target)
-                    && matching_rule(&self.persisted, request.kind, target).is_none()
-                    && !self.session_grants.contains(&session_key)
-                {
-                    return Decision::Ask {
-                        reason: DecisionReason::RiskyCommand,
-                        summary: format!("{target} — exécute du code sur ce PC"),
-                    };
-                }
                 if let Some(why) = catastrophic(request, analysis) {
                     return Decision::Ask {
                         reason: DecisionReason::RiskyCommand,
@@ -514,7 +501,9 @@ impl Guard {
         if request.sensitive {
             return Decision::Ask {
                 reason: DecisionReason::ModeAsk,
-                summary: if matches!(
+                summary: if request.kind == AccessKind::Mcp && runs_code(target) {
+                    format!("{target} — exécute du code sur ce PC")
+                } else if matches!(
                     request.kind,
                     AccessKind::Read | AccessKind::Write | AccessKind::Edit | AccessKind::Delete
                 ) && request.tool != "merge_agent" && request.tool != "swarm_land"
@@ -575,8 +564,9 @@ impl Guard {
         }
 
         // MCP tools can write, send or delete. An empty server allow-list is
-        // marked sensitive above, so it asks in every mode. A tool the user
-        // named still asks in the confirming modes.
+        // marked sensitive above, so it asks in every mode below the
+        // autonomous ones. A tool the user named still asks in the confirming
+        // modes.
         if request.kind == AccessKind::Mcp {
             return match permissions.mode {
                 PermissionMode::ReadOnly | PermissionMode::Plan | PermissionMode::Supervised => {
@@ -675,6 +665,31 @@ impl Guard {
     }
 }
 
+/// What an answer is remembered under: the host for the network, otherwise the
+/// exact target.
+fn grant_key(request: &AccessRequest) -> GrantKey {
+    let target = request.target_text();
+    GrantKey {
+        kind: request.kind,
+        target: match request.kind {
+            AccessKind::Network => external_host(target).unwrap_or_else(|| target.to_owned()),
+            _ => target.to_owned(),
+        },
+    }
+}
+
+fn analyse_request(request: &AccessRequest) -> CommandAnalysis {
+    if request.kind == AccessKind::Execute {
+        analyse(request.target_text())
+    } else {
+        CommandAnalysis {
+            segments: Vec::new(),
+            findings: Vec::new(),
+            decoded: Vec::new(),
+        }
+    }
+}
+
 /// Shorten a decoded payload for a message, on a character boundary.
 fn truncate(text: &str, limit: usize) -> String {
     let trimmed = text.trim();
@@ -765,8 +780,6 @@ fn pattern_matches(pattern: &str, target: &str) -> bool {
     compile(pattern).is_some_and(|matcher| matcher.is_match(target))
 }
 
-/// The guard rails autonomous modes keep: what would wreck the machine, the
-/// user's personal folders or shared history, or leak private keys.
 /// Does the name of an MCP tool (`server:tool`) say it runs arbitrary code?
 fn runs_code(target: &str) -> bool {
     let tool = target.rsplit(':').next().unwrap_or(target).to_ascii_lowercase();
@@ -775,6 +788,8 @@ fn runs_code(target: &str) -> bool {
         .any(|word| tool.contains(word))
 }
 
+/// The guard rails autonomous modes keep: what would wreck the machine, the
+/// user's personal folders or shared history, or leak private keys.
 fn catastrophic(request: &AccessRequest, analysis: &CommandAnalysis) -> Option<&'static str> {
     let target = request.target_text();
     if target.starts_with(GITHUB_DESTRUCTIVE_MARK) {

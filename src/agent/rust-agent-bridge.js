@@ -479,7 +479,7 @@ class RustAgentBridge {
         toolResults.push(result);
         onEvent({ type: 'tool_done', id: frame.call_id, ...result });
       }
-      if (frame.type === EVENTS.PERMISSION_REQUESTED) onEvent({ type: 'permission_required', sessionId, requestId: frame.request_id, summary: frame.summary, target: frame.target, risks: frame.risks || [] });
+      if (frame.type === EVENTS.PERMISSION_REQUESTED) onEvent({ type: 'permission_required', sessionId, requestId: frame.request_id, summary: frame.summary, target: frame.target, risks: frame.risks || [], sessionGrant: frame.session_grant === true });
       if (frame.type === EVENTS.CLARIFICATION_REQUESTED) onEvent({ type: 'clarification_required', sessionId, requestId: frame.request_id, questions: frame.questions });
       if (frame.type === EVENTS.PLAN_READY) {
         const leadId = String(lead.id);

@@ -1131,6 +1131,7 @@ async fn invoke_tool_dispatch(
                 target: prompt.target,
                 reason: "confirmation requise par la politique".into(),
                 risks: prompt.risks,
+                session_grant: prompt.session_grant,
             });
             let answer = tokio::select! {
                 answer = receiver => answer.map_err(|_| ZaalisError::cancelled())?,

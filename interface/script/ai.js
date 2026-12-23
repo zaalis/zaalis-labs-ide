@@ -202,6 +202,9 @@ function showNextApproval() {
     $('#plan-feedback').value = '';
     $('#approve-action').textContent = plan ? (state.language === 'en' ? 'Approve and implement' : 'Approuver et réaliser') : (state.language === 'en' ? 'Allow' : 'Autoriser');
     $('#deny-action').textContent = plan ? (state.language === 'en' ? 'Revise plan' : 'Réviser le plan') : (state.language === 'en' ? 'Deny' : 'Refuser');
+    // Only offered when the core says this answer will be remembered.
+    $('#approve-session-action').classList.toggle('hidden', !pendingApproval.sessionKey);
+    $('#approve-session-action').textContent = state.language === 'en' ? 'Always allow for this session' : 'Toujours autoriser pour cette session';
     if (window.ZaalisInlineApproval) window.ZaalisInlineApproval.open(pendingApproval);
     else $('#approval-modal').classList.add('active');
     $('#approve-action').focus();
@@ -214,16 +217,24 @@ function requestApproval(description, content, options = {}) {
     });
 }
 
+// `allow` is true, false, or 'session' for a yes that lasts until the session ends.
 function answerApproval(allow) {
     const current = pendingApproval;
     pendingApproval = null;
     window.ZaalisInlineApproval?.close();
     $('#approval-modal').classList.remove('active');
     if (current) current.resolve(current.plan ? { allow, feedback: allow ? '' : $('#plan-feedback').value.trim() } : allow);
+    // Agents working side by side may already have asked the same thing.
+    if (current && allow === 'session') {
+        for (let i = approvalQueue.length - 1; i >= 0; i--) {
+            if (approvalQueue[i].sessionKey === current.sessionKey) approvalQueue.splice(i, 1)[0].resolve('session');
+        }
+    }
     showNextApproval();
 }
 
 $('#approve-action').addEventListener('click', () => answerApproval(true));
+$('#approve-session-action').addEventListener('click', () => answerApproval('session'));
 $('#deny-action').addEventListener('click', () => answerApproval(false));
 $('#close-approval').addEventListener('click', () => answerApproval(false));
 

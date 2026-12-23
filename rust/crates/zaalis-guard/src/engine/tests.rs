@@ -108,12 +108,36 @@ fn semi_asks_before_a_click_and_not_before_a_look() {
 }
 
 #[test]
-fn an_unlisted_mcp_tool_that_runs_code_asks_even_in_autonomous_mode() {
-    let code = request(AccessKind::Mcp, "blender:execute_python").sensitive(true);
-    assert!(evaluate(PermissionMode::Auto, &code).needs_prompt());
+fn an_unlisted_mcp_tool_that_runs_code_asks_only_below_the_autonomous_modes() {
+    let code = request(AccessKind::Mcp, "houdini:execute_python").sensitive(true);
+    assert!(evaluate(PermissionMode::Supervised, &code).needs_prompt());
+    assert!(evaluate(PermissionMode::Semi, &code).needs_prompt());
+    assert!(evaluate(PermissionMode::Auto, &code).is_allow());
     assert!(evaluate(PermissionMode::Bypass, &code).is_allow());
-    // Listed by the user, so not marked sensitive: no prompt.
-    assert!(evaluate(PermissionMode::Auto, &request(AccessKind::Mcp, "blender:execute_python")).is_allow());
+}
+
+#[test]
+fn the_session_choice_is_offered_only_when_it_will_be_kept() {
+    let mut guard = Guard::new();
+    let semi = PermissionSet::new(PermissionMode::Semi);
+    let auto = PermissionSet::new(PermissionMode::Auto);
+    let supervised = PermissionSet::new(PermissionMode::Supervised);
+
+    let code = request(AccessKind::Mcp, "houdini:execute_python").sensitive(true);
+    assert!(guard.session_answer_holds(&code, &semi));
+    // Asking the question grants nothing.
+    assert!(guard.evaluate(&code, &semi, 0).needs_prompt());
+    guard.record_answer(&code, true, GrantScope::Session);
+    assert!(guard.evaluate(&code, &semi, 0).is_allow());
+
+    let page = request(AccessKind::Network, "https://example.com/a");
+    assert!(guard.session_answer_holds(&page, &supervised));
+
+    let secret = request(AccessKind::Read, ".env").sensitive(true);
+    assert!(!guard.session_answer_holds(&secret, &semi));
+    let wipe = request(AccessKind::Execute, "shutdown /s");
+    assert!(guard.evaluate(&wipe, &auto, 0).needs_prompt());
+    assert!(!guard.session_answer_holds(&wipe, &auto));
 }
 
 #[test]

@@ -70,6 +70,9 @@ pub struct PermissionPrompt {
     pub target: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub risks: Vec<String>,
+    /// A yes "for this session" would be remembered: the client may offer it.
+    #[serde(default)]
+    pub session_grant: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -293,6 +296,11 @@ impl ToolRuntime {
                     }
                 }
                 let request_id = RequestId::new();
+                let session_grant = self
+                    .guard
+                    .lock()
+                    .expect("guard lock poisoned")
+                    .session_answer_holds(&access, &context.permissions);
                 let prompt = PermissionPrompt {
                     request_id: request_id.clone(),
                     call_id: invocation.call_id.clone(),
@@ -301,6 +309,7 @@ impl ToolRuntime {
                     summary,
                     target: access.target.clone(),
                     risks,
+                    session_grant,
                 };
                 self.pending.lock().expect("pending lock poisoned").insert(
                     request_id,

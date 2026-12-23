@@ -144,6 +144,9 @@ pub enum Event {
         /// Findings from command analysis, when the target is a shell command.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         risks: Vec<String>,
+        /// A yes "for this session" would be remembered: the client may offer it.
+        #[serde(default)]
+        session_grant: bool,
     },
     /// The prompt was resolved — by the user, by a timeout, or by cancellation.
     PermissionResolved {
@@ -581,6 +584,7 @@ mod tests {
                 target: Some("npm test".into()),
                 reason: "mode supervised".into(),
                 risks: vec!["réseau".into()],
+                session_grant: true,
             },
             Event::PermissionResolved {
                 request_id: RequestId::from_raw("req_1"),

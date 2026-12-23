@@ -118,8 +118,11 @@ async function handleRustInteractiveEvent(event) {
     let body = null;
     if (event.type === 'permission_required') {
         const detail = [event.target, ...(event.risks || [])].filter(Boolean).join('\n');
-        const allow = await requestApproval(event.summary || (lang === 'en' ? 'Allow this action?' : 'Autoriser cette action ?'), detail, { host: event.approvalHost });
-        body = { kind: 'permission', allow, scope: 'once' };
+        const allow = await requestApproval(event.summary || (lang === 'en' ? 'Allow this action?' : 'Autoriser cette action ?'), detail, {
+            host: event.approvalHost,
+            sessionKey: event.sessionGrant ? JSON.stringify([event.sessionId, event.summary, event.target]) : ''
+        });
+        body = { kind: 'permission', allow: !!allow, scope: allow === 'session' ? 'session' : 'once' };
     } else if (event.type === 'plan_required') {
         const decision = await requestApproval(lang === 'en' ? 'Approve this implementation plan?' : "Approuver ce plan d'implémentation ?", event.content || '', { plan: true, host: event.approvalHost });
         body = { kind: 'plan', ...decision };
