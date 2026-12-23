@@ -126,7 +126,7 @@
                             </div>
                             <input class="ml-slider" id="ml-ctx-slider" type="range" min="512" max="131072" step="512" value="16384" list="ml-ctx-marks">
                             <datalist id="ml-ctx-marks">
-                                <option value="2048"></option><option value="4096"></option><option value="8192"></option>
+                                <option value="8192"></option>
                                 <option value="16384"></option><option value="32768"></option><option value="65536"></option><option value="131072"></option>
                             </datalist>
                             <div class="ml-field-marks"><span>512</span><span class="ml-field-hint" id="ml-ctx-hint"></span><span>128K</span></div>
@@ -1006,12 +1006,10 @@
                     <div class="form-group settings-row-group">
                         <div class="settings-row-copy">
                             <label for="gguf-ctx-input" data-i18n="settings-gguf-ctx-label">Contexte GGUF par défaut</label>
-                            <p data-i18n="settings-gguf-ctx-hint">Taille de la fenêtre de contexte du moteur local (tokens). Plus grand = plus de mémoire utilisée.</p>
+                            <p data-i18n="settings-gguf-ctx-hint">Taille de la fenêtre de contexte du moteur local (tokens). Les consignes de Zaalis en prennent déjà environ 7000 : gardez 16384 ou plus. Plus grand = plus de mémoire utilisée.</p>
                         </div>
                         <input class="settings-number-input" id="gguf-ctx-input" type="number" min="512" max="131072" step="1024" value="16384" list="gguf-ctx-presets" inputmode="numeric">
                         <datalist id="gguf-ctx-presets">
-                            <option value="2048" label="2K"></option>
-                            <option value="4096" label="4K"></option>
                             <option value="8192" label="8K"></option>
                             <option value="16384" label="16K"></option>
                             <option value="32768" label="32K"></option>
@@ -1547,7 +1545,7 @@
 
 <script src="help.js?v=1.0.17"></script>
 <script src="script/state.js?v=20261222.2" defer></script>
-<script src="script/translations.js?v=20261222.2" defer></script>
+<script src="script/translations.js?v=20261223.1" defer></script>
 <script src="script/agent-text.js?v=20261222.2" defer></script>
 <script src="script/locale.js?v=1.0.17" defer></script>
 <script src="script/ui.js?v=20261222.2" defer></script>

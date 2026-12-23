@@ -149,8 +149,23 @@ async fn classify_response(response: reqwest::Response) -> ProviderError {
         408 => ProviderError::new(ProviderErrorKind::Timeout, message),
         429 => ProviderError::rate_limited(message, retry_after_ms),
         500..=599 => ProviderError::transient(message),
-        _ => ProviderError::invalid(message),
+        _ => ProviderError::invalid(small_context(&message).unwrap_or(message)),
     }
+}
+
+/// The refusal of the local engine when the conversation does not fit, e.g.
+/// "request (6876 tokens) exceeds the available context size (4096 tokens)".
+fn small_context(message: &str) -> Option<String> {
+    let (request, rest) = message.split_once("exceeds the available context size")?;
+    let number = |text: &str| {
+        text.split(|c: char| !c.is_ascii_digit())
+            .find(|digits| !digits.is_empty())
+            .map(str::to_owned)
+    };
+    let (needed, set) = (number(request)?, number(rest)?);
+    Some(format!(
+        "Le contexte réglé pour ce modèle local est trop petit : il faut {needed} tokens, il y en a {set}. Augmentez « Contexte GGUF par défaut » dans les paramètres (16384 conseillé, ou plus), ou commencez une nouvelle conversation."
+    ))
 }
 
 fn retry_after_from_body(body: &str) -> Option<u64> {
@@ -184,7 +199,14 @@ fn retry_after_from_body(body: &str) -> Option<u64> {
 
 #[cfg(test)]
 mod tests {
-    use super::retry_after_from_body;
+    use super::{retry_after_from_body, small_context};
+
+    #[test]
+    fn a_context_too_small_is_explained_with_what_to_do() {
+        let told = small_context("request (6876 tokens) exceeds the available context size (4096 tokens), try increasing it").expect("explained");
+        assert!(told.contains("6876") && told.contains("4096") && told.contains("Contexte GGUF"));
+        assert_eq!(small_context("temperature must be positive"), None);
+    }
 
     #[test]
     fn reads_provider_cooldown_from_a_rate_limit_message() {

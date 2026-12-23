@@ -20,7 +20,8 @@ const pause = (ms, signal) => new Promise((resolve, reject) => {
 });
 
 function refusal(status) {
-  if (status === 401 || status === 403) return failure('Modèle réservé : acceptez ses conditions sur huggingface.co, puis ajoutez votre clé Hugging Face dans Paramètres → Clés API. Ou choisissez un autre dépôt.', true);
+  // Hugging Face gives the same answer for a private model and for one that does not exist.
+  if (status === 401 || status === 403) return failure('Modèle introuvable ou réservé : vérifiez d’abord son nom. S’il est réservé, acceptez ses conditions sur huggingface.co, puis ajoutez votre clé Hugging Face dans Paramètres → Clés API.', true);
   if (status === 404) return failure('Fichier introuvable à cette adresse.', true);
   return failure(`Téléchargement échoué (HTTP ${status}).`, status < 500 && ![408, 425, 429].includes(status));
 }
