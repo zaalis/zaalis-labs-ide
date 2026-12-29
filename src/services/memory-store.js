@@ -6,6 +6,19 @@ const { readJson, writeJson, safeKey, fail, copy } = require('./json-store');
 const { rank } = require('./text-search');
 const fields = item => [{ text: item.title, weight: 3 }, { text: item.tags.join(' '), weight: 2 }, { text: item.content, weight: 1 }];
 
+// Consolidate the recall view, never rewrite or delete an original note.
+// Keep case, indentation and project boundaries significant for code snippets.
+function consolidate(records) {
+  const groups = new Map();
+  for (const record of records) {
+    const key = JSON.stringify([record.root, record.content.replace(/\r\n/g, '\n')]);
+    const previous = groups.get(key);
+    if (!previous) groups.set(key, { ...record, tags: [...record.tags] });
+    else previous.tags = [...new Set([...previous.tags, record.title, ...record.tags])];
+  }
+  return [...groups.values()];
+}
+
 class MemoryStore {
   constructor(directory) { this.directory = directory; }
   file(user) { return path.join(this.directory, `${safeKey(user)}.json`); }
@@ -43,13 +56,15 @@ class MemoryStore {
     const list = this.list(user); if (!list.some(item => item.id === id)) throw fail('Mémoire introuvable.', 404);
     writeJson(this.file(user), list.filter(item => item.id !== id));
   }
-  recall(user, root, query) {
+  // `known`: what the conversation already contains, never sent twice.
+  recall(user, root, query, known = new Set()) {
     // Automatic recall before every turn: the best BM25 matches only, and only
     // memories sharing a meaningful part of the request, so an unrelated
     // record does not cost context on each message.
-    const ranked = rank(this.list(user, { root }), String(query || ''), fields, { limit: 6 })
-      .filter(hit => hit.coverage >= 0.2 || hit.score >= 2);
+    const ranked = rank(consolidate(this.list(user, { root })), String(query || ''), fields, { limit: 6 })
+      .filter(hit => (hit.coverage >= 0.2 || hit.score >= 2) && !known.has(`${hit.item.id}:${hit.item.updatedAt}`));
     if (!ranked.length) return '';
+    for (const { item } of ranked) known.add(`${item.id}:${item.updatedAt}`);
     return '\nMÉMOIRE DE RÉFÉRENCE (faits enregistrés par cet utilisateur, à confronter à la demande actuelle) :\n' +
       ranked.map(({ item }) => `[${item.id}] ${item.title}\n${item.content}`).join('\n\n').slice(0, 12000);
   }

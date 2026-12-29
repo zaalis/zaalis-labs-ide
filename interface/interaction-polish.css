@@ -44,7 +44,7 @@
 .ui-model-picker .custom-select-trigger{height:auto;min-height:36px}.ui-model-picker .custom-select-trigger-text{white-space:normal;overflow-wrap:anywhere;line-height:1.5;padding:8px 0}
 .agent-select-popover .custom-select-option{white-space:normal;overflow-wrap:anywhere;line-height:1.5;padding:10px 12px;min-height:36px}
 #custom-select-lang-select{width:66px;min-width:66px}#custom-select-lang-select .custom-select-trigger{height:30px;min-height:30px;font-size:11px;border-radius:8px;padding:0 8px}
-.settings-sidebar{overflow-y:auto}.settings-pane.active>h3:first-child{display:none}
+.settings-sidebar{overflow-y:auto}.settings-pane.active>h3:first-child:not(.mcp-builtin-title){display:none}
 .model-loader-panel{background:var(--bg-1);max-width:calc(100vw - 24px)}
 @keyframes ui-menu-enter{from{opacity:0;transform:translateY(5px) scale(.98)}to{opacity:1;transform:translateY(0) scale(1)}}
 @keyframes ui-loader-enter{from{opacity:0;transform:translateX(-50%) translateY(-5px) scale(.98)}to{opacity:1;transform:translateX(-50%) translateY(0) scale(1)}}

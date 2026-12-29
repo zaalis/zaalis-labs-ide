@@ -4,28 +4,98 @@
 (() => {
     'use strict';
     const { node, button, text } = window.ZaalisUI;
-    const { api, refresh, view, say, attempt, explain, own, onChange } = window.ZaalisMacBuild;
+    const { api, refresh, view, say, attempt, explain, own, onChange, way, size, svg } = window.ZaalisMacBuild;
     const pane = document.querySelector('[data-settings-pane="mac"]'); if (!pane) return;
-    const list = node('div', 'mac-list'), rules = node('div', 'mac-rules');
-    const add = button(text('Associer un Mac', 'Add a Mac'), () => open(), 'ui-button mac-primary');
+    const hero = node('section', 'mac-hero'), paths = node('section', 'mac-paths'), list = node('div', 'mac-list'), rules = node('div', 'mac-rules');
+    const add = button('', () => open(), 'ui-button mac-add');
     pane.append(node('h3', '', text('Mac de compilation', 'Build Mac')),
-        node('p', 'form-hint', text('Zaalis envoie le projet ouvert sur votre Mac, le compile là-bas et rapporte les fichiers. Aucun compte Apple n’est nécessaire.', 'Zaalis sends the open project to your Mac, builds it there and brings the files back. No Apple account is needed.')),
-        list, add, rules);
+        node('p', 'form-hint', text('Zaalis envoie le projet ouvert sur votre Mac, le compile là-bas et rapporte les fichiers sur ce PC. Aucun compte Apple n’est nécessaire.', 'Zaalis sends the open project to your Mac, builds it there and brings the files back to this PC. No Apple account is needed.')),
+        hero, paths, list, add, rules);
 
+    const ICONS = {
+        cable: '<path d="M9 7V3m6 4V3M7 7h10v4a5 5 0 0 1-10 0zm5 9v5"/>',
+        ethernet: '<rect x="4" y="5" width="16" height="12" rx="2"/><path d="M8 17v3h8v-3M8 9v3m4-3v3m4-3v3"/>',
+        wifi: '<path d="M2 9a15 15 0 0 1 20 0M5 13a10 10 0 0 1 14 0M8.5 16.5a5 5 0 0 1 7 0"/><path d="M12 20h.01"/>',
+        none: '<circle cx="12" cy="12" r="9"/><path d="m8 8 8 8"/>'
+    };
+    const WAYS = [
+        ['cable', 'Câble USB-C / Thunderbolt', 'USB-C / Thunderbolt cable', 'Le plus rapide. Il faut un câble et deux ports USB4 ou Thunderbolt.', 'Fastest. Needs a cable and two USB4 or Thunderbolt ports.'],
+        ['ethernet', 'Câble Ethernet', 'Ethernet cable', 'Sur la même box, ou directement entre les deux.', 'Through the same router, or straight between the two.'],
+        ['wifi', 'Wi-Fi', 'Wi-Fi', 'Le Mac et ce PC sur le même réseau.', 'The Mac and this PC on the same network.']
+    ];
+    // Macs seen on the network while none is associated yet.
+    let seen = [], scanning = false;
+
+    function drawHero(data) {
+        const mac = data.macs.find(item => item.selected);
+        let state = 'none', icon = 'none', title, detail;
+        if (!mac) {
+            const found = seen[0];
+            if (found) {
+                state = 'found'; icon = found.link || 'wifi';
+                title = text(`${found.name} détecté`, `${found.name} detected`);
+                detail = `${way(found.link, found.speed) || text('Sur le réseau', 'On the network')} · ${text('il reste à l’associer (une seule fois)', 'it only has to be added, once')}`;
+            } else {
+                title = text('Aucun Mac associé', 'No Mac yet');
+                detail = text('Branchez le câble et activez « Session à distance » sur le Mac : il apparaîtra ici tout seul.', 'Plug the cable in and turn on “Remote Login” on the Mac: it shows up here by itself.');
+            }
+        } else if (mac.presence.status === 'ready') {
+            state = 'ready'; icon = mac.via || 'ethernet';
+            title = text(`${mac.name} est connecté`, `${mac.name} is connected`);
+            detail = [way(mac.via, mac.speed), mac.chip, mac.macos && `macOS ${mac.macos}`].filter(Boolean).join(' · ');
+        } else {
+            state = mac.presence.status === 'blocked' ? 'blocked' : 'away';
+            title = `${mac.name} : ${say(mac.presence.status).toLowerCase()}`;
+            detail = [mac.presence.message, mac.presence.fix].filter(Boolean).join(' ') || text('Recherche du Mac…', 'Looking for the Mac…');
+        }
+        const badge = node('span', 'mac-hero-icon'), words = node('div', 'mac-hero-words'), actions = node('div', 'mac-note-actions');
+        badge.innerHTML = svg(ICONS[icon] || ICONS.none, 24); words.append(node('strong', '', title), node('p', '', detail));
+        if (mac) actions.append(button(text('Vérifier maintenant', 'Check now'), event => attempt(async () => { event.target.disabled = true; try { await api(`/macs/${mac.id}/check`, 'POST'); } finally { await refresh(); } })));
+        else if (seen[0]) actions.append(button(text('Associer ce Mac', 'Add this Mac'), () => open(), 'ui-button mac-primary'));
+        if (actions.childElementCount) words.append(actions);
+        hero.dataset.state = state; hero.replaceChildren(badge, words);
+    }
+
+    // The order Zaalis tries the links in, and what each is doing right now.
+    function drawPaths(data) {
+        const mac = data.macs.find(item => item.selected), rows = node('ol', 'mac-ways');
+        const used = mac?.presence.status === 'ready' ? mac.via : '';
+        for (const [kind, fr, en, hintFr, hintEn] of WAYS) {
+            const link = data.links.find(item => item.kind === kind), row = node('li'), mark = node('span', 'mac-way-icon'), words = node('div');
+            const found = seen.some(item => item.link === kind);
+            const [state, label] = used === kind ? ['used', text('Utilisé', 'In use')]
+                : !link ? ['off', text('Non branché', 'Not plugged in')]
+                    : found ? ['ready', text('Mac détecté', 'Mac detected')]
+                        : ['ready', text('Branché', 'Plugged in')];
+            mark.innerHTML = svg(ICONS[kind], 16);
+            words.append(node('strong', '', text(fr, en)), node('small', '', link && kind === 'cable' ? text(`Câble reconnu · ${String(link.speed).replace('bps', 'bit/s')}`, `Cable recognised · ${String(link.speed).replace('bps', 'bit/s')}`) : text(hintFr, hintEn)));
+            row.dataset.state = state; row.append(mark, words, node('span', 'mac-badge', label)); rows.append(row);
+        }
+        paths.replaceChildren(node('h4', '', text('Comment ce PC rejoint le Mac', 'How this PC reaches the Mac')),
+            node('p', 'form-hint', text('Zaalis choisit tout seul, dans cet ordre, et change dès que vous branchez ou débranchez.', 'Zaalis chooses by itself, in this order, and switches as soon as you plug or unplug.')), rows);
+    }
+
+    // What this Mac can build: each tool present or not, and how to get it.
     function card(mac) {
-        const box = node('article', 'mac-card'), head = node('header'), dot = node('i', 'mac-dot'); box.dataset.state = mac.presence.status; dot.setAttribute('aria-hidden', 'true');
-        head.append(dot, node('strong', '', [mac.name, mac.chip].filter(Boolean).join(' · ')), node('span', 'mac-clock', [say(mac.presence.status), mac.via].filter(Boolean).join(' · ')));
-        box.append(head, node('p', 'form-hint', [mac.macos && `macOS ${mac.macos}`, mac.xcode && `Xcode ${mac.xcode}`, mac.node && `Node ${mac.node}`, mac.rust && `Rust ${mac.rust}`, mac.freeBytes && `${window.ZaalisMacBuild.size(mac.freeBytes)} ${text('libres', 'free')}`].filter(Boolean).join(' · ')));
-        if (mac.presence.message) box.append(node('p', 'mac-problem', `${mac.presence.message} ${mac.presence.fix}`));
+        const box = node('article', 'mac-card'), head = node('header');
+        box.dataset.state = mac.presence.status;
+        head.append(node('strong', '', [mac.name, mac.chip].filter(Boolean).join(' · ')), node('span', 'mac-clock', [mac.macos && `macOS ${mac.macos}`, mac.freeBytes && `${size(mac.freeBytes)} ${text('libres', 'free')}`].filter(Boolean).join(' · ')));
+        const tools = node('ul', 'mac-tools');
+        for (const [name, value] of [['Xcode', mac.xcode], ['Node.js', mac.node], ['Rust', mac.rust]]) {
+            const item = node('li', '', value ? `${name} ${value.replace(/^cargo\s+/, '').split(' ')[0]}` : `${name} ${text('absent', 'missing')}`);
+            item.dataset.state = value ? 'ok' : 'off'; tools.append(item);
+        }
+        box.append(head, tools);
         if (mac.rosetta) box.append(node('p', 'form-hint', text('Le terminal de ce Mac passe par Rosetta : Zaalis compile quand même pour Apple Silicon.', 'This Mac’s terminal runs under Rosetta: Zaalis still builds for Apple Silicon.')));
         if (mac.missing.length) {
-            const more = node('details'), items = node('ul'); more.append(node('summary', '', text(`Outils absents sur ce Mac (${mac.missing.length})`, `Tools missing on this Mac (${mac.missing.length})`)), items);
+            const more = node('details'), items = node('ul'); more.append(node('summary', '', text(`Comment ajouter les outils manquants (${mac.missing.length})`, `How to add the missing tools (${mac.missing.length})`)), items);
             for (const item of mac.missing) items.append(node('li', '', `${item.message} ${item.fix}`));
-            box.append(more, node('p', 'form-hint', text('Installez seulement ceux dont vos projets ont besoin.', 'Install only those your projects need.')));
+            more.append(node('p', 'form-hint', text('Installez seulement ceux dont vos projets ont besoin.', 'Install only those your projects need.')));
+            box.append(more);
         }
         const line = node('div', 'mac-note-actions');
         if (!mac.selected) line.append(button(text('Utiliser ce Mac', 'Use this Mac'), () => attempt(async () => { await api(`/macs/${mac.id}/select`, 'POST'); await refresh(); })));
-        line.append(button(text('Vérifier maintenant', 'Check now'), event => attempt(async () => { event.target.disabled = true; try { await api(`/macs/${mac.id}/check`, 'POST'); } finally { await refresh(); } })), button(text('Dissocier ce Mac', 'Remove this Mac'), () => remove(mac)));
+        line.append(button(text('Dissocier ce Mac', 'Remove this Mac'), () => remove(mac)));
         box.append(line); return box;
     }
     async function remove(mac) {
@@ -52,14 +122,29 @@
         rules.append(field(text('Déclenchement', 'When to build'), when, text('Après 30 secondes sans modification, une seule fois par état du projet, et jamais sans votre accord.', 'After 30 seconds without a change, once for each state of the project, and never without your approval.')),
             field(text('Durée maximale (minutes)', 'Longest build (minutes)'), limit, text('Une compilation bloquée est arrêtée après ce délai.', 'A build that hangs is stopped after this time.')));
         if (view()?.project?.allowed) rules.append(button(text('Retirer mes accords pour ce projet', 'Withdraw my approvals for this project'), () => attempt(async () => { await api('/project/approvals?root=' + encodeURIComponent(view().project.root), 'DELETE'); await refresh(); })));
-        rules.append(node('p', 'form-hint', text('Le Mac et ce PC doivent être sur le même réseau : Wi-Fi, câble Ethernet ou réseau Thunderbolt. Un câble USB ou USB-C ordinaire entre les deux ne suffit pas.', 'The Mac and this PC must be on the same network: Wi-Fi, Ethernet cable or Thunderbolt networking. An ordinary USB or USB-C cable between them is not enough.')));
     }
     let drawn = '';
     function draw(data) {
-        const key = JSON.stringify([data.macs, data.settings, data.project?.allowed, state.language]); if (key === drawn || rules.contains(document.activeElement)) return; drawn = key;
-        list.replaceChildren(...(data.macs.length ? data.macs.map(card) : [node('p', 'mac-empty', text('Aucun Mac associé.', 'No Mac yet.'))])); drawRules(data.settings);
+        const key = JSON.stringify([data.links, data.macs, data.settings, data.project?.allowed, seen, state.language]); if (key === drawn || rules.contains(document.activeElement)) return; drawn = key;
+        drawHero(data); drawPaths(data);
+        list.replaceChildren(...data.macs.map(card)); drawRules(data.settings);
+        add.hidden = !data.macs.length && !!seen[0];
+        add.textContent = data.macs.length ? text('Associer un autre Mac', 'Add another Mac') : text('Associer un Mac', 'Add a Mac');
     }
     onChange(draw);
+
+    // While this page is on screen: a cable plugged in shows up by itself.
+    async function look() {
+        if (scanning || !pane.checkVisibility() || wizard.open) return;
+        scanning = true;
+        try {
+            const data = await refresh();
+            seen = data.macs.length ? [] : (await api('/scan')).machines.filter(item => item.sshPort || item.assistantPort);
+            draw(view());
+        } catch { /* the next turn tries again */ } finally { scanning = false; }
+    }
+    setInterval(look, 4000);
+    new IntersectionObserver(entries => { if (entries.some(entry => entry.isIntersecting)) look(); }).observe(pane);
 
     // ---- small questions ----------------------------------------------------
     function confirm_(title, message, label) {
@@ -99,7 +184,7 @@
             try {
                 const { machines } = await api('/scan');
                 const macs = machines.filter(item => item.sshPort && item.addresses.length);
-                found.replaceChildren(...(macs.length ? macs.map(item => button(`${item.name} — ${item.host}`, () => attempt(() => identify({ address: item.addresses[0], port: item.sshPort, host: item.host, name: item.name })), 'ui-button mac-found-item')) : [node('p', 'form-hint', text('Aucun Mac trouvé. Vérifiez « Session à distance » et le réseau, ou écrivez l’adresse.', 'No Mac found. Check “Remote Login” and the network, or type the address.'))]));
+                found.replaceChildren(...(macs.length ? macs.map(item => button([item.name, way(item.link, item.speed) || item.host].join(' — '), () => attempt(() => identify({ address: item.addresses[0], port: item.sshPort, host: item.host, name: item.name })), 'ui-button mac-found-item')) : [node('p', 'form-hint', text('Aucun Mac trouvé. Vérifiez « Session à distance » et le réseau, ou écrivez l’adresse.', 'No Mac found. Check “Remote Login” and the network, or type the address.'))]));
             } catch (error) { found.replaceChildren(node('p', 'mac-problem', error.message)); }
             finally { again.disabled = false; }
         }

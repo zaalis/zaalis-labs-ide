@@ -68,7 +68,8 @@ test('tunnel and mobile identities cannot acquire desktop capabilities', async (
 
     const address = probe.address();
     const models = await fetch(`http://localhost:${PORT}/api/ollama-models?url=${encodeURIComponent(`http://127.0.0.1:${address.port}`)}`, { headers: mobileHeaders });
-    assert.equal(models.status, 500);
+    // An Ollama that is not running is an ordinary answer, no longer an error.
+    assert.equal(models.status, 200);
     assert.equal(probeHits, 0, 'mobile-supplied Ollama URL must be ignored');
   } finally {
     await new Promise((resolve) => probe.close(resolve));

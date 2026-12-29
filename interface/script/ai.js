@@ -257,20 +257,25 @@ $$('.ai-tab').forEach(tab => {
         updateAttachAvailability();
 
         const lang = state.language || 'fr';
+        // One line, on an empty conversation only: it used to pile up in the
+        // history each time the tab was opened.
+        const note = message => {
+            const log = $('#agents-log');
+            log.querySelectorAll('.agents-mode-note').forEach(item => item.remove());
+            if (!message || log.querySelector('.msg-user, .msg-ai')) return;
+            addMsg(log, 'system', null, message);
+            log.lastElementChild?.classList.add('agents-mode-note');
+        };
         if (isAgentsTab && !state.agentMode) {
-            state.agentMode = true;
-
-            const checked = $$('.agent-check:checked');
-            if (checked.length < 2) {
-                addMsg($('#agents-log'), 'system', null, TRANSLATIONS[lang]['min-agents-required']);
-                state.agentMode = false;
-            } else {
-                addMsg($('#agents-log'), 'system', null, (TRANSLATIONS[lang]['mode-agents-active'] || uiText('Mode Agents activé.')) + ' ' + checked.length + ' ' + (TRANSLATIONS[lang]['active-agents'] || uiText('agents prêts.')));
-            }
+            const count = activeTeamMembers().length;
+            state.agentMode = count >= 2;
+            note(state.agentMode ? (TRANSLATIONS[lang]['mode-agents-active'] || uiText('Mode Agents activé.')) + ' ' + count + ' ' + (TRANSLATIONS[lang]['active-agents'] || uiText('agents prêts.'))
+                : TRANSLATIONS[lang]['min-agents-required']);
         } else if (!isAgentsTab && state.agentMode) {
             state.agentMode = false;
-            addMsg($('#agents-log'), 'system', null, TRANSLATIONS[lang]['mode-agents-inactive'] || uiText('Mode Agents desactive.'));
-            $$('.agent-card').forEach(c => {
+            note('');
+            // The team goes on working while the other tab is shown.
+            if (!agentTaskRunning) $$('.agent-card').forEach(c => {
                 c.classList.remove('working');
                 const badge = c.querySelector('.agent-badge');
                 badge.textContent = TRANSLATIONS[lang]['status-idle'] || uiText('Inactif');

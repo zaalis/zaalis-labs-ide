@@ -30,7 +30,7 @@ const workspaceTokens = new Map();
 const COMPUTER_STOP_SECRET = (process.platform === 'darwin' && process.env.ZAALIS_COMPUTER_BRIDGE_SECRET) || crypto.randomBytes(32).toString('hex');
 const desktopOptions = process.platform === 'darwin'
   ? { bridgeUrl: process.env.ZAALIS_COMPUTER_BRIDGE_URL || '', bridgeSecret: COMPUTER_STOP_SECRET }
-  : { actionHandler: process.platform === 'linux' ? require('../../runtime/linux-computer-control').createLinuxComputerAction({ port: PORT, secret: COMPUTER_STOP_SECRET }) : createWindowsComputerAction({ port: PORT, secret: COMPUTER_STOP_SECRET }) };
+  : { actionHandler: process.platform === 'linux' ? require('../../runtime/linux-computer-control').createLinuxComputerAction({ port: PORT, secret: COMPUTER_STOP_SECRET }) : createWindowsComputerAction({ port: PORT, secret: COMPUTER_STOP_SECRET }), findsElements: process.platform === 'win32' };
 const automationManager = new AutomationManager(desktopOptions);
 const computerRuns = new Map();
 const terminalManager = new TerminalManager();

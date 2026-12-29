@@ -17,7 +17,23 @@ const SETTINGS = JSON.stringify({
   permissions: { allow: [], ask: [], deny: ['command', 'unsandboxed', 'read_file', 'write_file', 'read_url', 'execute_url', 'download_url', 'mcp'].map(action => action + '(*)') },
 });
 const active = new Set();
-let snapshot = null, pending = null, job = null, completions = 0, fallbackNote = null;
+let snapshot = null, pending = null, queued = null, job = null, completions = 0, fallbackNote = null;
+// The last connected state, kept between two launches (see claude-code.js).
+let stateFile = '', unsureSince = 0;
+const UNSURE_GRACE_MS = 2 * 60 * 1000;
+
+function configure({ file } = {}) {
+  stateFile = file || '';
+  try {
+    const saved = JSON.parse(fs.readFileSync(stateFile, 'utf8')).status;
+    if (saved?.ready && Array.isArray(saved.models) && !snapshot) snapshot = { ...saved, bin: '', at: 0, assumed: true };
+  } catch { /* first start */ }
+}
+function persist(state) {
+  if (!stateFile) return;
+  const { bin, at, account, ...kept } = state.ready ? state : {};
+  try { fs.writeFileSync(stateFile, JSON.stringify({ status: state.ready ? kept : null })); } catch { /* read-only data folder */ }
+}
 
 function findBinary() {
   const win = process.platform === 'win32';
@@ -64,7 +80,7 @@ function launch(bin, args, { timeout = 20000, input, signal } = {}) {
     clearTimeout(timer);
     signal?.removeEventListener('abort', stop);
     active.delete(child);
-    resolve({ ok: !spawnError && code === 0, stderr });
+    resolve({ ok: !spawnError && code === 0, code: spawnError ? null : code, stderr });
   }));
   child.stdin.on('error', () => {});
   child.stdin.end(input);
@@ -164,16 +180,18 @@ async function readStatus() {
   if (!bin) return state;
   const version = (await run(bin, ['--version'])).stdout.match(/\b\d+\.\d+\.\d+\b/)?.[0];
   state.version = version || '';
-  if (!version || compareVersions(version, MIN_VERSION) < 0) return { ...state, reason: 'update' };
+  // No version at all: too slow, or being replaced by its own update.
+  if (!version) return { ...state, reason: 'update', unsure: true };
+  if ( compareVersions(version, MIN_VERSION) < 0) return { ...state, reason: 'update' };
   const auth = await run(bin, ['login', '--status']);
-  if (!auth.ok) return { ...state, reason: 'login' };
+  if (!auth.ok) return { ...state, reason: 'login', unsure: auth.code === null };
   const account = (auth.stdout.match(/signed in as\s+(\S+@\S+?)(?:\s|\.?$|\s*\()/i) || [])[1] || '';
   const [models, quota] = await Promise.all([
     run(bin, ['--settings', SETTINGS, 'models'], { timeout: 45000 }),
     readQuota(bin),
   ]);
   const catalog = models.ok ? groupModels(parseModels(models.stdout)) : [];
-  return { ...state, ready: catalog.length > 0, loggedIn: true, account, reason: catalog.length ? '' : 'models',
+  return { ...state, ready: catalog.length > 0, loggedIn: true, account, unsure: !catalog.length, reason: catalog.length ? '' : 'models',
     models: catalog, quota, quotaAvailable: quota.length > 0 };
 }
 
@@ -186,14 +204,34 @@ function refreshQuota() {
   }).catch(() => {});
 }
 
+// A slow or half-updated program does not disconnect an account that worked a
+// moment ago: the known state stands in for it, for two minutes at most.
+function settle(result, force) {
+  // An explicit check tells the truth about a program that was removed.
+  if ((result.unsure || (!result.installed && !force)) && snapshot?.ready) {
+    unsureSince ||= Date.now();
+    if (Date.now() - unsureSince < UNSURE_GRACE_MS) return { ...snapshot, bin: result.bin || snapshot.bin, assumed: true, at: Date.now() - 27000 };
+  } else unsureSince = 0;
+  const { unsure, ...state } = result;
+  if (!unsure) persist(state);
+  return { ...state, at: Date.now() };
+}
 function status({ force = false } = {}) {
-  if (pending) return pending;
+  if (pending) {
+    if (!force) return pending;
+    // That read began before this request: its answer may be out of date.
+    queued ||= pending.catch(() => {}).then(() => { queued = null; return status({ force }); });
+    return queued;
+  }
   if (!force && snapshot && Date.now() - snapshot.at < 30000) return Promise.resolve(snapshot);
-  pending = readStatus().then(result => (snapshot = { ...result, at: Date.now() })).finally(() => { pending = null; });
+  pending = readStatus().then(result => (snapshot = settle(result, force))).finally(() => { pending = null; });
   return pending;
 }
+// True while the interface should ask again: nothing is known for sure yet.
+function checking() { return !snapshot || !!snapshot.assumed; }
 
 function publicStatus() {
+  if (!snapshot || Date.now() - snapshot.at > 5 * 60 * 1000) status().catch(() => {});
   const { bin, at, ...visible } = snapshot || {};
   return { ...visible, installHint: INSTALL_HINT, canAutoInstall: process.platform === 'win32' };
 }
@@ -261,7 +299,11 @@ function start(action) {
         current.state = 'error';
       }
     } finally {
-      snapshot = null;
+      // An update keeps the account shown while the new version is read; after a
+      // sign-out nothing of it may stay.
+      if (action !== 'update' || !snapshot?.ready) { snapshot = null; unsureSince = 0; }
+      else snapshot.at = 0;
+      if (action === 'logout' && current.state === 'done') persist({});
     }
   });
   return publicJob();
@@ -285,7 +327,8 @@ async function* streamCompletion(body, { signal } = {}) {
   if (job?.state === 'running') throw failure(409, 'Une action Antigravity est en cours.');
   // A known-good catalog is reused: re-reading it costs seconds on every answer.
   const state = snapshot?.ready ? snapshot : await status();
-  if (!state.ready) throw failure(503, 'Vérifiez la connexion Antigravity dans Paramètres › Clés et abonnements.');
+  const bin = state.bin || findBinary();
+  if (!state.ready || !bin) throw failure(503, 'Vérifiez la connexion Antigravity dans Paramètres › Clés et abonnements.');
   const target = resolveModel(state.models, model, body.reasoning_effort);
   if (!target) throw failure(400, 'Ce modèle ne figure pas dans le catalogue Antigravity.');
   if (completions >= 3) throw failure(429, 'Antigravity traite déjà trois demandes.');
@@ -295,7 +338,7 @@ async function* streamCompletion(body, { signal } = {}) {
   const args = ['--settings', SETTINGS, '--disable-slash-commands', '--model', target,
     '--input-format', 'stream-json', '--output-format', 'stream-json', '--print-timeout', '14m'];
   const input = JSON.stringify({ event: 'user', message: { content: prompt } }) + '\n';
-  const proc = launch(state.bin, args, { input, signal, timeout: 15 * 60 * 1000 });
+  const proc = launch(bin, args, { input, signal, timeout: 15 * 60 * 1000 });
   completions++;
   const lines = readline.createInterface({ input: proc.child.stdout, crlfDelay: Infinity });
   let result, streamed = false;
@@ -390,7 +433,7 @@ async function diagnose() {
 }
 
 module.exports = {
-  status, publicStatus, publicJob, start, cancel, streamCompletion, diagnose, parseModels, parseQuota, groupModels, resolveModel,
+  configure, checking, status, publicStatus, publicJob, start, cancel, streamCompletion, diagnose, parseModels, parseQuota, groupModels, resolveModel,
   noteFallback: note => { fallbackNote = note; },
   lastFallbackNote: () => fallbackNote,
   collect: (body, options) => collect(body, options, streamCompletion),

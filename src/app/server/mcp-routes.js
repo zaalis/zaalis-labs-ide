@@ -113,6 +113,7 @@ async function withMcpSkill(server) {
 // Opale is a separate application, linked by default: when it is present and
 // running, the agent gets its vault unless the user switched the link off.
 const opaleLinked = (user) => !(user && user.opale && user.opale.connected === false);
+const opaleReadOnly = (user) => !!(user && user.opale && user.opale.readOnly === true);
 
 // Servers handed to the agent runtime for one run. Opale is resolved live from
 // its instance file: neither its port nor its token is stored here, so the
@@ -120,7 +121,7 @@ const opaleLinked = (user) => !(user && user.opale && user.opale.connected === f
 async function agentMcpServersFor(user) {
   let servers = await Promise.all((await runnableMcpServersFor(user)).map(withMcpSkill));
   const builtIn = await Promise.all([
-    opaleLinked(user) ? opale.mcpServer().catch(() => null) : null,
+    opaleLinked(user) ? opale.mcpServer({ readOnly: opaleReadOnly(user) }).catch(() => null) : null,
     ...Object.keys(dccServers).map((id) => {
       if (!dccLinked(user, id)) return null;
       const readOnly = dccReadOnly(user, id);
@@ -249,5 +250,5 @@ app.put('/api/mcp', (req, res) => {
 });
 
 module.exports = {
-  agentMcpServersFor, opaleLinked, resolveMcpPrompt,
+  agentMcpServersFor, opaleLinked, opaleReadOnly, resolveMcpPrompt,
 };

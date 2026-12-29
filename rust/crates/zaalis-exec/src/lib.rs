@@ -19,17 +19,20 @@ use tokio_util::sync::CancellationToken;
 use zaalis_core::{Result, ZaalisError};
 
 mod capture;
+mod wait;
 mod pty;
 mod sandbox;
 use capture::Captured;
 pub use pty::{PtyInfo, PtyPoll, PtyRuntime, PtyStarted};
+pub use wait::{ProcessWait, WaitOptions, WaitReason};
 pub use sandbox::{SandboxCapabilities, SandboxLevel, SandboxPolicy};
 
 #[cfg(windows)]
 use process_wrap::tokio::JobObject;
 #[cfg(unix)]
 use process_wrap::tokio::ProcessGroup;
-use process_wrap::tokio::{ChildWrapper, CommandWrap, KillOnDrop};
+pub use process_wrap::tokio::ChildWrapper;
+use process_wrap::tokio::{CommandWrap, KillOnDrop};
 
 const DEFAULT_TIMEOUT: Duration = Duration::from_secs(120);
 const MAX_TIMEOUT: Duration = Duration::from_secs(60 * 60);
@@ -480,6 +483,12 @@ fn spawn_shell(
     for (name, value) in proxy_environment {
         process.env(name, value);
     }
+    spawn_contained(process)
+}
+
+/// Start a program with everything it will start itself: all of it goes when
+/// the handle is dropped, and, on Windows, when the core is killed.
+pub fn spawn_contained(process: Command) -> Result<Box<dyn ChildWrapper>> {
     let mut wrapped = CommandWrap::from(process);
     wrapped.wrap(KillOnDrop);
     #[cfg(windows)]
@@ -505,7 +514,7 @@ fn uses_github_tools(command: &str) -> bool {
 /// Without it `git commit` has no author, `cargo` no home and `gh` no login.
 /// API keys of the IDE itself are never copied; the connected GitHub account
 /// is, for git and gh commands only, so they work like in the user's terminal.
-pub(crate) fn development_environment(
+pub fn development_environment(
     command: Option<&str>,
 ) -> Vec<(std::ffi::OsString, std::ffi::OsString)> {
     #[cfg(windows)]

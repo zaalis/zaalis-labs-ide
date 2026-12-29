@@ -1703,7 +1703,7 @@ async fn open_todos_relaunch_at_most_twice_in_a_row() {
 
 #[test]
 fn only_a_short_unfinished_announcement_counts_as_pending() {
-    use crate::runner::announces_pending_action as pending;
+    use crate::nudges::announces_pending_action as pending;
     assert!(pending("Je vais analyser le projet.\n\nCommençons par lister le contenu du dossier principal."));
     assert!(pending("Let me read the configuration first."));
     assert!(!pending("Le projet contient un serveur Express et une interface web."));

@@ -12,7 +12,8 @@ function applyModelColor() {
 // Short provider name for message labels: "Codex (OpenAI)" -> "Codex",
 // "Qwen Cloud (Alibaba)" -> "Qwen Cloud".
 function providerShortLabel(option) {
-    const text = option ? String(option.textContent || '') : '';
+    // Without the state shown in the list (« · vérification… »).
+    const text = option ? String(option.textContent || '').split(' · ')[0] : '';
     if (option && String(option.value || '').startsWith('compat:')) return text.replace(/\s*\(.*\)\s*$/, '') || text;
     return text.split(' ')[0];
 }
@@ -99,10 +100,18 @@ function submodelLabelFor(model, s) {
     if (model === 'local') return /^hf\.co\//i.test(s) ? prettyModelLabel(s) : s;
     return modelLabel(s);
 }
+// The model saved from the last session, while its provider's list is still
+// loading: selected as soon as it appears, dropped when the user picks another.
+let wantedSubmodel = null;
 function updateSubmodelDropdown() {
     const model = modelSelect.value;
     const subs = submodelsFor(model);
-    const previous = submodelSelect.value || state.config.aiSubmodel;
+    let previous = submodelSelect.value || state.config.aiSubmodel;
+    if (wantedSubmodel?.model === model && subs.includes(wantedSubmodel.submodel)) {
+        previous = state.config.aiSubmodel = wantedSubmodel.submodel;
+        wantedSubmodel = null;
+        saveState();
+    }
     submodelSelect.innerHTML = '';
     subs.forEach(s => {
         const opt = document.createElement('option');
@@ -123,7 +132,15 @@ function updateSubmodelDropdown() {
     const subscription = ['compat:chatgpt', 'compat:claude-code', 'compat:antigravity'].includes(model);
     submodelSelect.dataset.allowCustom = compat && !subscription ? '1' : '';
     if (compat) {
-        if (!subs.length) {
+        const kept = wantedSubmodel?.model === model ? wantedSubmodel.submodel : previous === state.config.aiSubmodel && state.config.aiModel === model ? previous : '';
+        if (!subs.length && subscription && kept) {
+            // The list is not read yet: the last model used is still the one sent.
+            const option = document.createElement('option');
+            option.value = kept;
+            option.textContent = submodelLabelFor(model, kept);
+            submodelSelect.appendChild(option);
+            submodelSelect.value = kept;
+        } else if (!subs.length) {
             const option = document.createElement('option');
             option.value = '';
             option.textContent = subscription
@@ -198,20 +215,22 @@ function maybeWarnSmallLocalModel() {
     showToast(accurateTitle, tmpl.replace('{model}', pretty), { icon: '⚠️', duration: 9000 });
 }
 
-modelSelect.addEventListener('change', () => {
-    state.config.aiModel = modelSelect.value;
-    updateSubmodelDropdown();
-    
-    // Auto-select the newest submodel for the newly chosen provider
+// `restored`: the saved choice put back at launch. It must survive a provider
+// or a model list that is not known yet.
+function applyModelChoice(restored = null) {
     const model = modelSelect.value;
+    wantedSubmodel = null;
+    updateSubmodelDropdown();
     const subs = submodelsFor(model);
-    if (subs.length) {
-        submodelSelect.value = subs[0]; // Newest model is first in the list
-    }
-    
-    state.config.aiSubmodel = submodelSelect.value;
-    saveState();
-    
+    const kept = restored && restored.model === model && restored.submodel;
+    if (kept && subs.includes(kept)) submodelSelect.value = kept;
+    else if (subs.length) submodelSelect.value = subs[0]; // Newest model is first in the list
+    if (!restored) {
+        state.config.aiModel = model;
+        state.config.aiSubmodel = submodelSelect.value;
+        saveState();
+    } else if (restored.submodel && submodelSelect.value !== kept) wantedSubmodel = restored;
+
     createCustomSelect('ai-submodel');
     
     checkReasoningCompatibility();
@@ -219,8 +238,12 @@ modelSelect.addEventListener('change', () => {
     applyModelColor();
     updateTokenMeter();
     maybeWarnSmallLocalModel();
-});
+}
+modelSelect.addEventListener('change', () => applyModelChoice());
 submodelSelect.addEventListener('change', () => {
+    wantedSubmodel = null;
+    // The user may choose a model while the list shows a stand-in provider.
+    state.config.aiModel = modelSelect.value;
     state.config.aiSubmodel = submodelSelect.value;
     rememberCompatModel(modelSelect.value, submodelSelect.value);
     saveState();
@@ -320,14 +343,20 @@ function showMovedProjectPathModal(path) {
     const message = $('#project-path-moved-message');
     const update = $('#update-moved-project-btn');
     const remove = $('#delete-moved-project-btn');
-    if (title) title.textContent = lang === 'en' ? 'Project path changed' : 'Chemin du projet modifie';
+    const later = $('#later-moved-project-btn');
+    if (title) title.textContent = lang === 'en' ? 'Project folder not found' : 'Dossier du projet introuvable';
     if (message) message.textContent = lang === 'en'
-        ? `The folder "${path}" can no longer be found. Update the saved path or remove this project from the recent list.`
-        : `Le dossier "${path}" est introuvable. Mettez a jour son chemin en choisissant le nouvel emplacement, ou retirez ce projet de la liste recente.`;
-    if (update) update.textContent = lang === 'en' ? 'Update path' : 'Mettre a jour le chemin';
-    if (remove) remove.textContent = lang === 'en' ? 'Remove project' : 'Supprimer le projet';
+        ? `The folder "${path}" can no longer be found: moved, renamed, or on a drive that is not plugged in. Choose its new location, or remove it from the recent list (no file is deleted).`
+        : `Le dossier « ${path} » est introuvable : déplacé, renommé, ou sur un disque qui n’est pas branché. Choisissez son nouvel emplacement, ou retirez-le de la liste récente (aucun fichier n’est supprimé).`;
+    if (update) update.textContent = lang === 'en' ? 'Choose the folder' : 'Choisir le dossier';
+    if (remove) remove.textContent = lang === 'en' ? 'Remove from the list' : 'Retirer de la liste';
+    if (later) later.textContent = lang === 'en' ? 'Later' : 'Plus tard';
     $('#project-path-moved-modal').classList.add('active');
+    later?.focus();
 }
+for (const id of ['#close-moved-project-btn', '#later-moved-project-btn']) $(id)?.addEventListener('click', () => closeMovedProjectPathModal());
+$('#project-path-moved-modal')?.addEventListener('click', e => { if (e.target.id === 'project-path-moved-modal') closeMovedProjectPathModal(); });
+$('#project-path-moved-modal')?.addEventListener('keydown', e => { if (e.key === 'Escape') closeMovedProjectPathModal(); });
 function closeMovedProjectPathModal() {
     $('#project-path-moved-modal').classList.remove('active');
     movedProjectPath = null;
@@ -563,7 +592,21 @@ async function openProject(rootPath, isNew, options = {}) {
     rootPath = String(rootPath || '').trim();
     if (!rootPath) return false;
     if (!options.skipPathValidation) {
-        const status = await projectPathStatus(rootPath);
+        let status = await projectPathStatus(rootPath);
+        // Busy for a moment (server restarting, disk waking up): ask once more.
+        if (status === 'unavailable') {
+            await new Promise(resolve => setTimeout(resolve, 1200));
+            status = await projectPathStatus(rootPath);
+        }
+        if (status === 'missing' && options.atLaunch) {
+            // Nothing blocks the launch: the IDE opens without a project, and
+            // the folder stays in the recent list.
+            if (normalizeProjectPath(state.projectRoot) === normalizeProjectPath(rootPath)) clearProject({ preserveConversation: true });
+            showToast(state.language === 'en' ? 'Project folder not found' : 'Dossier du projet introuvable',
+                state.language === 'en' ? `“${rootPath}” was not found: the IDE opened without a project. It stays in the recent projects.`
+                    : `« ${rootPath} » est introuvable : l’IDE s’est ouvert sans projet. Il reste dans les projets récents.`, { icon: '!', duration: 12000 });
+            return false;
+        }
         if (status === 'missing') {
             showMovedProjectPathModal(rootPath);
             return false;
@@ -571,7 +614,7 @@ async function openProject(rootPath, isNew, options = {}) {
         if (status === 'unavailable') {
             const lang = state.language || 'fr';
             showToast(lang === 'en' ? 'Project unavailable' : 'Projet indisponible',
-                lang === 'en' ? 'The folder could not be checked. Please try again.' : 'Le dossier n a pas pu etre verifie. Reessayez.',
+                lang === 'en' ? 'The folder could not be checked. Please try again.' : 'Le dossier n’a pas pu être vérifié. Réessayez.',
                 { icon: '!' });
             return false;
         }

@@ -17,6 +17,9 @@
         ready: ['Connecté', 'Connected'], absent: ['Absent', 'Away'], blocked: ['Bloqué', 'Blocked'], unknown: ['Recherche…', 'Looking…'], none: ['Non associé', 'Not associated']
     };
     const say = key => (STATES[key] ? text(...STATES[key]) : key);
+    // The link to the Mac, in words: « Câble USB-C · 20 Gbit/s ».
+    const LINKS = { cable: ['Câble USB-C / Thunderbolt', 'USB-C / Thunderbolt cable'], ethernet: ['Câble Ethernet', 'Ethernet cable'], wifi: ['Wi-Fi', 'Wi-Fi'] };
+    const way = (kind, speed) => (LINKS[kind] ? [text(...LINKS[kind]), kind === 'wifi' ? '' : String(speed || '').replace('bps', 'bit/s')].filter(Boolean).join(' · ') : '');
 
     async function api(url, method = 'GET', body) {
         const response = await fetch('/api/mac-build' + url, { method, headers: body ? { 'Content-Type': 'application/json' } : {}, body: body ? JSON.stringify(body) : undefined });
@@ -143,7 +146,7 @@
                 : [['', current.choice === 'custom' ? text('Commande personnalisée', 'Custom command') : text('Aucune cible', 'No target')]], current.choices.length ? current.choice : '');
         }
         if (!state_.open) return;
-        title.textContent = [...macTitle(own), own.via].filter(Boolean).join(' · ');
+        title.textContent = [...macTitle(own), way(own.via)].filter(Boolean).join(' · ');
         panel.dataset.state = busy ? busy.state : run ? run.state : own.presence.status;
         const parts = [node('i', 'mac-dot'), node('strong', '', busy || run ? `${say((busy || run).state)}${run.label ? ' — ' + run.label : ''}` : say(own.presence.status))];
         parts[0].setAttribute('aria-hidden', 'true');
@@ -290,5 +293,5 @@
     window.ZaalisCommands?.register('mac-panel', text('Mac de compilation', 'Build Mac'), () => (mac() ? show() : openSettings()));
     document.addEventListener('zaalis-language-changed', () => { for (const item of [macs, targets, actions, notes, extra]) item.dataset.key = ''; go.dataset.label = ''; if (view()) draw(); });
 
-    window.ZaalisMacBuild = { api, refresh, view, say, explain, attempt, own, show, hide, build, onChange: listener => { listeners.add(listener); return () => listeners.delete(listener); }, svg, size };
+    window.ZaalisMacBuild = { api, refresh, view, say, explain, attempt, own, show, hide, build, way, onChange: listener => { listeners.add(listener); return () => listeners.delete(listener); }, svg, size };
 })();

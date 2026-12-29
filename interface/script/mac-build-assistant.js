@@ -3,7 +3,7 @@
 (() => {
     'use strict';
     const { node, button, text } = window.ZaalisUI;
-    const { api, attempt } = window.ZaalisMacBuild;
+    const { api, attempt, way } = window.ZaalisMacBuild;
     const { pages, page, manual, done, field, onLeave } = window.ZaalisMacAssociation;
     // What macOS says to an app that is not signed by a paid Apple account.
     const OPENING = {
@@ -56,7 +56,7 @@
             for (const item of scan.machines) if (item.assistantPort && item.addresses.length) macs.set(item.host, item);
             const key = [...macs.keys()].join(); if (!found.childElementCount || found.dataset.key !== key) {
                 found.dataset.key = key;
-                found.replaceChildren(...(macs.size ? [...macs.values()].map(item => button(`${item.name} — ${item.host}`, () => pair(item), 'ui-button mac-found-item')) : [node('p', 'form-hint', text('Votre Mac apparaîtra ici dès que l’assistant sera ouvert.', 'Your Mac appears here once the assistant is open.'))]));
+                found.replaceChildren(...(macs.size ? [...macs.values()].map(item => button([item.name, way(item.link, item.speed) || item.host].join(' — '), () => pair(item), 'ui-button mac-found-item')) : [node('p', 'form-hint', text('Votre Mac apparaîtra ici dès que l’assistant sera ouvert.', 'Your Mac appears here once the assistant is open.'))]));
             }
             await new Promise(resolve => setTimeout(resolve, 1500));
         }

@@ -154,7 +154,7 @@ const CONTEXT_WINDOWS = {
         'claude-fable-5': 1000000,
         'claude-opus-4-8': 1000000,
         'claude-sonnet-5': 1000000,
-        'claude-haiku-4-5': 200000,
+        'claude-opus-4-6': 1000000, 'claude-sonnet-4-6': 1000000, 'claude-opus-4-7': 1000000, 'claude-haiku-4-5': 200000,
         _default: 200000
     },
     gemini: {
@@ -214,17 +214,19 @@ const CONTEXT_WINDOWS = {
     }
 };
 function contextWindow(model, submodel) {
-    const m = CONTEXT_WINDOWS[model] || {};
+    const family = ({ 'compat:claude-code': 'claude', 'compat:chatgpt': 'codex', 'compat:xai-sub': 'grok' })[model] || model;
+    const m = CONTEXT_WINDOWS[family] || {};
     if (model === 'gguf') return clampGgufCtx(state.config && state.config.ggufCtx);
     // The server catalog is the reference; this table only covers startup.
     const caps = window.ZaalisWorkspace?.getCapabilities?.(model, submodel);
     if (caps && Number(caps.contextWindow) > 0) return Number(caps.contextWindow);
     const s = (submodel || '').toLowerCase().trim();
-    if (m[s]) return m[s];
+    if (model === 'compat:claude-code' && s.endsWith('[1m]')) return 1000000;
+    if (Object.hasOwn(m, s)) return m[s];
     // Sort keys by length descending to match longest exact substring/prefix first (e.g. gpt-5.5 before gpt-5)
     const keys = Object.keys(m).filter(k => k !== '_default').sort((a, b) => b.length - a.length);
     for (const k of keys) {
-        if (s.includes(k) || k.includes(s)) return m[k];
+        if (s.startsWith(k + '-') || s === k + '[1m]') return m[k];
     }
     return m._default || 128000;
 }

@@ -25,7 +25,7 @@ function agentRoot(body, user, fallbackRoot, conversation) {
   const resolved = path.resolve(candidate);
   let available = false;
   try { available = fs.statSync(resolved).isDirectory(); } catch { /* missing or unreadable: skipped */ }
-  if (!available) throw Object.assign(new Error('Dossier de projet indisponible. Rouvrez le projet dans la navigation.'), { status: 400 });
+  if (!available) throw Object.assign(new Error(`Dossier de projet indisponible : « ${resolved} » est introuvable (déplacé, renommé ou disque débranché). Rouvrez le projet dans la navigation, ou démarrez une conversation sans projet.`), { status: 400 });
   return resolved;
 }
 

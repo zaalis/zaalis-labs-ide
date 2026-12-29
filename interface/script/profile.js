@@ -178,7 +178,7 @@ function openSavedProject() {
         history.replaceState(null, '', '/?surface=editor');
         return applyEditorRequest(query);
     }
-    if (state.projectRoot) return openProject(state.projectRoot, false, { preserveConversation: true });
+    if (state.projectRoot) return openProject(state.projectRoot, false, { preserveConversation: true, atLaunch: true });
 }
 
 async function applyEditorRequest(query) {
@@ -206,14 +206,18 @@ let authenticatedInit = null;
 function initializeAuthenticatedApp(data) {
     if (authenticatedInit) return authenticatedInit;
     authenticatedInit = (async () => {
-        showApp(data.email);
-        applyServerProfile(data.profile);
-        await Promise.allSettled([
-            loadPermissionPreference(), loadSharedHardwareConfig(),
-            loadUserChats(), loadCompatProviders()
+        // One failing step is reported and the next ones still run: the account
+        // is signed in, so an error here must not end on the login screen.
+        const step = async (name, run) => {
+            try { return await run(); } catch (error) { window.ZaalisReportError?.(`start_${name}`, error); }
+        };
+        await step('app', () => showApp(data.email));
+        await step('profile', () => applyServerProfile(data.profile));
+        await Promise.all([
+            step('permissions', () => loadPermissionPreference()), step('hardware', () => loadSharedHardwareConfig()),
+            step('chats', () => loadUserChats()), step('providers', () => loadCompatProviders())
         ]);
-        migrateRetiredModelState();
-        restoreConfiguredModelSelection();
+        await step('models', () => { migrateRetiredModelState(); restoreConfiguredModelSelection(); });
         window.ZaalisWorkspace?.refreshCapabilities(true);
         // Session resume: the last project, then (once it is open) conversations, files and tab.
         window.ZaalisSession?.prepare();
@@ -317,19 +321,26 @@ function setupAuth() {
     });
 }
 
-async function checkAuthAndInit() {
-    try {
-        const res = await fetch('/api/auth/me');
-        const data = await res.json();
-        if (data && data.authenticated) {
-            await initializeAuthenticatedApp(data);
-            return true;
-        } else {
-            showAuthOverlay();
-        }
-    } catch {
-        showAuthOverlay();
+// The local server may still be starting, or restarting after a stop: that is
+// not a signed-out account, so ask again for a while before the login screen.
+async function readSession(tries = 25) {
+    for (let attempt = 1; ; attempt += 1) {
+        try {
+            const res = await fetch('/api/auth/me', { signal: AbortSignal.timeout(5000) });
+            if (res.ok) return await res.json();
+        } catch { /* not answering yet */ }
+        if (attempt >= tries) return null;
+        await new Promise(resolve => setTimeout(resolve, Math.min(200 * attempt, 1000)));
     }
+}
+async function checkAuthAndInit() {
+    const data = await readSession();
+    if (data && data.authenticated) {
+        await initializeAuthenticatedApp(data);
+        return true;
+    }
+    showAuthOverlay();
+    if (!data) showAuthError(uiText('Le serveur local de zaalis ne répond pas. Fermez puis relancez l’IDE.'));
     return false;
 }
 

@@ -49,7 +49,7 @@ function safeSavedHTML(html) {
         for (const attr of [...node.attributes]) {
             const name = attr.name.toLowerCase();
             if (name.startsWith('on') || name === 'style' || name === 'srcdoc' ||
-                ((name === 'href' || name === 'src') && !/^(https?:\/\/|data:image\/(?:png|jpeg|gif|webp);base64,)/i.test(attr.value))) node.removeAttribute(attr.name);
+                ((name === 'href' || name === 'src') && !/^(https?:\/\/|\/api\/favicon\?domain=|data:image\/(?:png|jpeg|gif|webp);base64,)/i.test(attr.value))) node.removeAttribute(attr.name);
         }
     });
     return template.innerHTML;

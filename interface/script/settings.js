@@ -229,15 +229,48 @@ async function loadCompatProviders() {
         }
         window.refreshAgentCatalog?.();
     }).catch(() => {});
+    await refreshCompatProviders();
+}
+// The subscriptions run by an official program (Claude Code, Antigravity) are
+// checked in the background: ask again until their state is known, then from
+// time to time when the window comes back.
+let compatRetry = null, compatTries = 0, compatReadAt = 0;
+async function refreshCompatProviders() {
+    clearTimeout(compatRetry);
+    let checking = true;
     try {
-        const response = await fetch('/api/compat/providers');
-        if (!response.ok) return;
-        window.compatProviders = (await response.json()).providers || [];
-    } catch { return; }
+        const response = await fetch('/api/compat/providers', { signal: AbortSignal.timeout(10000) });
+        if (response.status === 401) return;
+        if (response.ok) {
+            const data = await response.json();
+            checking = !!data.checking;
+            compatReadAt = Date.now();
+            applyCompatProviders(data.providers || []);
+        }
+    } catch { /* the server is busy: asked again below */ }
+    if (!checking) { compatTries = 0; return; }
+    compatTries += 1;
+    if (compatTries <= 40) compatRetry = setTimeout(refreshCompatProviders, compatTries < 10 ? 1500 : 5000);
+}
+function applyCompatProviders(providers) {
+    // Same answer: leave the lists, and the fields being typed in, alone.
+    if (JSON.stringify(providers) === JSON.stringify(window.compatProviders)) return;
+    window.compatProviders = providers;
     renderCompatModelOptions();
     window.refreshAgentCatalog?.();
+    // A refresh behind the scenes must not empty a key being typed.
+    const fields = $('#compat-key-fields');
+    const typed = [...(fields?.querySelectorAll('input,textarea') || [])].filter(field => field.id && field.value).map(field => [field.id, field.value]);
+    const focused = fields?.contains(document.activeElement) ? document.activeElement.id : '';
     renderCompatKeyFields();
+    for (const [id, value] of typed) { const field = document.getElementById(id); if (field && !field.value) field.value = value; }
+    if (focused) document.getElementById(focused)?.focus();
 }
+window.addEventListener('focus', () => {
+    if (!compatReadAt || Date.now() - compatReadAt < 60000) return;
+    compatTries = 0;
+    refreshCompatProviders();
+});
 // Only configured providers appear in the model list; the others stay one
 // click away in Settings, so the list remains short and readable.
 function renderCompatModelOptions() {
@@ -259,20 +292,24 @@ function renderCompatModelOptions() {
     const add = group.querySelector('option[data-action="add"]');
     group.querySelectorAll('option[value^="compat:"]').forEach(option => option.remove());
     subscriptions.querySelectorAll('option[value^="compat:"]').forEach(option => option.remove());
-    window.compatProviders.filter(provider => provider.configured).forEach(provider => {
+    // The subscription in use stays in the list while its program is checked, or
+    // when it needs a new sign-in: another provider never takes its place silently.
+    const listed = provider => provider.configured
+        || (`compat:${provider.id}` === wanted && (provider.claudeCode?.enabled || provider.antigravity?.enabled));
+    window.compatProviders.filter(listed).forEach(provider => {
         const option = document.createElement('option');
         option.value = `compat:${provider.id}`;
-        option.textContent = provider.label;
+        const cli = provider.claudeCode || provider.antigravity;
+        option.textContent = provider.configured ? provider.label
+            : `${provider.label} · ${cli?.checking ? uiText('vérification…') : uiText('à reconnecter')}`;
         option.title = `${provider.label} — ${provider.baseUrl}`;
         if (provider.oauth || provider.subscription) subscriptions.insertBefore(option, subscriptions.querySelector('option[data-action="subscription"]'));
         else group.insertBefore(option, add);
     });
     if (String(wanted || '').startsWith('compat:') && select.value !== wanted
         && Array.from(select.options).some(option => option.value === wanted)) {
-        const submodel = state.config.aiSubmodel;
         select.value = wanted;
-        updateSubmodelDropdown();
-        if (submodel && Array.from(submodelSelect.options).some(option => option.value === submodel)) submodelSelect.value = submodel;
+        applyModelChoice({ model: wanted, submodel: state.config.aiSubmodel || '' });
         window.ZaalisWorkspace?.refreshCapabilities(true);
     }
 }

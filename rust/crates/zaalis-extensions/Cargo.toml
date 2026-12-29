@@ -11,6 +11,8 @@ zaalis-fs.workspace = true
 zaalis-guard.workspace = true
 zaalis-tools.workspace = true
 zaalis-store.workspace = true
+zaalis-exec.workspace = true
+zaalis-secrets.workspace = true
 async-trait.workspace = true
 serde.workspace = true
 serde_json.workspace = true
@@ -20,10 +22,12 @@ tokio-util.workspace = true
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "stream"] }
 url = "2"
 dunce.workspace = true
+base64.workspace = true
 regex = "1"
 
 [dev-dependencies]
 tempfile = "3"
+zaalis-protocol.workspace = true
 
 [lints]
 workspace = true

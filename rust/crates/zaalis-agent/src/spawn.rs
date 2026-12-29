@@ -232,6 +232,10 @@ async fn run_child(
     let mut pending_files = Vec::new();
     let mut pending_patch = String::new();
     let mut workspace = workspace;
+    if let Some(root) = workspace.as_ref().and_then(crate::integrate::isolated_root) {
+        // Its language servers would keep the copy from being removed.
+        session.tools.release_workspace(root).await;
+    }
     if let Some(isolated) = workspace.clone() {
         let root = &session.config.workspace;
         if let Ok(files) = crate::integrate::pending_paths(root, &isolated) {
@@ -313,7 +317,7 @@ impl Tool for NativeSpawnTool {
         properties["background"] = json!({"type":"boolean"});
         ToolDefinition {
             name: "spawn_agent".into(),
-            description: "Créer un sous-agent natif borné par le parent. background=true rend immédiatement son identifiant; agent_status/agent_wait/agent_cancel permettent de le suivre. Pour plusieurs sous-tâches indépendantes, préférer spawn_agents.".into(),
+            description: "Créer un sous-agent natif borné par le parent. background=true rend immédiatement son identifiant; agent_status/agent_wait/agent_message/agent_cancel permettent de le suivre. Pour plusieurs sous-tâches indépendantes, préférer spawn_agents.".into(),
             input_schema: json!({
                 "type":"object",
                 "properties":properties,
@@ -642,7 +646,7 @@ impl Tool for NativeMergeTool {
             description: "Intégrer atomiquement dans le workspace parent les fichiers validés d'un sous-agent isolé.".into(),
             input_schema: json!({
                 "type":"object",
-                "properties":{"agent_id":{"type":"string","pattern":"^agt_"}},
+                "properties":{"agent_id":{"type":"string","pattern":"^agt_.*$"}},
                 "required":["agent_id"],
                 "additionalProperties":false
             }),

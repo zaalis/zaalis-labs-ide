@@ -172,11 +172,11 @@ test('nouveaux gestes : validation de triple clic, bouton, maintien, presse-papi
   assert.deepEqual(normalizeAction({ action: 'cursor_position' }), { action: 'cursor_position' });
   assert.equal(normalizeAction({ action: 'zoom', x: 1, y: 1 }), null);
   assert.equal(normalizeAction({ action: 'zoom', x: 1, y: 1, width: 100, height: 50 }).max_dimension, 1600);
-  // Batches: 1 to 20 gestures, no capture or nested batch, 30 s of waiting at most.
+  // Batches: 1 to 40 gestures, no capture or nested batch, 30 s of waiting at most.
   assert.equal(normalizeAction({ action: 'batch', actions: [] }), null);
   assert.equal(normalizeAction({ action: 'batch', actions: [{ action: 'inspect' }] }), null);
   assert.equal(normalizeAction({ action: 'batch', actions: [{ action: 'batch', actions: [] }] }), null);
-  assert.equal(normalizeAction({ action: 'batch', actions: Array.from({ length: 21 }, () => ({ action: 'key', key: 'a' })) }), null);
+  assert.equal(normalizeAction({ action: 'batch', actions: Array.from({ length: 41 }, () => ({ action: 'key', key: 'a' })) }), null);
   assert.equal(normalizeAction({ action: 'batch', actions: [{ action: 'wait', seconds: 10 }, { action: 'wait', seconds: 10 }, { action: 'hold_key', key: 'a', seconds: 10 }, { action: 'wait', seconds: 1 }] }), null);
   assert.equal(normalizeAction({ action: 'batch', actions: [{ action: 'click', x: 1, y: 1 }, { action: 'type', text: 'ok' }, { action: 'key', key: 'enter' }] }).actions.length, 3);
 });
@@ -188,8 +188,8 @@ test('un batch part en un seul appel, coordonnées converties, et rend chaque é
   });
   await manager.execute(s, { action: 'observe' });
   const result = await manager.execute(s, { action: 'batch', actions: [{ action: 'click', x: 10, y: 10 }, { action: 'type', text: 'Bonjour' }, { action: 'key', key: 'enter' }, { action: 'clipboard_read' }, { action: 'cursor_position' }] });
-  assert.equal(sent.length, 2);
-  assert.equal(sent[1].action, 'batch');
+  // The gestures leave in one call, then the window they produced is read.
+  assert.deepEqual(sent.map((body) => body.action), ['observe', 'batch', 'inspect']);
   assert.deepEqual(sent[1].actions[0], { action: 'click', x: 20, y: 20, button: 'left' });
   assert.match(result.text, /Batch : 5\/5 gestes effectués/);
   assert.match(result.text, /presse-papiers : 5 caractères .*«copié»/);
@@ -255,9 +255,9 @@ test('après une action, l’inspection dit si l’écran a vraiment changé', a
   const shot = () => ({ ok: true, image: 'aW1n', target: 'active_window', capture: { x: 0, y: 0, width: 800, height: 600 }, image_width: 800, image_height: 600, signature, ocr: [{ text: 'Titre', frame: [1, 2, 3, 4], center: [2, 4] }], ui: { elements: [{ role: 'Button', label: 'OK', frame: [0, 0, 10, 10], center: [5, 5] }] }, displays: [{ index: 0, primary: true, x: 0, y: 0, width: 800, height: 600 }, { index: 1, primary: false, x: 800, y: 0, width: 1920, height: 1080 }], open_windows: [{ title: 'Bloc-notes', app: 'notepad' }] });
   const { manager, session: s } = await session({ inspect: (body) => ({ ...shot(), target: body.target }) });
   const first = await manager.execute(s, { action: 'inspect' });
-  assert.match(first.text, /1 éléments d’interface, 1 lignes de texte OCR/);
+  assert.match(first.text, /1 contrôles[^]*OK \(Button\) @5,5[^]*1 lignes de texte OCR en plus .*:\nTitre @2,4/);
   assert.match(first.text, /2 écrans : #0 800×600 \(principal\), #1 1920×1080/);
-  assert.match(first.text, /"open_windows":\[\{"title":"Bloc-notes","app":"notepad"\}\]/);
+  assert.match(first.text, /Fenêtres ouvertes : Bloc-notes \(notepad\)/);
   assert.doesNotMatch(first.text, /signature|8080/);
   await manager.execute(s, { action: 'click', x: 5, y: 5 });
   const unchanged = await manager.execute(s, { action: 'inspect' });
@@ -270,4 +270,77 @@ test('après une action, l’inspection dit si l’écran a vraiment changé', a
   await manager.execute(s, { action: 'type', text: 'x' });
   const other = await manager.execute(s, { action: 'inspect', target: 'display' });
   assert.match(other.text, /pas de capture précédente de cette cible/);
+});
+
+const button = (id, label, x, more = {}) => ({ role: 'Button', id, label, frame: [x, 100, 40, 40], center: [x + 20, 120], ...more });
+function calculator(result) {
+  return { ok: true, image: 'aW1n', target: 'active_window', application: 'Calculatrice', capture: { x: 100, y: 0, width: 800, height: 600 }, image_width: 800, image_height: 600, signature: '80'.repeat(2304), ocr: [],
+    ui: { elements: [...Array.from({ length: 10 }, (_, n) => button(`num${n}Button`, `Chiffre ${n}`, n * 50)), { role: 'Group', label: 'Pavé numérique', frame: [0, 0, 500, 500], center: [250, 250] }, { role: 'Text', id: 'CalculatorResults', label: `L’affichage est ${result}`, frame: [0, 0, 500, 50], center: [250, 25] }, { role: 'Text', label: 'Chiffre 1', frame: [55, 105, 20, 20], center: [65, 115] }] } };
+}
+
+test('après un batch, seul ce qui a changé est renvoyé, avec l’image', async () => {
+  let shown = '0';
+  const { manager, sent, session: s } = await session({ inspect: () => calculator(shown), batch: (body) => ({ ok: true, steps: body.actions.map(() => ({ ok: true })) }) });
+  const first = await manager.execute(s, { action: 'inspect' });
+  assert.match(first.text, /Chiffre 7 \(Button\) @370,120 #num7Button/);
+  // Boxes, and captions repeating their button, are left out.
+  assert.doesNotMatch(first.text, /Pavé numérique|Chiffre 1 \(Text\)/);
+  shown = '42';
+  const after = await manager.execute(s, { action: 'batch', actions: [{ action: 'click', element: 'num7Button' }, { action: 'click', element: 'chiffre 1' }] });
+  assert.deepEqual(sent[1].actions.map((step) => [step.x, step.y]), [[470, 120], [170, 120]]);
+  assert.match(after.text, /Nouveaux ou modifiés :\nL’affichage est 42 .*\nDisparus ou remplacés :\nL’affichage est 0/);
+  assert.doesNotMatch(after.text, /Chiffre 7/);
+  assert.equal(after.images.length, 1);
+  // An inspection asked for is always complete.
+  assert.match((await manager.execute(s, { action: 'inspect' })).text, /Chiffre 7/);
+  const quiet = await manager.execute(s, { action: 'batch', look: false, actions: [{ action: 'key', key: 'a' }] });
+  assert.equal(quiet.images, undefined);
+  const missing = await manager.execute(s, { action: 'click', element: 'Inconnu' });
+  assert.match(missing.text, /aucun contrôle ni texte visible « Inconnu »/);
+});
+
+test('sous Windows, le pont cherche le contrôle et relit la fenêtre dans le même appel', async () => {
+  const sent = [];
+  const manager = new AutomationManager({ findsElements: true, actionHandler: async (body) => {
+    if (['status', 'overlay_start'].includes(body.action)) return { ok: true, accessibility: true, screenRecording: true };
+    sent.push(body);
+    return { ok: true, steps: [{ ok: true, by_text: { line: 'Add Object', x: 150, y: 20 } }], look: calculator('7') };
+  } });
+  const s = await manager.start({ userId: 'u', permissionMode: 'semi' });
+  const result = await manager.execute(s, { action: 'batch', actions: [{ action: 'click', element: '#num7Button' }] });
+  assert.equal(sent.length, 1);
+  assert.equal(sent[0].look.action, 'inspect');
+  assert.deepEqual(sent[0].actions[0], { action: 'click', element: 'num7Button', button: 'left', guard: SENSITIVE_TARGET });
+  assert.match(result.text, /L’affichage est 7/);
+  assert.match(result.text, /« num7Button » visé par son texte, lu dans « Add Object » @150,20/);
+  assert.equal(result.images.length, 1);
+});
+
+test('sur macOS, un batch est joué geste par geste et s’arrête à la première erreur', async (t) => {
+  const sent = [];
+  const server = require('node:http').createServer((req, res) => {
+    let body = '';
+    req.on('data', (part) => { body += part; });
+    req.on('end', () => { const { action } = JSON.parse(body); sent.push(action); res.end(JSON.stringify({ ok: action !== 'key' })); });
+  });
+  await new Promise((resolve) => { server.listen(0, '127.0.0.1', resolve); });
+  t.after(() => { server.closeAllConnections(); server.close(); });
+  const manager = new AutomationManager({ bridgeUrl: `http://127.0.0.1:${server.address().port}`, bridgeSecret: 'x' });
+  const result = await manager.bridge({ action: 'batch', actions: [{ action: 'click', x: 1, y: 1 }, { action: 'wait', seconds: 0.1 }, { action: 'key', key: 'a' }, { action: 'type', text: 'x' }] });
+  assert.deepEqual(sent, ['click', 'key']);
+  assert.deepEqual(result, { ok: false, steps: [{ ok: true }, { ok: true }, { ok: false }] });
+});
+
+test('une application sans contrôles se pilote par son texte, et seul le texte changé revient', async () => {
+  let shift = 0, extra = [];
+  const words = ['File', 'Edit', 'Render', 'Window', 'Help', 'Layout', 'Modeling', 'Sculpting'];
+  const { manager, sent, session: s } = await session({ inspect: () => ({ ok: true, image: 'aW1n', target: 'active_window', application: 'Blender', capture: { x: 0, y: 0, width: 800, height: 600 }, image_width: 800, image_height: 600, ui: { elements: [] },
+    ocr: [...words, ...extra].map((text, n) => ({ text, frame: [n * 60 + shift, 10, 40, 10], center: [n * 60 + 20 + shift, 15] })) }) });
+  assert.match((await manager.execute(s, { action: 'inspect' })).text, /Render @140,15/);
+  // Read again two pixels away, the same text has not changed.
+  shift = 2; extra = ['Render Image'];
+  const after = await manager.execute(s, { action: 'click', element: 'render', look: true });
+  assert.deepEqual([sent[1].x, sent[1].y], [140, 15]);
+  assert.match(after.text, /Texte apparu :\nRender Image @502,15$/);
+  assert.doesNotMatch(after.text, /Modeling/);
 });

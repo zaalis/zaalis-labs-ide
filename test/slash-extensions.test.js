@@ -80,3 +80,42 @@ test('git branch names are validated and CLI helpers parse their input', () => {
     assert.ok(SPECS.some((spec) => spec.name === name), name);
   }
 });
+
+// The two functions run as shipped, in a page reduced to what they touch.
+function composer(projectRoot) {
+  const vm = require('node:vm');
+  const read = (name) => fs.readFileSync(path.join(__dirname, '..', 'interface', 'script', name), 'utf8').replace(/\r\n/g, '\n');
+  const cut = (source, start, end) => { const at = source.indexOf(start); assert.ok(at >= 0, start); return source.slice(at, source.indexOf(end, at)); };
+  const input = { value: '', dispatchEvent() {} };
+  const context = vm.createContext({
+    input, slashInput: input, state: { projectRoot, language: 'fr' }, chatAbort: null, sent: [], notices: [], SLASH_HANDLERS: {}, Event: class {},
+    SLASH_COMMANDS: [{ name: 'run' }, { name: 'remember' }, { name: 'grep' }],
+    document: { getElementById: () => input }, $: () => null, _lang: () => 'fr', closeSlash() {}, resetInput: (el) => { el.value = ''; }, createChatDraft: (text) => text,
+  });
+  vm.runInContext('const sendChat = (text) => sent.push(text); const _sysMsg = (out, text) => notices.push(text);\n'
+    + cut(read('commands.js'), 'let _running', '// Split an argument')
+    + cut(read('commands.js'), 'async function runSlashCommand', '\n}\n') + '\n}\n'
+    + "for (const { name } of SLASH_COMMANDS) SLASH_HANDLERS[name] = (arg, out, lang) => { if (_needProject(out, lang)) notices.push('ran ' + name + ' ' + arg); };\n"
+    + cut(read('ai-chat.js'), 'function handleChatSubmit', '\n}\n') + '\n}\n', context);
+  return { context, submit: (text) => { input.value = text; context.handleChatSubmit(); return input.value; } };
+}
+
+test('a message starting with # or ! is sent as is without a project, or on several lines', () => {
+  for (const text of ['# Mon titre', '! attention', '# Titre\nle reste']) {
+    const { context, submit } = composer(null);
+    assert.equal(submit(text), '');
+    assert.deepEqual([...context.sent], [text]);
+    assert.equal(context.notices.length, 0);
+  }
+  const open = composer('C:\\projet');
+  open.submit('# Titre\nle reste');
+  assert.deepEqual([...open.context.sent], ['# Titre\nle reste']);
+  open.submit('!npm test'); open.submit('# une note');
+  assert.deepEqual([...open.context.notices], ['ran run npm test', 'ran remember une note']);
+});
+
+test('a command refused for lack of a project says its name and gives the text back', () => {
+  const { context, submit } = composer(null);
+  assert.equal(submit('/grep mon long texte'), '/grep mon long texte');
+  assert.match(context.notices[0], /\/grep a besoin d'un dossier de projet/);
+});

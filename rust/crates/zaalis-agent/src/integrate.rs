@@ -255,6 +255,14 @@ fn hash_tree(root: &Path) -> Result<BTreeMap<String, u64>> {
     Ok(out)
 }
 
+/// The copy of the project a sub-agent works in, when it has its own.
+pub(crate) fn isolated_root(workspace: &AgentWorkspace) -> Option<&Path> {
+    match workspace {
+        AgentWorkspace::Worktree { path, .. } | AgentWorkspace::Snapshot { path } => Some(Path::new(path)),
+        AgentWorkspace::Direct => None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -17,6 +17,8 @@ const { createStreamState } = require('../cli/stream-state');
 const { createConversationClient } = require('../cli/conversations');
 const { createConversationController } = require('../cli/conversation-commands');
 const { workspaceCommand } = require('../cli/workspace-commands');
+const { SLASH, parseArgs, parseInput } = require('../cli/slash-commands');
+const { cleanModelText, describeAgentEvent, isDangerousCommand, printBlock, printRows, wrapAnsi } = require('../cli/agent-output');
 const { createExtraCommands } = require('../cli/extra-commands');
 const { ESC, bold, brand, clipText, dim, green, mdRender, out, termCols, termRows, vlen, yellow } = require('../cli/terminal-text');
 const { APP_DIR, BASE, SESSIONS_DIR, VERSION, authed, configForCurrentModel, ensureAuth, ensureServer, getSharedRuntimeConfig, login, prompt, request, requestStream, requests, saveSession, session, streamModelPull, whoAmI } = require('../cli/connection');
@@ -101,25 +103,6 @@ async function apiPost(pathname, body) {
   return r.json || {};
 }
 
-function cleanModelText(text) {
-  return String(text || '')
-    .replace(/<\|eos\|>/gi, '')
-    .replace(/<\/s>/gi, '')
-    .trim();
-}
-
-function isDangerousCommand(cmd) {
-  const c = String(cmd || '');
-  return [
-    // Only what would wreck the PC or shared history: autonomous mode
-    // runs everything else (rm -rf build, git reset, npm publish…).
-    /\b(?:rm|rmdir|rd|del|erase|remove-item|ri)\b[^|;&]*?\s["']?(?:\/\*?|~[\\/]?|\$home|%userprofile%|\$env:userprofile|[a-z]:[\\/]?\*?|[a-z]:[\\/](?:windows|program files)[^\s"']*|[a-z]:[\\/]users(?:[\\/][^\\/\s"']+)?(?:[\\/](?:desktop|bureau|documents|downloads|pictures|images|music|videos|onedrive))?[\\/]?|\/(?:c|d|e)\/?|\/(?:etc|usr|bin|boot|home|users)(?:\/[^/\s]+)?\/?)["']?(?=\s|$)/i,
-    /\bformat\s+[a-z]:/i, /\bmkfs\b/i, /\bdiskpart\b/i, /\b(?:clear-disk|format-volume|initialize-disk)\b/i,
-    /\b(?:shutdown|reboot|poweroff|stop-computer|restart-computer)\b/i,
-    /\bgit\s+push\b[\s\S]*(?:--force\b|\s-f\b|--force-with-lease|\s\+\S)/i
-].some((re) => re.test(c));
-}
-
 async function confirmAction(desc, detail) {
   if (currentPermission().id === 'auto' && !/DANGEREUSE/i.test(desc)) return true;
   if (!process.stdin.isTTY) return false;
@@ -163,43 +146,6 @@ async function callChat(message, systemPrompt, hist) {
   if (r.status !== 200) return { error: (r.json && r.json.error) || `Erreur serveur (${r.status}).` };
   const text = cleanModelText((r.json && r.json.response) || '');
   return { text, thinking: cleanModelText(r.json && r.json.thinking), usage: r.json && r.json.usage };
-}
-
-// Short, human label for a streamed tool event ("read src/app.js", "grep …").
-function agentToolLabel(event) {
-  const tool = event.tool || 'outil';
-  const input = event.input || {};
-  const hint = input.path || input.file || input.pattern || input.command || input.cmd || input.query || '';
-  return hint ? `${tool} ${String(hint).replace(/\n/g, ' ').slice(0, 60)}` : tool;
-}
-
-// Map a streamed agent event to terminal output: `status` updates the live
-// spinner label (transient); `line` is appended permanently to the transcript.
-function describeAgentEvent(event) {
-  if (!event || !event.type) return {};
-  switch (event.type) {
-    case 'phase':
-    case 'model_start':
-      return { status: event.label || 'réflexion' };
-    case 'tool_batch': {
-      const n = Number(event.count || 0);
-      return { status: `${n} ${n === 1 ? 'outil prévu' : 'outils prévus'}` };
-    }
-    case 'assistant_note': {
-      const note = String(event.text || '').trim();
-      return note ? { line: dim('  ▸ ' + note.replace(/\n/g, '\n    ')) } : {};
-    }
-    case 'tool_started':
-      return { status: agentToolLabel(event) };
-    case 'tool_done': {
-      const name = agentToolLabel(event);
-      const mark = event.error ? brand('✗') : (event.blocked ? dim('⊘') : brand('✓'));
-      const summary = String(event.summary || name).replace(/\n/g, ' ');
-      return { line: '  ' + mark + dim(' ' + summary), status: name };
-    }
-    default:
-      return {};
-  }
 }
 
 async function sendChat(message, hooks = {}) {
@@ -270,56 +216,6 @@ async function sendChat(message, hooks = {}) {
 // ---------------------------------------------------------------------------
 // Slash commands (the autocomplete menu)
 // ---------------------------------------------------------------------------
-const SLASH = [
-  { name: 'help', category: 'general', desc: 'liste toutes les commandes' },
-  { name: 'clear', category: 'general', desc: 'effacer le contexte' },
-  { name: 'compact', category: 'general', desc: 'compacter le contexte' },
-  { name: 'reset', category: 'general', desc: 'reinitialisation locale' },
-  { name: 'grep', category: 'tools', desc: 'chercher un motif', usage: '<motif> [chemin]', args: true },
-  { name: 'search', category: 'tools', desc: 'recherche dans le navigateur intégré de zaalis IDE (--externe : navigateur du PC)', usage: '[--externe] <requete>', args: true },
-  { name: 'deep-search', category: 'tools', desc: 'recherche web approfondie avec sources', usage: '<requete>', args: true },
-  { name: 'glob', category: 'tools', desc: 'trouver des fichiers', usage: '<**/*.js>', args: true },
-  { name: 'diff', category: 'tools', desc: 'afficher le diff Git', usage: '[staged|unstaged]' },
-  { name: 'run', category: 'tools', desc: 'executer une commande', usage: '<commande>', args: true },
-  { name: 'files', category: 'tools', desc: 'lister les fichiers du projet' },
-  { name: 'review', category: 'review', desc: 'revue du diff Git local, ou d une pull request', usage: '[numéro de PR]', args: true },
-  { name: 'security-review', category: 'review', desc: 'revue securite du diff' },
-  { name: 'context', category: 'context', desc: 'afficher le contexte courant' },
-  { name: 'status', category: 'context', desc: 'etat du CLI et du projet' },
-  { name: 'doctor', category: 'context', desc: 'verifier l environnement' },
-  { name: 'version', category: 'context', desc: 'version de zaalis' },
-  { name: 'cost', category: 'context', desc: 'estimation tokens / cout' },
-  { name: 'usage', category: 'context', desc: 'estimation tokens / cout' },
-  { name: 'summary', category: 'context', desc: 'resumer la session' },
-  { name: 'memory', category: 'context', desc: 'mémoire des corrections : list, on, off, delete' },
-  { name: 'knowledge', category: 'context', desc: 'mémoire générale : list, add, delete', args: true },
-  { name: 'plan', category: 'mode', desc: 'mode plan sans modification' },
-  { name: 'permissions', category: 'mode', desc: 'changer le mode permissions', usage: '[plan|supervised|semi|auto]' },
-  { name: 'model', category: 'mode', desc: 'changer de modele', usage: '[modele]', args: true },
-  { name: 'connect', category: 'mode', desc: 'connecter un abonnement : chatgpt, xai, minimax' },
-  { name: 'experiences', category: 'project', desc: 'memoire des corrections : list, on, off, delete' },
-  { name: 'models', category: 'mode', desc: 'lister les modeles' },
-  { name: 'effort', category: 'mode', desc: 'niveau de raisonnement' },
-  { name: 'fast', category: 'mode', desc: 'reponses courtes' },
-  { name: 'deep', category: 'mode', desc: 'reponses approfondies' },
-  { name: 'init', category: 'project', desc: 'creer ZAALIS.md' },
-  { name: 'remember', category: 'project', desc: 'ajouter une note a ZAALIS.md', usage: '<note>', args: true },
-  { name: 'resume', category: 'project', desc: 'lister/rechercher les sessions et en reprendre une' },
-  { name: 'export', category: 'project', desc: 'exporter la session' },
-  { name: 'agents', category: 'project', desc: 'agents disponibles' },
-  { name: 'cwd', category: 'project', desc: 'dossier courant' },
-  { name: 'think', category: 'misc', desc: 'deplier la derniere reflexion' },
-  { name: 'session', category: 'project', desc: 'lister les conversations partagées' },
-  { name: 'sessions', category: 'project', desc: 'lister ou rechercher les conversations', args: true },
-  { name: 'fork', category: 'project', desc: 'forker la conversation active', args: true },
-  { name: 'rename', category: 'project', desc: 'renommer la conversation active', args: true },
-  { name: 'archive', category: 'project', desc: 'archiver la conversation (off pour restaurer)' },
-  { name: 'delete', category: 'project', desc: 'supprimer la conversation avec son identifiant', args: true },
-  { name: 'tools', category: 'tools', desc: 'chercher un outil ou describe <nom>', args: true },
-  { name: 'tasks', category: 'project', desc: 'list, create, run, cancel, pause, enable, delete', args: true },
-  { name: 'exit', category: 'general', desc: 'quitter' },
-  { name: 'quit', category: 'general', desc: 'quitter' },
-];
 
 // /mcp, /skills, /rewind, /commit… share the server routes used by the IDE.
 const extraCommands = createExtraCommands({
@@ -430,26 +326,6 @@ function printHelp() {
       console.log(`  ${('/' + c.name + usage).padEnd(34)} ${c.desc}`);
     }
   }
-  console.log('');
-}
-
-function parseArgs(s) {
-  const out = [];
-  const re = /"([^"]*)"|'([^']*)'|(\S+)/g;
-  let m;
-  while ((m = re.exec(s || '')) !== null) out.push(m[1] != null ? m[1] : (m[2] != null ? m[2] : m[3]));
-  return out;
-}
-
-function printRows(title, rows) {
-  console.log('\n' + bold(title));
-  for (const [k, v] of rows) console.log(`  ${dim(String(k).padEnd(16))} ${v}`);
-  console.log('');
-}
-
-function printBlock(title, text) {
-  console.log('\n' + bold(title));
-  console.log(String(text || '').trim() || dim('(vide)'));
   console.log('');
 }
 
@@ -725,6 +601,12 @@ async function runSlashCommand(ev, me) {
   }
   if (name === 'review' || name === 'security-review') { await runReadOnlyReview(name); return; }
   if (name === 'compact') {
+    const sessionId = conversationController.active?.sessionId;
+    if (sessionId) {
+      const result = await apiPost('/api/rust-core/compact', { sessionId });
+      console.log(result.changed ? `Historique estimé · ${result.before} → ${result.after} tokens` : 'Aucun gain de compactage possible.');
+      return;
+    }
     if (history.length <= 6) { console.log(dim('Rien a compacter.')); return; }
     const older = history.slice(0, -4);
     const recent = history.slice(-4);
@@ -786,46 +668,6 @@ let bracketPasteText = '';
 function enterFullscreen() { out('\x1b[?1049h\x1b[?1007h\x1b[?2004h\x1b[2J\x1b[H'); }
 function leaveFullscreen() { out('\x1b[?2004l\x1b[?1007l\x1b[?1049l\x1b[?25h'); }
 
-// Split an ANSI-colored string into physical rows of at most `width` visible
-// columns, carrying the color escapes across each break. Keeps row accounting
-// exact so the conversation never overflows into the input box.
-function wrapAnsi(str, width) {
-  const s = String(str);
-  if (width < 1) return [s];
-  const rows = [];
-  let cur = '', w = 0;
-  // Stack of currently-open SGR escapes. Each wrapped row re-opens them at its
-  // start and closes with [0m at its end, so any row can become the top/bottom
-  // of a scrolled window without leaking (or losing) color into its neighbours.
-  let active = [];
-  for (let i = 0; i < s.length; ) {
-    if (s[i] === '\x1b') {
-      const m = /^\x1b\[([0-9;]*)m/.exec(s.slice(i));
-      if (m) {
-        const esc = m[0], codes = m[1];
-        cur += esc;
-        if (codes === '' || codes === '0') active = [];                       // full reset
-        else if (codes === '22') active = active.filter((a) => !/\[[12]m$/.test(a)); // bold/dim off
-        else if (codes === '23') active = active.filter((a) => !/\[3m$/.test(a));    // italic off
-        else if (codes === '24') active = active.filter((a) => !/\[4m$/.test(a));    // underline off
-        else if (codes === '39') active = active.filter((a) => !/\[38;2;/.test(a));  // default fg
-        else active.push(esc);
-        i += esc.length;
-        continue;
-      }
-    }
-    if (w >= width) {
-      if (active.length) cur += '\x1b[0m';   // close styles at the row break
-      rows.push(cur);
-      cur = active.join('');                 // re-open them on the next row
-      w = 0;
-    }
-    cur += s[i]; w++; i++;
-  }
-  rows.push(cur);
-  return rows;
-}
-
 function menuMatches() {
   if (!inBuf.startsWith('/') || inBuf.slice(1).includes(' ')) return [];
   const q = inBuf.slice(1).toLowerCase();
@@ -844,24 +686,6 @@ function completeMenuSelection() {
   inMenuIdx = 0;
   repaint();
   return true;
-}
-
-function parseInput(input) {
-  const text = String(input || '').trim();
-  if (!text) return null;
-  // `!commande` = raccourci shell direct (comme Claude Code).
-  if (text.startsWith('!') && text.length > 1) {
-    return { kind: 'command', name: 'run', arg: text.slice(1).trim(), raw: text };
-  }
-  // `# note` = ajoute la note à la mémoire projet ZAALIS.md (comme Claude Code).
-  if (/^#\s+\S/.test(text)) {
-    return { kind: 'command', name: 'remember', arg: text.replace(/^#\s+/, ''), raw: text };
-  }
-  if (text.startsWith('/')) {
-    const [name, ...rest] = text.slice(1).split(/\s+/);
-    return { kind: 'command', name, arg: rest.join(' '), raw: text };
-  }
-  return { kind: 'chat', text, raw: text };
 }
 
 function setQueueNotice(text) {
@@ -1501,6 +1325,12 @@ async function main() {
   const continueSession = rawArgv.includes('-c') || rawArgv.includes('--continue');
   const argv = rawArgv.filter((a) => a !== '-c' && a !== '--continue');
   const cmd = argv[0];
+  if (cmd === '--acp' || cmd === 'acp') {
+    if (!(await ensureServer({ quiet: true })) || !(await whoAmI())) {
+      throw new Error('Démarrez Zaalis et connectez-vous avec zaalis login.');
+    }
+    return require('../cli/acp').serve(require('../cli/connection'));
+  }
 
   // Sub-commands that don't need a started chat session up front.
   if (cmd === 'version' || cmd === '--version' || cmd === '-v') { console.log(`zaalis v${VERSION}`); return; }
@@ -1510,6 +1340,7 @@ async function main() {
       '',
       'Usage :',
       '  zaalis                 ouvrir le CLI interactif (REPL)',
+      '  zaalis --acp           agent ACP sur stdin/stdout pour un éditeur',
       '  zaalis "<message>"     réponse unique (non-interactif)',
       '  echo "..." | zaalis    lire le message sur stdin',
       '  zaalis -p "<message>"  idem (mode print, comme claude -p)',

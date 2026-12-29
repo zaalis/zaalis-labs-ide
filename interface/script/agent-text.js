@@ -148,12 +148,20 @@ function stopThinking(el) {
 // Animated dot grid: a white wave travels diagonally from one corner to the other.
 function startWave(canvas) {
     if (!canvas || !canvas.getContext) return;
+    stopWave(canvas);
+    const still = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+    // The dots take the theme's text colour: white ones vanish on a light theme.
+    const color = getComputedStyle(canvas).color || 'rgb(255,255,255)';
+    let shown = false;
     const ctx = canvas.getContext('2d');
     const DPR = window.devicePixelRatio || 1;
     const GAP = 13;
     const t0 = performance.now();
     let lastW = 0, lastH = 0;
     function frame(now) {
+        canvas._raf = null;
+        // Its message was removed or replaced: nothing left to draw.
+        if (canvas.isConnected) shown = true; else if (shown) return;
         const w = canvas.clientWidth || 300, h = canvas.clientHeight || 72;
         // Keep the drawing buffer in sync with the box (it grows as agents are added).
         if (w !== lastW || h !== lastH) {
@@ -174,11 +182,12 @@ function startWave(canvas) {
                 const alpha = 0.10 + k * 0.85;
                 ctx.beginPath();
                 ctx.arc(i * GAP + GAP / 2, j * GAP + GAP / 2, 1.4 + k * 1.6, 0, Math.PI * 2);
-                ctx.fillStyle = `rgba(255,255,255,${alpha})`;
+                ctx.globalAlpha = alpha;
+                ctx.fillStyle = color;
                 ctx.fill();
             }
         }
-        canvas._raf = requestAnimationFrame(frame);
+        if (!still) canvas._raf = requestAnimationFrame(frame);
     }
     canvas._raf = requestAnimationFrame(frame);
 }

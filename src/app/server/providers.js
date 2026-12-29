@@ -122,7 +122,7 @@ function compatStatusBase(user) {
       status.beta = true;
       status.subscription = true;
       status.claudeCode = { enabled: claudeCodeEnabled(user), installed: !!state.installed, version: state.version || '', loggedIn: !!state.loggedIn,
-        ready: !!state.ready, reason: state.reason || 'unknown', plan: state.plan || '', account: state.account || '', installHint: claudeCode.INSTALL_HINT,
+        ready: !!state.ready, checking: claudeCode.checking(), reason: state.reason || 'unknown', plan: state.plan || '', account: state.account || '', installHint: claudeCode.INSTALL_HINT,
         latest: state.latest || '', updateAvailable: !!state.updateAvailable, canAutoInstall: !!state.canAutoInstall,
         loginBrowser: claudeLoginBrowser(user), ideBrowser: browserHost.available(),
         billing: state.billing || '', lastUse: claudeCode.lastBilling() };
@@ -133,7 +133,7 @@ function compatStatusBase(user) {
       status.key = { set: false, last4: '' };
       status.beta = true;
       status.subscription = true;
-      status.antigravity = { ...state, enabled: antigravityEnabled(user) };
+      status.antigravity = { ...state, checking: antigravity.checking(), enabled: antigravityEnabled(user) };
       status.models = (state.models || []).map(model => model.slug);
       status.configured = antigravityEnabled(user) && !!state.ready;
     }
@@ -154,7 +154,11 @@ function compatStatusBase(user) {
 // Every configured endpoint goes to the daemon at once, so switching provider
 // does not restart it. The keys travel as separate environment variables.
 function compatEndpointsFor(user) {
-  const endpoints = compatStatus(user).filter((entry) => entry.configured && entry.baseUrl).map((entry) => (entry.claudeCode || entry.antigravity
+  // The subscriptions run by an official program stay listed while its state is
+  // read again: their loopback adapter checks it and explains what is missing,
+  // whereas an endpoint that comes and goes would restart the core each time.
+  const usable = (entry) => entry.configured || entry.claudeCode?.enabled || entry.antigravity?.enabled;
+  const endpoints = compatStatus(user).filter((entry) => usable(entry) && entry.baseUrl).map((entry) => (entry.claudeCode || entry.antigravity
     // The official Claude Code program runs behind the loopback adapter.
     ? { id: entry.id, base_url: `http://127.0.0.1:${PORT}/api/internal/${entry.id}/v1`, key: chatgptProxyKey(user.id) }
     : entry.vertex
@@ -201,6 +205,15 @@ function claudeLoginCodeInTabs() {
 // GET /api/compat/models?provider=deepseek -> live /models of that provider,
 // fetched from this PC with the user's own key.
 const compatModelCache = new Map();
+function modelCacheKey(user, provider, baseUrl, key, session) {
+  return require('node:crypto').createHash('sha256').update(`${user.id}|${provider.id}|${baseUrl}|${key}|${session ? session.connectedAt : ''}`).digest('hex');
+}
+function cachedModelWindow(user, provider, model) {
+  const session = provider.oauth ? accountSession(user, provider.oauth) : null;
+  const entry = compatModelCache.get(modelCacheKey(user, provider, compatBaseUrl(user, provider), compatKey(user, provider), session));
+  if (entry && Date.now() - entry.at < 600000) return entry.windows?.get(model);
+}
+
 const subscriptionCache = new Map();
 function subscriptionKey(user, provider, session) {
   return JSON.stringify([user.id, provider.id, session?.connectedAt, session?.account, session?.version]);
@@ -234,6 +247,6 @@ async function subscriptionCatalog(user, provider, refresh = false) {
 
 module.exports = {
   FALLBACK_SOURCES, antigravityEnabled, antigravityGuard, claudeCodeEnabled, claudeCodeGuard, claudeLoginBrowser,
-  claudeLoginCodeInTabs, compatBaseUrl, compatEndpointsFor, compatKey, compatModelCache, compatReady, compatStatus,
+  claudeLoginCodeInTabs, compatBaseUrl, compatEndpointsFor, compatKey, compatModelCache, modelCacheKey, cachedModelWindow, compatReady, compatStatus,
   openClaudeLoginPage, providerBinding, subscriptionCatalog, userOnBeta, vertexCredentials,
 };

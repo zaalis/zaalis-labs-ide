@@ -35,6 +35,7 @@ async function readAgentEventStream(res, onEvent) {
     let result = null;
     let streamError = null;
     let parseError = false;
+    let session = '';
     const handleLine = (line) => {
         const clean = line.trim();
         if (!clean) return;
@@ -45,23 +46,34 @@ async function readAgentEventStream(res, onEvent) {
             parseError = true;
             return;
         }
+        // Two answers can stream at once (Chat and Agents): each event names its run.
+        if (event.type === 'run_started') session = event.sessionId || event.runId || '';
+        else if (session && !event.sessionId) event.sessionId = session;
         if (event.type === 'done') {
             result = event.result || {};
         } else if (event.type === 'error') {
             streamError = event.error || uiText('Erreur agent.');
+        } else if (!event.type && event.error) {
+            // A plain refusal (HTTP 4xx) is not a stream: show its own words.
+            streamError = String(event.error);
         }
         if (typeof onEvent === 'function') onEvent(event);
     };
-    while (true) {
-        const { done, value } = await reader.read();
-        if (done) break;
-        buffer += decoder.decode(value, { stream: true });
-        const lines = buffer.split(/\r?\n/);
-        buffer = lines.pop() || '';
-        for (const line of lines) handleLine(line);
+    try {
+        while (true) {
+            const { done, value } = await reader.read();
+            if (done) break;
+            buffer += decoder.decode(value, { stream: true });
+            const lines = buffer.split(/\r?\n/);
+            buffer = lines.pop() || '';
+            for (const line of lines) handleLine(line);
+        }
+        buffer += decoder.decode();
+        if (buffer) handleLine(buffer);
+    } finally {
+        // Stopped or cut off: no closing event will ever come for its agents.
+        window.ZaalisWorkspace?.endRun(session);
     }
-    buffer += decoder.decode();
-    if (buffer) handleLine(buffer);
     if (result) return result;
     if (streamError) return { error: streamError };
     if (parseError) return { error: `Flux agent invalide (HTTP ${res.status} ${res.statusText}).` };
@@ -182,6 +194,35 @@ async function maybeCompact(model, submodel) {
 // force = true runs it on demand (the /compact command), even below the threshold.
 async function compactContext(model, submodel, opts = {}) {
     const force = !!opts.force;
+    const conversation = opts.team
+        ? state.agentConversations.find(conv => conv.id === state.currentAgentConvId)
+        : state.conversations.find(conv => conv.id === state.currentConvId);
+    const sessionId = conversation?.sessionId;
+    const output = opts.team ? '#agents-log' : '#chat-messages';
+    if (opts.team && !sessionId) {
+        addMsg($(output), 'system', null, state.language === 'en' ? 'No active team session.' : 'Aucune session d’équipe active.');
+        return false;
+    }
+    if (sessionId) {
+        if (!force) return false; // The Rust loop owns automatic compaction, including tool rounds.
+        const en = state.language === 'en';
+        try {
+            const response = await fetch('/api/rust-core/compact', {
+                method: 'POST', headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ sessionId })
+            });
+            const data = await response.json();
+            if (!response.ok || data.error) throw new Error(data.error || 'Compactage impossible');
+            if (data.changed && !opts.team) resetContextMeasure();
+            addMsg($(output), 'system', null, data.changed
+                ? (en ? 'Estimated history size' : 'Taille estimée de l’historique') + ` · ${data.before} → ${data.after} tokens`
+                : (en ? 'Nothing to compact.' : 'Aucun gain de compactage possible.'));
+            return !!data.changed;
+        } catch (error) {
+            addMsg($(output), 'system', null, error.message);
+            return false;
+        }
+    }
     const win = contextWindow(model, submodel);
     const threshold = (model === 'local' || model === 'gguf') ? 0.60 : 0.75;
     const lang = state.language || 'fr';
@@ -203,7 +244,9 @@ async function compactContext(model, submodel, opts = {}) {
             ? 'Summarize the conversation below concisely, keeping every important fact, decision, file and context. Under 250 words:\n\n'
             : 'Resume la conversation ci-dessous de maniere concise, en gardant chaque fait, decision, fichier et contexte important. En moins de 250 mots :\n\n') + text;
         const data = await callAI(model, submodel, prompt, null, [], undefined, []);
-        const summary = (data && data.response) || '';
+        const summary = String((data && data.response) || '').trim();
+        // Without a summary the older messages would simply be lost.
+        if (!summary || data.error) throw new Error('compaction');
         state.chatHistory = [{ role: 'user', content: (lang === 'en' ? '[Earlier context summary]: ' : '[Résumé du contexte précédent] : ') + summary }, ...recent];
         // The new size is unknown until the provider measures the next call.
         resetContextMeasure();
@@ -252,9 +295,21 @@ function setChatBusy(on) {
     btn.innerHTML = on ? STOP_ICON : SEND_ICON;
 }
 
+// Whatever breaks while a message is prepared, the composer is given back:
+// otherwise every later message would only join a queue that never moves.
 async function sendChat(input) {
+    try { return await runChatTurn(input); }
+    catch (error) {
+        chatAbort = null;
+        setChatBusy(false);
+        window.ZaalisReportError?.('chat_turn', error);
+        showToast(state.language === 'en' ? 'Message not sent' : 'Message non envoyé', String(error?.message || error), { icon: '!' });
+    }
+}
+async function runChatTurn(input) {
     const model = modelSelect.value;
-    const submodel = submodelSelect.value;
+    // The model list of a subscription may still be loading: use the saved choice.
+    const submodel = submodelSelect.value || (model === state.config.aiModel ? state.config.aiSubmodel : '') || '';
     if (model === 'gguf' && !submodel) {
         showToast(state.language === 'en' ? 'No GGUF model' : 'Aucun modèle GGUF',
             state.language === 'en' ? 'Install a local model before starting this chat.' : 'Installez un modèle local avant de démarrer ce chat.', { icon: '!' });
@@ -276,8 +331,7 @@ async function sendChat(input) {
     const controller = new AbortController();
     chatAbort = controller;
     setChatBusy(true);
-    try { await maybeCompact(model, submodel); }
-    catch (error) { chatAbort = null; setChatBusy(false); toast(error.message); return; }
+    await maybeCompact(model, submodel);
     if (controller.signal.aborted) { chatAbort = null; setChatBusy(false); return; }
 
     // Project tree goes into the SYSTEM prompt (background), on the first message
@@ -641,9 +695,15 @@ function openSlash(prefix) {
     slashIndex = 0;
     renderSlash();
     slashMenu.classList.add('open');
+    slashMenu.scrollTop = 0;
 }
 function closeSlash() { slashMenu.classList.remove('open'); slashItems = []; }
-function moveSlash(d) { slashIndex = (slashIndex + d + slashItems.length) % slashItems.length; renderSlash(); }
+function moveSlash(d) {
+    slashIndex = (slashIndex + d + slashItems.length) % slashItems.length;
+    renderSlash();
+    // Enter runs the highlighted command: it must never be out of sight.
+    slashMenu.children[slashIndex]?.scrollIntoView({ block: 'nearest' });
+}
 function acceptSlash() {
     const cmd = slashItems[slashIndex];
     closeSlash();
@@ -666,8 +726,12 @@ function handleChatSubmit() {
     if (!text) return;
     closeSlash();
     // Raccourcis façon Claude Code : `!commande` = /run, `# note` = /remember.
-    if (text.startsWith('!') && text.length > 1) text = '/run ' + text.slice(1).trim();
-    else if (/^#\s+\S/.test(text)) text = '/remember ' + text.replace(/^#\s+/, '');
+    // Ils agissent sur le projet : sans projet, ou sur plusieurs lignes (un texte
+    // collé qui commence par un titre Markdown), c'est un message ordinaire.
+    if (state.projectRoot && !text.includes('\n')) {
+        if (text.startsWith('!') && text.length > 1) text = '/run ' + text.slice(1).trim();
+        else if (/^#\s+\S/.test(text)) text = '/remember ' + text.replace(/^#\s+/, '');
+    }
     if (text.startsWith('/')) {
         if (chatAbort) {
             const lang = state.language || 'fr';
@@ -702,7 +766,7 @@ slashInput.addEventListener('keydown', e => {
     if (!slashOpen()) return;
     if (e.key === 'ArrowDown') { e.preventDefault(); e.stopImmediatePropagation(); moveSlash(1); }
     else if (e.key === 'ArrowUp') { e.preventDefault(); e.stopImmediatePropagation(); moveSlash(-1); }
-    else if (e.key === 'Enter' || e.key === 'Tab') { e.preventDefault(); e.stopImmediatePropagation(); acceptSlash(); }
+    else if ((e.key === 'Enter' && !e.shiftKey) || (e.key === 'Tab' && !e.shiftKey)) { e.preventDefault(); e.stopImmediatePropagation(); acceptSlash(); }
     else if (e.key === 'Escape') { e.preventDefault(); e.stopImmediatePropagation(); closeSlash(); }
 }, true);
 document.addEventListener('click', e => { if (!slashMenu.contains(e.target) && e.target !== slashInput) closeSlash(); });

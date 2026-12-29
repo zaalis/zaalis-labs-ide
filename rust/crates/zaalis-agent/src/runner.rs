@@ -1,6 +1,8 @@
 use crate::interaction::PlanAnswer;
+use crate::nudges::*;
 use crate::prompt::system_prompt;
 use crate::session::{SessionInner, SessionRunMode};
+use crate::tool_images::{detach_tool_images, is_tool_images_message, tool_images_message};
 use futures_util::StreamExt;
 use std::sync::Arc;
 use std::time::Instant;
@@ -23,23 +25,15 @@ const MAX_RUNTIME_ROUNDS: u32 = 5_000;
 /// Consecutive provider failures (cut stream, 5xx, rate limit) retried before
 /// the turn gives up. A long autonomous task must survive a network blip.
 const MAX_ROUND_RETRIES: u32 = 10;
-const COMPUTER_CAPTURE_PROMPT: &str =
-    "[Capture actuelle du bureau — utilise cette image pour poursuivre le contrôle.]";
-/// Label of the vision message carrying images that tools other than the
-/// desktop capture returned (a Blender render, an image file that was read…).
-const TOOL_IMAGES_PROMPT_PREFIX: &str = "[Images renvoyées par les outils";
-/// Images one tool call may hand to the model, and one round in total: enough
-/// for "before / after" or a few views, bounded so a request stays affordable.
-const MAX_IMAGES_PER_CALL: usize = 4;
-const MAX_IMAGES_PER_ROUND: usize = 8;
 /// The tools kept when the model's context window cannot hold the whole
 /// catalogue: enough to explore, edit and verify a project.
 /// Every other registered tool stays reachable through tool_search/tool_call.
-const ESSENTIAL_TOOLS: [&str; 25] = [
+const ESSENTIAL_TOOLS: [&str; 27] = [
     "read", "list", "tree", "glob", "grep", "code_search", "edit", "write", "apply_patch", "run",
     "todo", "workspace", "enter_plan_mode", "exit_plan_mode", "web_search", "web_fetch",
-    "tool_search", "tool_describe", "tool_call", "request_user_input",
+    "tool_search", "tool_describe", "tool_call", "request_user_input", "mcp",
     "spawn_agent", "spawn_agents", "agent_status", "agent_wait", "agent_cancel",
+    "agent_message",
 ];
 const REDUCED_TOOLS_NOTE: &str = "\n\nCONTEXTE RÉDUIT : la fenêtre de contexte du modèle est petite, seuls les outils essentiels sont proposés pour ce tour.";
 /// Corrections a model without native tools may get, in a row, for an
@@ -50,143 +44,6 @@ const MAX_TOOL_REPAIRS: u32 = 2;
 const BASE_OUTPUT_TOKENS: usize = 8_192;
 const LARGE_OUTPUT_TOKENS: usize = 32_768;
 const TRUNCATED_CALL_NOTE: &str = " Ta réponse précédente a été coupée par la limite de longueur : écris les gros contenus en plusieurs appels plus petits.";
-/// The same tool failing with the same error this many times in a row ends
-/// the turn: past that point the model is looping, not making progress.
-const MAX_REPEATED_TOOL_FAILURES: u32 = 3;
-const REPEATED_FAILURE_HINT: &str = "Cet appel a déjà échoué avec la même erreur. Ne le renvoie pas tel quel : corrige les arguments selon le schéma, utilise un autre outil, ou explique le blocage à l'utilisateur.";
-
-/// Consecutive identical failures of one tool, whatever the arguments: a
-/// model that varies only an objective text is still repeating one mistake.
-#[derive(Debug, Default)]
-struct FailureStreak {
-    key: Option<(String, String)>,
-    count: u32,
-}
-
-impl FailureStreak {
-    /// Record one outcome and return how many times in a row it has failed
-    /// the same way (0 after a success or a different error).
-    fn observe(&mut self, tool: &str, outcome: &ToolOutcome) -> u32 {
-        let error = match outcome {
-            ToolOutcome::Error { message, .. } => message.clone(),
-            ToolOutcome::Denied { reason, .. } => reason.clone(),
-            _ => {
-                *self = Self::default();
-                return 0;
-            }
-        };
-        let key = (tool.to_owned(), error);
-        if self.key.as_ref() == Some(&key) {
-            self.count = self.count.saturating_add(1);
-        } else {
-            self.key = Some(key);
-            self.count = 1;
-        }
-        self.count
-    }
-}
-/// Relaunches, in a row and without any tool call in between, of a model that
-/// stopped while its todo list still had open items. Past that, the model is
-/// telling us it is done or blocked: the turn ends normally.
-const MAX_TODO_NUDGES_IN_A_ROW: u32 = 2;
-/// Total relaunches for open todos in one turn: a long task gets many, a model
-/// that keeps a stale list forever cannot loop until the safety ceiling.
-const MAX_TODO_NUDGES: u32 = 40;
-
-/// The reminder sent when the model stops with work left on its own list.
-fn todo_continue_prompt(open: &[String]) -> String {
-    let shown: Vec<String> = open.iter().take(8).map(|item| format!("- {item}")).collect();
-    let more = open.len().saturating_sub(shown.len());
-    format!(
-        "Ta liste de travail contient encore {} étape(s) non terminée(s) :\n{}{}\nContinue le travail maintenant avec les outils, sans redemander de confirmation. Si une étape est réellement terminée, marque-la completed avec todo ; si elle est impossible ou bloquée, retire-la de la liste et explique pourquoi dans ta réponse finale.",
-        open.len(),
-        shown.join("\n"),
-        if more > 0 { format!("\n… et {more} autre(s)") } else { String::new() }
-    )
-}
-
-/// The open items of a todo tool result (anything not completed).
-fn open_todo_items(outcome: &ToolOutcome) -> Option<Vec<String>> {
-    let ToolOutcome::Ok { result, .. } = outcome else { return None };
-    let items = result.as_array()?;
-    Some(
-        items
-            .iter()
-            .filter(|item| item.get("status").and_then(serde_json::Value::as_str) != Some("completed"))
-            .filter_map(|item| item.get("text").and_then(serde_json::Value::as_str))
-            .map(str::to_owned)
-            .collect(),
-    )
-}
-
-/// Same reminder as ACTION_NUDGE, for a model that calls tools natively.
-const NATIVE_ACTION_NUDGE: &str = "Tu as annoncé une action sans l'exécuter. Si un outil est nécessaire, appelle-le maintenant ; sinon donne directement ta réponse finale.";
-const ACTION_NUDGE: &str = "Tu as annoncé une action sans l'exécuter. Si un outil est nécessaire, réponds maintenant par son appel JSON {\"tool_call\":{\"name\":\"…\",\"arguments\":{…}}} et rien après ; sinon donne directement ta réponse finale.";
-
-/// The instruction sent back when a call under the fallback protocol could
-/// not be read. It names the defect, since a small model fixes what it is told.
-fn tool_repair_prompt(reason: &str) -> String {
-    format!(
-        "Ton appel d'outil n'a pas été exécuté : {reason}. Réessaie en terminant ta réponse par UN SEUL objet JSON valide, sans rien écrire après :\n{{\"tool_call\":{{\"name\":\"<nom>\",\"arguments\":{{ ... }}}}}}\nSi aucun outil n'est nécessaire, réponds directement en texte."
-    )
-}
-
-/// Whether a short answer ends by announcing an action it never performed
-/// ("Commençons par lister le dossier."). Small local models without native
-/// tools often stop there; only then is the model reminded to act.
-pub(crate) fn announces_pending_action(text: &str) -> bool {
-    let text = text.trim();
-    if text.is_empty() || text.chars().count() > 600 {
-        return false;
-    }
-    let last = text
-        .rsplit("\n\n")
-        .next()
-        .unwrap_or(text)
-        .to_lowercase();
-    const ANNOUNCES: [&str; 12] = [
-        "je vais", "je commence", "commençons", "commencons", "laisse-moi", "laissez-moi",
-        "je m'apprête", "d'abord", "let me", "i'll", "i will", "first,",
-    ];
-    const ACTIONS: [&str; 30] = [
-        "lister", "lire", "analyser", "explorer", "examiner", "afficher", "vérifier", "verifier",
-        "rechercher", "chercher", "ouvrir", "exécuter", "executer", "lancer", "regarder",
-        "consulter", "parcourir", "inspecter", "créer", "modifier", "list", "read", "check",
-        "look", "open", "run", "search", "explore", "inspect", "create",
-    ];
-    ANNOUNCES.iter().any(|phrase| last.contains(phrase))
-        && ACTIONS.iter().any(|verb| last.contains(verb))
-}
-
-/// The desktop-mode instructions, naming the tools the turn actually has.
-fn desktop_mode_prompt(tools: &[zaalis_tools::ToolDefinition]) -> String {
-    let has = |name: &str| tools.iter().any(|tool| tool.name == name);
-    let mut prompt = String::from("\n\nMODE CONTRÔLE DU BUREAU : tu pilotes le PC avec computer ET tu gardes tous tes autres outils");
-    let others: Vec<&str> = [
-        ("run", "run (commandes)"),
-        ("process", "process (tâches de fond)"),
-        ("read", "fichiers (read/write/edit)"),
-        ("browser", "browser"),
-        ("web_search", "web_search/web_fetch"),
-        ("workspace", "workspace (projet, GitHub)"),
-        ("mcp", "mcp, mcp_resources"),
-        ("skill", "skill"),
-        ("spawn_agent", "sous-agents"),
-    ]
-    .iter()
-    .filter(|(name, _)| has(name))
-    .map(|(_, label)| *label)
-    .collect();
-    if !others.is_empty() {
-        prompt.push_str(" : ");
-        prompt.push_str(&others.join(", "));
-    }
-    prompt.push_str(". Choisis le chemin le plus sûr : une commande, un fichier, une API ou un serveur MCP (Blender par exemple) bat une suite de clics ; garde computer pour ce qui n’existe qu’à l’écran. ");
-    prompt.push_str("Gestes de computer : click/double_click/triple_click (sélectionner une ligne), mouse_down/mouse_up (glisser précis, sélection longue), hold_key (maintenir une touche N secondes), cursor_position, clipboard_read/clipboard_write (coller un long texte, récupérer un texte copié), zoom (agrandir une zone pour lire un petit texte), batch (plusieurs gestes en un appel quand l’état est connu). ");
-    prompt.push_str("Après une action importante, inspect dit si l’écran a VRAIMENT changé : fie-toi à ce verdict. Termine dès que le résultat demandé est confirmé.");
-    prompt
-}
-
 #[derive(Debug)]
 struct ToolExecution {
     outcome: ToolOutcome,
@@ -206,7 +63,7 @@ enum ToolCategory {
 fn tool_category(name: &str) -> ToolCategory {
     match name {
         "write" | "apply_patch" | "edit" => ToolCategory::Mutate,
-        "read" | "grep" | "code_search" | "list" | "tree" | "glob" => ToolCategory::Verify,
+        "read" | "grep" | "code_search" | "list" | "tree" | "glob" | "lsp" => ToolCategory::Verify,
         _ => ToolCategory::Other,
     }
 }
@@ -232,6 +89,7 @@ fn is_parallel_safe_tool(name: &str) -> bool {
             | "agent_status"
             | "tool_search"
             | "tool_describe"
+            | "lsp"
     )
 }
 
@@ -267,9 +125,12 @@ pub(crate) async fn run_agent(
     cancel: CancellationToken,
 ) -> Result<AgentRun> {
     let started = Instant::now();
+    let inbox = session.inbox.open(&node.id);
     let mut usage = node.usage;
     let mut timeline = Timeline::default();
     let mut tools_used = Vec::new();
+    let mut science_results = Vec::new();
+    let mut qe_completed = false;
     let mut files_changed = Vec::new();
     // Completion-gate bookkeeping. `verified_since_mutation` starts true so a
     // turn that never mutates anything (a chat answer, a read-only agent) can
@@ -296,6 +157,8 @@ pub(crate) async fn run_agent(
     let mut action_nudged = false;
     let mut round_retries = 0_u32;
     let mut output_cap = BASE_OUTPUT_TOKENS;
+    let mut attempted_summary = false;
+    let mut recovered_overflow = false;
     let mut envelope_extended = false;
     let mut open_todos: Vec<String> = Vec::new();
     let mut todo_nudges = 0_u32;
@@ -362,6 +225,9 @@ pub(crate) async fn run_agent(
         if cancel.is_cancelled() {
             return Err(ZaalisError::cancelled());
         }
+        if let Some(message) = inbox.read() {
+            history.push(Message::user(message));
+        }
         usage.wall_time_ms = started.elapsed().as_millis() as u64;
         if let Some(limit) = usage.exceeded(&node.budget) {
             if !request_budget(&session, &mut node, &mut usage, limit, &cancel).await? {
@@ -389,8 +255,40 @@ pub(crate) async fn run_agent(
         let mut tools: Vec<ToolSpec> = available_tools.into_iter().map(|tool| ToolSpec {
             name: tool.name, description: tool.description, schema: tool.input_schema,
         }).collect();
+        // A fixed two-cutoff study has only one relevant calculation method.
+        // Tool dispatch still checks MCP permissions for every invocation.
+        let qe_job = node.role.label.starts_with("HRE · H₂ · ") && !planning;
+        if qe_job {
+            tools.retain(|t| !qe_completed && t.name == "mcp");
+            if let Some(tool) = tools.first_mut() {
+                tool.description = "Quantum ESPRESSO H2 SCF. Set server=hre, tool=qe and provide all three integers in arguments.".into();
+                tool.schema = serde_json::json!({
+                    "type":"object", "additionalProperties":false,
+                    "required":["server","tool","arguments"],
+                    "properties":{
+                        "server":{"type":"string","enum":["hre"]},
+                        "tool":{"type":"string","enum":["qe"]},
+                        "arguments":{"type":"object","additionalProperties":false,
+                            "required":["distance_pm","cutoff_ry","cell_bohr"],
+                            "properties":{
+                                "distance_pm":{"type":"integer","enum":[74]},
+                                "cutoff_ry":{"type":"integer","enum":[50,60]},
+                                "cell_bohr":{"type":"integer","enum":[20]}
+                            }}
+                    }
+                });
+            }
+            runtime_system.push_str(if qe_completed {
+                "\nCalculation complete. Report the measured output, parameters and ID in plain text. No more tools."
+            } else {
+                "\nFor this hydrogen calculation use only mcp. Never wrap a tool call in Markdown. After a successful calculation, stop and give the energy, parameters and ID."
+            });
+        }
         let capabilities = session.providers.metadata(node.model.provider)
             .map(|(_, caps)| caps.for_binding(&node.model)).unwrap_or_default();
+        if !qe_job && std::env::var("ZAALIS_TOOL_CATALOG").as_deref() != Ok("full") {
+            crate::catalog::select(&mut tools, &history, &mut runtime_system);
+        }
         let context = capabilities.max_context as usize;
         let output_reserve = (context / 5).clamp(256, output_cap);
         let overhead_of = |system: &str, tools: &[ToolSpec]| -> Result<usize> {
@@ -418,13 +316,44 @@ pub(crate) async fn run_agent(
                 "Le contexte du modèle ({context} tokens) est trop petit pour les instructions et outils actifs (environ {overhead} tokens). Augmenter la taille de contexte (16384 ou plus pour un modèle local) ou réduire les outils."
             )));
         }
-        if crate::context::compact(&mut history, input_budget)? {
+        let mut messages = crate::prompt_history::render(&history);
+        let mut size = crate::context::estimate(&messages);
+        // Once the context has emptied, a long turn may fill it again.
+        if size < input_budget / 2 { attempted_summary = false; }
+        if !attempted_summary && !qe_job && size >= input_budget * 3 / 4 {
+            attempted_summary = true;
+            let mut lighter = history.clone();
+            if crate::context::trim_old_results(&mut lighter) {
+                history = lighter;
+                messages = crate::prompt_history::render(&history);
+                size = crate::context::estimate(&messages);
+                usage.context_compactions = usage.context_compactions.saturating_add(1);
+            }
+            if size < input_budget * 3 / 5 {
+                // Enough room again without a summary.
+            } else if let Some(mut shorter) = crate::summary::condense(&session, &node, &history, &mut usage, &cancel).await {
+                crate::context::note_changed_files(&mut shorter, &files_changed);
+                let view = crate::prompt_history::render(&shorter);
+                if crate::context::estimate(&view) < crate::context::estimate(&messages) {
+                    history = shorter;
+                    messages = view;
+                    usage.context_compactions = usage.context_compactions.saturating_add(1);
+                }
+            }
+            session.update_usage(&node.id, usage).await;
+            if cancel.is_cancelled() { break; }
+        }
+        if crate::context::estimate(&messages) > input_budget
+            && crate::context::compact(&mut history, input_budget)?
+        {
             crate::context::note_changed_files(&mut history, &files_changed);
+            // Rebuild references only from results that survived compaction.
+            messages = crate::prompt_history::render(&history);
             usage.context_compactions = usage.context_compactions.saturating_add(1);
             session.update_usage(&node.id, usage).await;
         }
         session.checkpoint_history(&node.id, &history).await;
-        let estimated_input=(crate::context::estimate(&history)+overhead) as u64;
+        let estimated_input=(crate::context::estimate(&messages)+overhead) as u64;
         let output=remaining_tokens(&node,&usage).unwrap_or(output_reserve as u32).min(output_reserve as u32);
         let (mut reservation,allowed_output)=match crate::envelope::Reservation::acquire(Arc::clone(&session),estimated_input,output).await {
             Ok(acquired) => { envelope_extended = false; acquired }
@@ -447,7 +376,7 @@ pub(crate) async fn run_agent(
         let request = TurnRequest {
             binding: node.model.clone(),
             system: runtime_system,
-            messages: history.clone(),
+            messages,
             tools,
             reasoning: node.model.reasoning,
             max_output_tokens: Some(allowed_output),
@@ -458,6 +387,14 @@ pub(crate) async fn run_agent(
         let mut telemetry = crate::telemetry::ProviderCall::new(session.config.usage_store.clone(), session.config.session_id.to_string(), node.model.provider.to_string(), node.model.model.clone().unwrap_or_default());
         let mut stream = match session.providers.stream_turn(request, cancel.clone()).await {
             Ok(stream) => stream,
+            Err(error) if !recovered_overflow && crate::context::recover_overflow(&error, &mut history) => {
+                recovered_overflow = true;
+                usage.context_compactions = usage.context_compactions.saturating_add(1);
+                crate::context::note_changed_files(&mut history, &files_changed);
+                reservation.settle(Some(Usage::default())).await;
+                telemetry.complete();
+                continue;
+            }
             Err(error) if error.is_retryable() && round_retries < MAX_ROUND_RETRIES => {
                 reservation.settle(None).await;
                 telemetry.complete();
@@ -485,6 +422,7 @@ pub(crate) async fn run_agent(
         let mut stop_reason = StopReason::EndTurn;
         let mut invalid_call: Option<String> = None;
         let mut retry_after: Option<zaalis_providers::ProviderError> = None;
+        let mut retry_compacted = false;
         while let Some(event) = stream.next().await {
             match event {
                 TurnEvent::TextDelta { text: delta } => {
@@ -515,6 +453,13 @@ pub(crate) async fn run_agent(
                 } => state = Some(provider_state),
                 TurnEvent::Completed { reason } => stop_reason = reason,
                 TurnEvent::Failed { error } => {
+                    if !recovered_overflow && text.is_empty() && reasoning.is_empty()
+                        && calls.is_empty() && !usage_reported
+                        && crate::context::recover_overflow(&error, &mut history)
+                    {
+                        retry_compacted = true;
+                        break;
+                    }
                     // A stream cut halfway (network, 5xx, overload) is retried:
                     // tools only run once a round completes, so replaying the
                     // round cannot run anything twice.
@@ -534,10 +479,27 @@ pub(crate) async fn run_agent(
                 TurnEvent::ToolCallStarted { .. } | TurnEvent::ToolCallDelta { .. } => {}
             }
         }
+        if retry_compacted {
+            recovered_overflow = true;
+            usage.context_compactions = usage.context_compactions.saturating_add(1);
+            crate::context::note_changed_files(&mut history, &files_changed);
+            reservation.settle(Some(Usage::default())).await;
+            telemetry.complete();
+            continue;
+        }
         reservation.settle(usage_reported.then_some(round_usage)).await;
         telemetry.complete();
         if let Some(error) = retry_after {
             close_stream_segments(&session, &mut timeline);
+            // llama.cpp can reject its own generated function syntax. Replaying
+            // it verbatim cannot repair that. Use the existing strict JSON tool
+            // adapter for the remainder of this agent's turn only.
+            if qe_job && capabilities.native_tools && error.message.contains("peg-native")
+                && matches!(node.model.provider, zaalis_core::ProviderId::Compat | zaalis_core::ProviderId::Gguf)
+            {
+                node.model.capabilities.get_or_insert_with(Default::default).native_tools = Some(false);
+                continue;
+            }
             round_retries += 1;
             wait_before_retry(&session, &node, &error, round_retries, &cancel).await?;
             continue;
@@ -651,6 +613,9 @@ pub(crate) async fn run_agent(
                 {
                     let mut outcome = execution.outcome;
                     let mut images = execution.images;
+                    if qe_job && matches!(&outcome, ToolOutcome::Ok { summary, .. } if summary == "MCP hre.qe") {
+                        qe_completed = true;
+                    }
                     finish_tool_segment(
                         &session,
                         segment,
@@ -669,6 +634,7 @@ pub(crate) async fn run_agent(
                         images.clear();
                     }
                     collect_web_usage(&effective_name, &outcome, &mut usage);
+                    collect_hre(&outcome, &mut science_results);
                     // Only a write, edit or patch changes files; a read result
                     // also lists paths and must not be reported as a change.
                     if matches!(tool_category(&effective_name), ToolCategory::Mutate) {
@@ -764,6 +730,9 @@ pub(crate) async fn run_agent(
                         execute_tool(&session, &node, &mut timeline, call.clone(), cancel.clone())
                             .await?;
                     let mut outcome = execution.outcome;
+                    if qe_job && matches!(&outcome, ToolOutcome::Ok { summary, .. } if summary == "MCP hre.qe") {
+                        qe_completed = true;
+                    }
                     let mut images = execution.images;
                     if !images.is_empty() && !capabilities.vision {
                         // Say so instead of dropping the picture silently: the
@@ -779,6 +748,7 @@ pub(crate) async fn run_agent(
                         images.clear();
                     }
                     collect_web_usage(&effective_name, &outcome, &mut usage);
+                    collect_hre(&outcome, &mut science_results);
                     // Only a write, edit or patch changes files; a read result
                     // also lists paths and must not be reported as a change.
                     if matches!(tool_category(&effective_name), ToolCategory::Mutate) {
@@ -924,11 +894,19 @@ pub(crate) async fn run_agent(
             ));
             continue;
         }
+        if let Some(message) = inbox.read_or_close() {
+            history.push(Message::user(message));
+            continue;
+        }
         break;
     }
 
     usage.wall_time_ms = started.elapsed().as_millis() as u64;
     let mut summary = last_assistant_text(&history);
+    if node.role.label.starts_with("HRE ") && !science_results.is_empty() {
+        summary.push_str("\nMCP hre · résultats numériques des appels réussis, à comparer directement :\n");
+        summary.push_str(&science_results.join("\n"));
+    }
     if let Some(notice) = &stop_notice {
         summary.push_str(notice);
     }
@@ -1174,76 +1152,6 @@ async fn execute_tool_raw(
     Ok(execution)
 }
 
-/// Takes the images out of a tool result so they reach the model as vision
-/// attachments rather than as base64 text. Two shapes are understood:
-///   - `images: [{mime, data}]`, the IDE's own tools (desktop capture, read);
-///   - MCP content items `{type:"image", data, mimeType}`, which any MCP
-///     server may return; each is replaced by a short text placeholder.
-fn detach_tool_images(outcome: &mut ToolOutcome) -> Vec<zaalis_providers::ImagePart> {
-    let ToolOutcome::Ok { result, .. } = outcome else {
-        return Vec::new();
-    };
-    let Some(object) = result.as_object_mut() else {
-        return Vec::new();
-    };
-    let mut detached = Vec::new();
-    if let Some(images) = object
-        .remove("images")
-        .and_then(|value| value.as_array().cloned())
-    {
-        detached.extend(images.iter().filter_map(|image| {
-            image_part(image.get("mime")?.as_str()?, image.get("data")?.as_str()?)
-        }));
-        detached.truncate(MAX_IMAGES_PER_CALL);
-    }
-    if let Some(content) = object
-        .get_mut("content")
-        .and_then(serde_json::Value::as_array_mut)
-    {
-        for item in content.iter_mut() {
-            if item.get("type").and_then(serde_json::Value::as_str) != Some("image") {
-                continue;
-            }
-            let part = item
-                .get("mimeType")
-                .or_else(|| item.get("mime"))
-                .and_then(serde_json::Value::as_str)
-                .zip(item.get("data").and_then(serde_json::Value::as_str))
-                .and_then(|(mime, data)| image_part(mime, data));
-            let placeholder = match part {
-                Some(part) if detached.len() < MAX_IMAGES_PER_CALL => {
-                    detached.push(part);
-                    format!("[image {} jointe au message suivant]", detached.len())
-                }
-                Some(_) => "[image non transmise : trop d’images pour un seul appel]".to_owned(),
-                None => "[image illisible ignorée]".to_owned(),
-            };
-            *item = serde_json::json!({ "type": "text", "text": placeholder });
-        }
-    }
-    if !detached.is_empty() {
-        object.insert("capture_attached".into(), serde_json::Value::Bool(true));
-        object.insert(
-            "images_attached".into(),
-            serde_json::Value::from(detached.len()),
-        );
-    }
-    detached
-}
-
-/// A malformed or unexpectedly enormous reply must never be replayed into a
-/// provider request.
-fn image_part(mime: &str, data: &str) -> Option<zaalis_providers::ImagePart> {
-    if !mime.starts_with("image/") || mime.len() > 64 || data.is_empty() || data.len() > 12_000_000
-    {
-        return None;
-    }
-    Some(zaalis_providers::ImagePart {
-        mime: mime.into(),
-        data: data.into(),
-    })
-}
-
 /// The first line of a failed outcome's message, for a user-facing notice.
 fn outcome_error_text(outcome: &ToolOutcome) -> String {
     let text = match outcome {
@@ -1265,44 +1173,6 @@ fn set_result_field(outcome: &mut ToolOutcome, key: &str, value: serde_json::Val
             object.insert(key.into(), value);
         }
     }
-}
-
-/// The vision message for this round's images, labelled with where they come
-/// from. A desktop capture alone keeps the wording the desktop mode expects.
-fn tool_images_message(
-    round_images: Vec<(String, Vec<zaalis_providers::ImagePart>)>,
-) -> Option<Message> {
-    let mut sources = Vec::new();
-    let mut images = Vec::new();
-    for (tool, list) in round_images {
-        let room = MAX_IMAGES_PER_ROUND.saturating_sub(images.len());
-        if room == 0 {
-            break;
-        }
-        let taken = list.len().min(room);
-        sources.push((tool, taken));
-        images.extend(list.into_iter().take(taken));
-    }
-    if images.is_empty() {
-        return None;
-    }
-    let text = if sources.len() == 1 && sources[0].0 == "computer" && images.len() == 1 {
-        COMPUTER_CAPTURE_PROMPT.to_owned()
-    } else {
-        let listed = sources
-            .iter()
-            .map(|(tool, count)| format!("{tool} ({count})"))
-            .collect::<Vec<_>>()
-            .join(", ");
-        format!("{TOOL_IMAGES_PROMPT_PREFIX} de ce tour : {listed} — examine-les pour poursuivre la tâche.]")
-    };
-    Some(Message::User { text, images })
-}
-
-fn is_tool_images_message(message: &Message) -> bool {
-    matches!(message, Message::User { text, images }
-        if !images.is_empty()
-            && (text == COMPUTER_CAPTURE_PROMPT || text.starts_with(TOOL_IMAGES_PROMPT_PREFIX)))
 }
 
 async fn execute_hooks(
@@ -1533,6 +1403,24 @@ fn collect_changed_files(outcome: &ToolOutcome, files: &mut Vec<String>) {
     }
 }
 
+/// Preserve numerical receipts when the model omits them from its report.
+fn collect_hre(outcome: &ToolOutcome, records: &mut Vec<String>) {
+    let ToolOutcome::Ok { summary, result, .. } = outcome else { return };
+    if !matches!(summary.as_str(), "MCP hre.atom" | "MCP hre.radial") || records.len() >= 16 {
+        return;
+    }
+    let Some(text) = result.pointer("/content/0/text").and_then(|v| v.as_str()) else { return };
+    let Some((_, raw)) = text.split_once('\n') else { return };
+    let Ok(data) = serde_json::from_str::<serde_json::Value>(raw) else { return };
+    if let (Some(id), Some(energy), Some(ppm)) = (
+        data["id"].as_str().filter(|s| s.len() == 36 && s.bytes().all(|b| b.is_ascii_hexdigit() || b == b'-')),
+        data.pointer("/result/checks/ionization/value").and_then(|v| v.as_f64()),
+        data.pointer("/result/checks/ionization/error_ppm").and_then(|v| v.as_f64()),
+    ) {
+        records.push(format!("{summary} · ionisation {energy:.9} eV · Δ NIST {ppm:.4} ppm · {id}"));
+    }
+}
+
 /// Record evidence-based web usage in the same `Usage` object consumed by the
 /// GUI, the CLI and the agent report.  The counters are deliberately derived
 /// from successful typed tool payloads instead of model prose: a citation the
@@ -1616,101 +1504,6 @@ mod tests {
     use serde_json::json;
 
     #[test]
-    fn computer_capture_is_an_attachment_not_tool_result_text() {
-        let screenshot = "a".repeat(2_700_000);
-        let mut outcome = ToolOutcome::Ok {
-            summary: "computer observe".into(),
-            result: json!({
-                "name": "computer",
-                "text": "Capture d’écran actuelle fournie au modèle.",
-                "images": [{ "mime": "image/png", "data": screenshot }]
-            }),
-            duration_ms: 1,
-        };
-
-        let images = detach_tool_images(&mut outcome);
-
-        assert_eq!(images.len(), 1);
-        assert_eq!(images[0].data.len(), 2_700_000);
-        let encoded = serde_json::to_string(&outcome).expect("outcome serializes");
-        assert!(!encoded.contains("aaaa"));
-        assert_eq!(outcome_result(&outcome)["capture_attached"], true);
-        assert_eq!(outcome_result(&outcome)["images_attached"], 1);
-    }
-
-    #[test]
-    fn mcp_image_content_becomes_attachments_with_text_placeholders() {
-        let item = |data: &str| json!({ "type": "image", "mimeType": "image/png", "data": data });
-        let mut outcome = ToolOutcome::Ok {
-            summary: "MCP blender.viewport_screenshot".into(),
-            result: json!({
-                "content": [
-                    { "type": "text", "text": "Vue 3D" },
-                    item("one"), item("two"), item("three"), item("four"), item("five"),
-                    { "type": "image", "mimeType": "text/html", "data": "<script>" },
-                ],
-                "isError": false
-            }),
-            duration_ms: 1,
-        };
-
-        let images = detach_tool_images(&mut outcome);
-
-        assert_eq!(
-            images
-                .iter()
-                .map(|image| image.data.as_str())
-                .collect::<Vec<_>>(),
-            ["one", "two", "three", "four"]
-        );
-        let result = outcome_result(&outcome);
-        let content = result["content"].as_array().unwrap();
-        assert_eq!(content[0]["text"], "Vue 3D");
-        assert_eq!(
-            content[1],
-            json!({ "type": "text", "text": "[image 1 jointe au message suivant]" })
-        );
-        assert_eq!(
-            content[5]["text"],
-            "[image non transmise : trop d’images pour un seul appel]"
-        );
-        assert_eq!(content[6]["text"], "[image illisible ignorée]");
-        assert!(content.iter().all(|item| item["type"] == "text"));
-        assert_eq!(result["images_attached"], 4);
-    }
-
-    #[test]
-    fn a_round_of_images_is_one_labelled_vision_message() {
-        let part = |data: &str| zaalis_providers::ImagePart {
-            mime: "image/png".into(),
-            data: data.into(),
-        };
-        assert!(tool_images_message(Vec::new()).is_none());
-        let desktop = tool_images_message(vec![("computer".into(), vec![part("d")])]).unwrap();
-        assert!(
-            matches!(&desktop, Message::User { text, images } if text == COMPUTER_CAPTURE_PROMPT && images.len() == 1)
-        );
-        let mixed = tool_images_message(vec![
-            ("computer".into(), vec![part("d")]),
-            (
-                "mcp".into(),
-                (0..10).map(|i| part(&i.to_string())).collect(),
-            ),
-        ])
-        .unwrap();
-        let Message::User { text, images } = &mixed else {
-            panic!("user message")
-        };
-        assert!(text.starts_with(TOOL_IMAGES_PROMPT_PREFIX));
-        assert!(text.contains("computer (1), mcp (7)"));
-        assert_eq!(images.len(), MAX_IMAGES_PER_ROUND);
-        assert!(is_tool_images_message(&mixed) && is_tool_images_message(&desktop));
-        assert!(!is_tool_images_message(&Message::user(
-            "[Images renvoyées par les outils, sans image]"
-        )));
-    }
-
-    #[test]
     fn web_usage_counts_only_successful_typed_evidence() {
         let mut usage = Usage::default();
         let ok = |result| ToolOutcome::Ok {
@@ -1747,12 +1540,5 @@ mod tests {
         assert_eq!(usage.web_queries, 2);
         assert_eq!(usage.web_results, 4);
         assert_eq!(usage.web_pages_read, 2);
-    }
-
-    fn outcome_result(outcome: &ToolOutcome) -> &serde_json::Value {
-        match outcome {
-            ToolOutcome::Ok { result, .. } => result,
-            _ => panic!("expected successful tool outcome"),
-        }
     }
 }

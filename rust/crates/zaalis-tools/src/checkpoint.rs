@@ -207,7 +207,7 @@ fn resolve_paths(context: &ToolContext, inputs: &[String]) -> Result<(Vec<String
 
 fn id_schema() -> Value {
     object(
-        json!({"checkpoint_id":{"type":"string","pattern":"^ckpt_"}}),
+        json!({"checkpoint_id":{"type":"string","pattern":"^ckpt_.*$"}}),
         &["checkpoint_id"],
     )
 }

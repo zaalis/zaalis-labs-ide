@@ -78,11 +78,11 @@ function request(method, pathname, { body, cookie } = {}) {
 // the server answers with a non-streamed body (older build, or an early JSON
 // error such as 401/400), it transparently buffers + JSON-parses instead, so
 // callers always get the same { status, json } shape.
-function requestStream(method, pathname, { body, cookie, onEvent } = {}) {
+function requestStream(method, pathname, { body, cookie, onEvent, signal } = {}) {
   return new Promise((resolve, reject) => {
     const data = body ? Buffer.from(JSON.stringify(body)) : null;
     const req = http.request(
-      { host: HOST, port: PORT, method, path: pathname, signal: requests.abort ? requests.abort.signal : undefined, headers: {
+      { host: HOST, port: PORT, method, path: pathname, signal: signal || requests.abort?.signal, headers: {
         ...(data ? { 'Content-Type': 'application/json', 'Content-Length': data.length } : {}),
         ...(cookie ? { Cookie: cookie } : {}),
         Accept: 'application/x-ndjson',

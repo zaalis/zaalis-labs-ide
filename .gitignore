@@ -57,3 +57,5 @@ native/package-linux/
 native/whisper/whisper-cli
 native/macos-computer-bridge
 native/macos-speech-transcriber
+# Built on the Mac of compilation and brought back
+dist-mac/

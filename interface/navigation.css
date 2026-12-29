@@ -1,0 +1,321 @@
+/* zaalis IDE - remote access, projects and conversations. Loaded in the order of index.html. */
+/* ==========================================================
+   REMOTE CONTROL — topbar button + pairing modal
+   ========================================================== */
+.remote-btn{position:relative;}
+.remote-dot{position:absolute;top:5px;right:5px;width:7px;height:7px;border-radius:50%;background:var(--text-3);display:none;border:1.5px solid var(--bg-1,#101013);}
+.remote-dot.on{display:block;background:var(--green);box-shadow:0 0 0 0 rgba(34,197,94,.5);animation:none;}
+@keyframes remote-pulse{0%{box-shadow:0 0 0 0 rgba(34,197,94,.45);}70%{box-shadow:0 0 0 5px rgba(34,197,94,0);}100%{box-shadow:0 0 0 0 rgba(34,197,94,0);}}
+.remote-body .form-hint{color:var(--text-1);line-height:1.55;margin-bottom:12px;}
+.remote-points{margin:10px 0 0;padding:8px 12px;display:flex;flex-direction:column;gap:8px;background:rgba(255,255,255,.025);border:1px solid var(--border-subtle);border-radius:var(--radius-field);}
+.remote-points li{position:relative;font-size:12px;color:var(--text-2);line-height:1.45;padding-left:16px;}
+.remote-points li::before{content:'';position:absolute;left:0;top:.62em;width:5px;height:5px;border-radius:50%;background:var(--green);box-shadow:0 0 0 3px rgba(34,197,94,.1);}
+.remote-qr{display:flex;justify-content:center;padding:12px 0 8px;}
+.remote-qr img{width:220px;height:220px;border-radius:var(--radius-field);background:var(--bg-1);padding:8px;box-shadow:0 12px 34px rgba(0,0,0,.35);}
+.remote-qr-stage{position:relative;width:220px;height:220px;border-radius:var(--radius-field);isolation:isolate;}
+.remote-qr-stage img{display:block;}
+/* Hovering the code leaves soft puffs of violet mist that swell and fade. */
+.remote-qr-mist{position:absolute;width:84px;height:84px;border-radius:50%;background:radial-gradient(circle,rgba(139,92,246,.62) 0%,rgba(139,92,246,.34) 45%,rgba(139,92,246,0) 72%);filter:blur(8px);mix-blend-mode:multiply;pointer-events:none;z-index:2;animation:none;}
+@keyframes qr-mist{from{opacity:.75;transform:translate(-50%,-50%) scale(.35);}to{opacity:0;transform:translate(calc(-50% + var(--drift-x,0px)),calc(-50% - 18px)) scale(1.5);}}
+@media(prefers-reduced-motion:reduce){.remote-qr-mist{display:none;}}
+.remote-scan-hint{text-align:center;font-size:12px;color:var(--text-2);margin:4px 0 12px;}
+.remote-url-row{display:flex;gap:8px;align-items:center;}
+.remote-url-row input{flex:1;min-width:0;background:var(--bg-0);border:1px solid var(--border);border-radius:var(--radius-sm);padding:8px 8px;color:var(--text-2);font-family:var(--font-mono);font-size:11px;}
+.remote-status-line{display:flex;align-items:center;gap:8px;margin-top:12px;padding:8px 8px;border-radius:var(--radius-field);background:rgba(34,197,94,.08);border:1px solid rgba(34,197,94,.18);font-size:12px;color:var(--text-1);}
+.remote-status-line .remote-dot{position:static;display:block;width:8px;height:8px;border:none;}
+.remote-error{color:var(--red);font-size:12px;margin-top:10px;}
+
+/* Project Dropdown Row */
+.project-dropdown-row {
+    display: flex;
+    align-items: center;
+    padding:4px 4px;
+    border-radius:var(--radius-sm);
+    transition: background 0.15s;
+}
+.project-dropdown-row:hover {
+    background: var(--bg-hover);
+}
+.proj-dropdown-chev-btn {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    background: transparent;
+    border: 0;
+    color: var(--text-3);
+    cursor: pointer;
+    width: 18px;
+    height: 18px;
+    padding:0;
+    margin-right: 2px;
+}
+.proj-dropdown-chev-btn:hover {
+    color: var(--text-0);
+}
+.proj-dropdown-chev {
+    transition: transform 0.15s ease;
+}
+.proj-dropdown-chev.expanded {
+    transform: rotate(90deg);
+}
+.proj-dropdown-name-btn {
+    display: flex;
+    align-items: center;
+    gap:8px;
+    background: transparent;
+    border: 0;
+    color: var(--text-1);
+    cursor: pointer;
+    font-size:12px;
+    flex: 1;
+    min-width: 0;
+    text-align: left;
+    padding:4px;
+}
+.proj-dropdown-name-btn:hover {
+    color: var(--text-0);
+}
+.proj-dropdown-name-btn span {
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+.proj-dropdown-action-btn {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    width: 22px;
+    height: 22px;
+    border: 0;
+    border-radius:var(--radius-sm);
+    background: transparent;
+    color: var(--text-3);
+    cursor: pointer;
+    opacity: 0.2;
+    transition:background-color .18s,color .18s,border-color .18s,opacity .18s;
+    margin-left: 2px;
+}
+.project-dropdown-row:hover .proj-dropdown-action-btn {
+    opacity: 1;
+}
+.proj-dropdown-action-btn:hover {
+    background: rgba(255, 255, 255, 0.06);
+    color: var(--text-0);
+}
+.proj-dropdown-action-btn.trash:hover {
+    background: rgba(239, 68, 68, 0.15);
+    color: var(--red);
+}
+
+/* Chat items inside dropdown */
+.project-dropdown-chats {
+    padding-left:12px;
+    margin-bottom: 4px;
+    border-left: 1px solid var(--border-subtle);
+    margin-left: 14px;
+}
+.dropdown-chat-item {
+    display: flex;
+    align-items: center;
+    gap:4px;
+    width: 100%;
+    padding:4px 8px;
+    border: 0;
+    border-radius:var(--radius-sm);
+    font-size:11px;
+    color: var(--text-2);
+    background: transparent;
+    cursor: pointer;
+    text-align: left;
+    transition: background 0.1s, color 0.1s;
+}
+.dropdown-chat-item:hover {
+    background: var(--bg-hover);
+    color: var(--text-0);
+}
+.dropdown-chat-item.active {
+    background: var(--accent-muted);
+    color: var(--accent-hover);
+}
+.dropdown-chat-item span {
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+.dropdown-chat-empty {
+    font-size:11px;
+    color: var(--text-3);
+    padding:4px 8px;
+    font-style:normal;
+}
+
+/* No-Project New Chat Button */
+.sidebar-no-project-new-chat-btn {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap:8px;
+    width: calc(100% - 16px);
+    margin: 8px auto 12px;
+    padding:8px 12px;
+    border-radius:var(--radius-sm);
+    border: 1px dashed var(--border-subtle);
+    background: transparent;
+    color: var(--text-2);
+    font-size:12px;
+    cursor: pointer;
+    transition:background-color .18s,color .18s,border-color .18s,opacity .18s;
+}
+.sidebar-no-project-new-chat-btn:hover {
+    background: var(--bg-hover);
+    color: var(--text-0);
+    border-color: var(--accent);
+}
+
+/* Sidebar Conversation List Styling */
+.convo-item {
+    display: flex;
+    align-items: center;
+    gap:4px;
+    padding:4px 12px;
+    border-radius:var(--radius-sm);
+    font-size:12px;
+    color: var(--text-2);
+    transition: background 0.1s, color 0.1s;
+    margin: 2px 8px;
+}
+.convo-item:hover {
+    background: var(--bg-hover);
+    color: var(--text-0);
+}
+.convo-item.active {
+    background: var(--accent-muted);
+    color: var(--accent-hover);
+}
+.convo-title {
+    flex: 1;
+    min-width: 0;
+    cursor: pointer;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+.convo-del {
+    flex-shrink: 0;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    width: 20px;
+    height: 20px;
+    border: 0;
+    border-radius:var(--radius-sm);
+    color: var(--text-3);
+    cursor: pointer;
+    opacity: 0;
+    transition:background-color .18s,color .18s,border-color .18s,opacity .18s;
+    background: transparent;
+}
+.convo-item:hover .convo-del {
+    opacity: 1;
+}
+.convo-del:hover {
+    background: rgba(239, 68, 68, 0.15);
+    color: var(--red);
+}
+.convo-empty {
+    font-size:11px;
+    color: var(--text-3);
+    padding:4px 16px;
+    font-style:normal;
+}
+
+/* Recent projects: denser, clearer, and readable with nested conversations. */
+.project-dropdown{width:min(430px,calc(100vw - 32px));right:auto;max-height:min(620px,72vh);overflow-y:auto;padding:8px;border-radius:var(--radius-card);background:rgba(28,28,31,.96);box-shadow:0 22px 60px rgba(0,0,0,.48),0 0 0 1px rgba(255,255,255,.035);backdrop-filter:blur(18px);}
+.project-dropdown .dropdown-item{min-height:34px;border-radius:var(--radius-field);padding:8px 8px;font-weight:600;}
+.project-dropdown .dropdown-label{padding:8px 8px 4px;font-size:10px;letter-spacing:normal;color:var(--text-2);}
+.project-dropdown-row{min-height:38px;padding:4px 4px;border-radius:var(--radius-field);}
+.project-dropdown-row.active{background:rgba(99,102,241,.13);}
+.project-dropdown-row:hover{background:rgba(255,255,255,.055);}
+.proj-dropdown-chev-btn{width:24px;height:24px;border-radius:var(--radius-sm);margin-right:1px;}
+.proj-dropdown-chev-btn:hover{background:rgba(255,255,255,.055);}
+.proj-dropdown-name-btn{gap:8px;padding:4px 4px;font-weight:600;color:var(--text-0);}
+.proj-dropdown-name-btn svg{color:var(--text-1);}
+.proj-dropdown-action-btn{width:26px;height:26px;border-radius:var(--radius-sm);opacity:0;}
+.project-dropdown-row.active .proj-dropdown-action-btn{opacity:.55;}
+.project-dropdown-chats{margin:0 0 7px 29px;padding:4px 0 4px 8px;border-left:1px solid rgba(255,255,255,.08);}
+.dropdown-chat-item{min-height:29px;border-radius:var(--radius-sm);padding:4px 8px;font-size:11px;}
+.dropdown-chat-item svg{flex-shrink:0;color:var(--text-3);}
+.dropdown-chat-empty{padding:4px 8px 8px;}
+
+/* Sidebar conversations reuse the same rows with a more app-like rhythm. */
+.sidebar-conversations-list .convo-item{margin:1px 8px;padding:8px 8px;border-radius:var(--radius-sm);}
+.sidebar-conversations-list .convo-item::before{content:'';width:6px;height:6px;border-radius:50%;background:var(--text-3);opacity:.45;flex-shrink:0;}
+.sidebar-conversations-list .convo-item.active{background:rgba(99,102,241,.14);color:var(--accent-hover);}
+.sidebar-conversations-list .convo-item.active::before{background:var(--accent-hover);opacity:1;}
+body.ai-busy .sidebar-conversations-list .convo-item.active::before{
+    width:12px;height:12px;background:transparent;opacity:1;border:2px solid rgba(129,140,248,.28);border-top-color:var(--accent-hover);animation:sidebar-ai-spin .7s linear infinite;
+}
+@keyframes sidebar-ai-spin{to{transform:rotate(360deg);}}
+.sidebar-conversations-list .sidebar-no-project-new-chat-btn{margin:5px 8px 7px;width:calc(100% - 16px);border-style:solid;border-radius:var(--radius-field);background:rgba(255,255,255,.025);}
+
+/* Project-open mode: conversation history returns under the input bar. */
+.project-history{display:none;max-height:186px;border-top-color:var(--border-subtle);background:var(--bg-1);}
+body.project-open .project-history{display:block;}
+.project-history .history-list{max-height:146px;overflow-y:auto;padding:4px 4px 8px;}
+.project-history-list .convo-item{margin:1px 2px;padding:8px 8px;border-radius:var(--radius-sm);}
+.project-history-list .convo-item::before{content:'';width:6px;height:6px;border-radius:50%;background:var(--text-3);opacity:.45;flex-shrink:0;}
+.project-history-list .convo-item.active{background:rgba(99,102,241,.14);color:var(--accent-hover);}
+.project-history-list .convo-item.active::before{background:var(--accent-hover);opacity:1;}
+body.ai-busy.project-open .project-history-list .convo-item.active::before{
+    width:12px;height:12px;background:transparent;opacity:1;border:2px solid rgba(129,140,248,.28);border-top-color:var(--accent-hover);animation:sidebar-ai-spin .7s linear infinite;
+}
+
+/* Nothing inside a chat bubble may push the column wider than the panel:
+   wide blocks scroll inside their own box instead of dragging the layout.
+   (.md already does this for rendered markdown; this covers every other
+   path -- tool output, restored history, raw HTML blocks.) */
+.chat-messages,.agents-log{overflow-x:hidden;}
+.msg-body pre,.msg-body table,.reasoning-body pre,.reasoning-body table,
+.thinking-content pre,.thinking-content table{max-width:100%;overflow-x:auto;}
+.msg-body img,.reasoning-body img{max-width:100%;height:auto;}
+
+/* ============================================================
+   NARROW WINDOW — the panes shrink before anything stacks
+   ============================================================
+   The three panes have hard minimums: sidebar 240 + editor 200 + AI panel 380
+   + two resizers = ~844px.  Below that the AI panel kept its 380px and ran off
+   the right edge, where #workspace{overflow:hidden} silently cut it in half --
+   the chat and the reasoning block became unreachable.  Now the panes shrink
+   first. Stacking, the mobile sidebar drawer, the dock overlay and every
+   breakpoint below this one are the single responsibility of workspace.css
+   (see its "RESPONSIVE BREAKPOINTS" section) — duplicating them here caused
+   two media queries to govern the same layout at once. */
+@media (max-width:1040px){
+    #sidebar{flex-shrink:1;}
+    #ai-panel{flex-shrink:1;}
+}
+.mcp-oauth-row{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin:4px 0 8px}
+.mcp-oauth-state{font-size:13px;color:var(--text-2)}
+.mcp-oauth-state[data-connected="true"]{color:var(--green,#22c55e)}
+.mcp-dir-modal{position:fixed;inset:0;z-index:10050;display:none;align-items:center;justify-content:center;background:rgba(0,0,0,.55)}
+.mcp-dir-modal.active{display:flex}
+.mcp-dir-dialog{width:min(760px,94vw);max-height:84vh;display:flex;flex-direction:column;gap:12px;padding:18px;border-radius:12px;background:var(--bg-1);border:1px solid var(--border);box-shadow:0 20px 60px rgba(0,0,0,.5)}
+.mcp-dir-dialog header{display:flex;align-items:center;justify-content:space-between}
+.mcp-dir-dialog header h3{margin:0}
+.mcp-dir-results{overflow:auto;display:flex;flex-direction:column;gap:8px;min-height:120px}
+.mcp-dir-results[aria-busy="true"]{opacity:.6}
+.mcp-dir-results h4{margin:8px 0 2px;font-size:12px;text-transform:uppercase;letter-spacing:.04em;color:var(--text-2)}
+.mcp-dir-item{display:flex;gap:12px;align-items:flex-start;padding:10px 12px;border:1px solid var(--border);border-radius:8px;background:var(--bg-0)}
+.mcp-dir-copy{flex:1;min-width:0;display:flex;flex-direction:column;gap:4px}
+.mcp-dir-copy p{margin:0;font-size:13px;color:var(--text-1)}
+.mcp-dir-copy code{font-size:11px;color:var(--text-2);overflow-wrap:anywhere}
+.mcp-dir-badges{display:flex;gap:6px;flex-wrap:wrap}
+.mcp-dir-badges span{font-size:11px;padding:1px 7px;border-radius:99px;border:1px solid var(--border);color:var(--text-2)}
+.mcp-dir-badges span:empty{display:none}
+.zx-actions{display:flex;gap:8px;flex-wrap:wrap;margin-top:10px}
+.zx-review{text-align:left;display:flex;flex-direction:column;gap:10px;padding:10px 12px}
+.zx-review textarea{width:100%;box-sizing:border-box;resize:vertical;padding:8px;font:inherit;font-size:12px;color:var(--text-1);background:transparent;border:1px solid var(--border);border-radius:6px}
+.zx-review textarea:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
+.zx-remark{display:flex;flex-direction:column;gap:6px}
+.zx-remark label{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+.tool-card .grep-row .zx-action{margin-left:auto;flex:0 0 auto;align-self:center;padding:3px 10px;font-size:12px}

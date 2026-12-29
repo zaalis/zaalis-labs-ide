@@ -9,6 +9,7 @@
 // ---- Registry -------------------------------------------------------------
 // { name, category, fr, en, usage?, args?:true (prefill instead of run), stub?:true }
 const SLASH_COMMANDS = [
+    { name: 'hre', category: 'tools', fr: 'Hydrogène · calculs, simulations et vérification NIST', en: 'Hydrogen · calculations, simulations and NIST checks', usage: '[question]', args: true },
     // core
     { name: 'help',     category: 'core', fr: 'Liste toutes les commandes disponibles', en: 'List every available command' },
     { name: 'clear',    category: 'core', fr: 'Efface la conversation et le contexte',  en: 'Clear the conversation and context' },
@@ -87,9 +88,19 @@ function _sysHTML(out, html) { _keep(addMsg(out, 'system', null, html, true)); }
 function _esc(s) { return (typeof escapeHTML === 'function') ? escapeHTML(s) : String(s == null ? '' : s); }
 function _lang() { return state.language || 'fr'; }
 
+let _running = { name: '', arg: '' };
 function _needProject(out, lang) {
     if (state.projectRoot) return true;
-    _sysMsg(out, lang === 'en' ? 'Open a project folder first.' : "Ouvre d'abord un dossier de projet.");
+    // Say which command refused, and give back what was typed after it: the text
+    // was already cleared from the message box and would be lost.
+    const { name, arg } = _running, input = document.getElementById('chat-input');
+    _sysMsg(out, lang === 'en'
+        ? `The /${name} command needs a project folder. Open one, or send your message without /${name}.`
+        : `La commande /${name} a besoin d'un dossier de projet. Ouvres-en un, ou envoie ton message sans /${name}.`);
+    if (arg && input && !input.value) {
+        input.value = `/${name} ${arg}`;
+        input.dispatchEvent(new Event('input', { bubbles: true }));
+    }
     return false;
 }
 
@@ -302,6 +313,9 @@ async function _aiReadOnly(systemPrompt, userPrompt, label) {
 //  HANDLERS
 // ==========================================================
 const SLASH_HANDLERS = {};
+SLASH_HANDLERS.hre = async arg => {
+    if (!chatAbort) await sendChat(('/hre ' + arg).trim());
+};
 
 SLASH_HANDLERS.skills = async () => window.ZaalisSkills?.open();
 SLASH_HANDLERS.skill = async (arg, out, lang) => {
@@ -340,7 +354,7 @@ SLASH_HANDLERS.clear = async () => { newConversation('chat'); };
 
 SLASH_HANDLERS.compact = async (arg, out, lang) => {
     if (chatAbort) { _sysMsg(out, lang === 'en' ? 'Busy — wait for the current answer.' : 'Occupé — attends la réponse en cours.'); return; }
-    compactContext(modelSelect.value, submodelSelect.value, { force: true });
+    await compactContext(modelSelect.value, submodelSelect.value, { force: true });
 };
 
 SLASH_HANDLERS.reset = async (arg, out, lang) => {
@@ -852,6 +866,7 @@ async function runSlashCommand(name, argStr) {
         return;
     }
     try {
+        _running = { name, arg };
         await SLASH_HANDLERS[name](arg, out, lang);
     } catch (e) {
         _sysMsg(out, (lang === 'en' ? 'Command error: ' : 'Erreur commande : ') + ((e && e.message) || e));

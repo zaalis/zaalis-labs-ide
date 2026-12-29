@@ -659,6 +659,11 @@ input,select,textarea{font-family:inherit;color:inherit;}
     overflow-y: auto;
 }
 .slash-menu.open { display: block; }
+#agents-slash-menu {
+    max-height: min(220px, 35vh);
+    overscroll-behavior: contain;
+    scrollbar-gutter: stable;
+}
 .slash-item {
     display: flex;
     align-items: baseline;

@@ -126,6 +126,12 @@ async function startOllamaIfNeeded() {
 // Listen on the two loopback addresses only, so both http://localhost (::1 or
 // 127.0.0.1) work and nothing on the network can even open a connection. The
 // guard above stays as a second barrier.
+// The desktop shell starts this server without a console: keep the reason of a
+// crash (the process still stops, as before; the shell starts it again).
+process.on('uncaughtExceptionMonitor', (error, origin) => {
+  errorJournal.record({ source: 'server', code: 'crash', message: 'Le serveur zaalis s’est arrêté sur une erreur.', detail: `${origin}: ${(error && error.stack) || error}` });
+});
+
 const server = app.listen(PORT, '127.0.0.1', (error) => {
   if (error) {
     console.error(`Impossible d'ecouter sur le port ${PORT} : ${error.message}`);

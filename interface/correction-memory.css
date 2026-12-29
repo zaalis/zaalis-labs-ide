@@ -5,7 +5,23 @@ body.theme-light .correction-memory-dialog{color-scheme:light}
 .correction-memory-dialog header,.correction-memory-dialog footer{display:flex;align-items:center;justify-content:space-between;gap:12px}
 .correction-memory-dialog h2{font-size:22px;margin:0;letter-spacing:normal}
 .correction-memory-dialog p{font-size:13px;line-height:1.6;color:var(--text-2,#aaa)}
-.memory-intro{margin:14px 0 20px;max-width:64ch}
+.memory-intro{margin:12px 0 16px;max-width:72ch}
+.correction-memory-dialog .modal-close{margin:0;padding:0;min-height:0}
+.memory-tabs{display:flex;gap:4px;margin-bottom:12px}.memory-tabs .btn{margin:0;max-width:60%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.correction-memory-dialog .memory-controls .memory-check{margin:4px 0}
+.memory-count{display:flex;align-items:center;justify-content:space-between;gap:12px;font-size:12px;color:var(--text-2)}
+.memory-card>summary{display:flex;align-items:center;gap:8px;list-style:none}.memory-card>summary::-webkit-details-marker{display:none}
+.memory-title{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.memory-card[open] .memory-title{white-space:normal;overflow-wrap:anywhere}
+.memory-card summary small{flex:none;max-width:40%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:400;color:var(--text-2);font-size:11px}
+.memory-badge{flex:none;font-size:11px;font-weight:500;padding:2px 8px;border-radius:999px;border:1px solid var(--border);color:var(--text-2)}
+.memory-badge.verified{color:var(--green);border-color:color-mix(in srgb,var(--green) 35%,transparent)}
+.memory-badge.attempted{color:var(--yellow);border-color:color-mix(in srgb,var(--yellow) 35%,transparent)}
+.memory-card-body{padding-top:8px}.memory-section{margin:8px 0}.memory-section strong{font-size:11px;font-weight:600;color:var(--text-2)}
+.memory-section pre{margin:4px 0 0;font-family:var(--font-mono)}
+.correction-memory-dialog .memory-effort{margin:0;font-size:12px}
+.memory-actions{display:flex;gap:4px;flex-wrap:wrap}.memory-actions .btn{margin:0}
+.memory-form{border:1px solid var(--border);border-radius:var(--radius-field);padding:12px;margin:8px 0}
 .memory-controls{padding:8px 12px;background:var(--bg-3);border:1px solid var(--border-subtle);border-radius:var(--radius-field)}
 .correction-memory-dialog label{display:flex;align-items:center;gap:8px;font-size:13px;margin:10px 0;line-height:1.5}
 .correction-memory-dialog input[type=search],.correction-memory-dialog input:not([type]),.correction-memory-dialog textarea{width:100%;box-sizing:border-box;background:var(--bg-3);color:inherit;border:1px solid var(--border);border-radius:var(--radius-field);padding:12px;margin:12px 0;font:inherit;font-size:13px}

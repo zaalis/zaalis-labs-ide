@@ -5,12 +5,17 @@
 //! protocol event, and the same loop serves all eight providers.
 
 mod context;
+mod catalog;
+mod summary;
+mod prompt_history;
 mod clarify;
 mod agent_control;
 mod control;
 mod event_bus;
 pub mod guardian;
+mod inbox;
 mod interaction;
+mod nudges;
 mod prompt;
 mod progress;
 mod runner;
@@ -19,6 +24,7 @@ mod integrate;
 mod spawn;
 mod swarm;
 mod telemetry;
+mod tool_images;
 mod envelope;
 
 pub use event_bus::EventBus;

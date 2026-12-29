@@ -71,6 +71,10 @@ french.UninstallIDE=Desinstaller zaalis IDE
 english.UninstallIDE=Uninstall zaalis IDE
 
 [Files]
+; Optional per-user scientific environment. Never change Python during an IDE update.
+Source: "..\scripts\install-hre-windows.ps1"; DestDir: "{app}\hre"; Flags: ignoreversion
+Source: "..\src\hre\requirements-windows.txt"; DestDir: "{app}\hre"; Flags: ignoreversion
+Source: "..\docs\HRE.md"; DestDir: "{app}\hre"; Flags: ignoreversion
 Source: "dist\zaalis.exe";        DestDir: "{app}"; Flags: ignoreversion
 Source: "dist\zaalis-server.exe"; DestDir: "{app}"; Flags: ignoreversion
 ; Core Rust partage par Chat, Agents et le CLI.

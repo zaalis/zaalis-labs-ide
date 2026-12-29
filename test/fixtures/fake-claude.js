@@ -36,10 +36,19 @@ if (args[0] === 'auth' && args[1] === 'login') {
   return;
 }
 if (args.includes('-p')) {
-  let prompt = '';
-  process.stdin.on('data', (d) => { prompt += d; });
+  let raw = '';
+  process.stdin.on('data', (d) => { raw += d; });
   process.stdin.on('end', () => {
-    if (process.env.FAKE_ARGS_FILE) fs.writeFileSync(process.env.FAKE_ARGS_FILE, JSON.stringify({ args, env: { key: process.env.ANTHROPIC_API_KEY || null }, prompt }));
+    const systemFile = args[args.indexOf('--system-prompt-file') + 1];
+    const system = args.includes('--system-prompt-file') ? fs.readFileSync(systemFile, 'utf8') : '';
+    const content = args.includes('--input-format') ? JSON.parse(raw).message?.content || [] : [{ type: 'text', text: raw }];
+    const prompt = system + '\n\n' + content.map((part) => part.text).join('');
+    const seen = { args, env: { key: process.env.ANTHROPIC_API_KEY || null }, prompt, system, content };
+    if (process.env.FAKE_ARGS_FILE) fs.writeFileSync(process.env.FAKE_ARGS_FILE, JSON.stringify(seen));
+    if (process.env.FAKE_TTL) {
+      const ttl = content.map((part) => part.cache_control?.ttl).find(Boolean);
+      if (ttl && ttl !== process.env.FAKE_TTL) return say({ type: 'result', subtype: 'success', is_error: true, api_error_status: 400, result: "API Error: 400 messages.1.content.0.cache_control.ttl: a ttl='1h' cache_control block must not come after a ttl='5m' cache_control block." });
+    }
     if (process.env.FAKE_PID_FILE) fs.writeFileSync(process.env.FAKE_PID_FILE, String(process.pid));
     say({ type: 'system', subtype: 'init', tools: [], apiKeySource: process.env.FAKE_KEY_SOURCE || 'none' });
     const delta = (text) => say({ type: 'stream_event', event: { type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text } } });
@@ -47,6 +56,13 @@ if (args.includes('-p')) {
     const done = (text, extra = {}) => say({ type: 'result', subtype: 'success', is_error: false, result: text, usage: { input_tokens: 7, output_tokens: 3, cache_read_input_tokens: 2 }, ...extra });
     if (prompt.includes('FAIL-CREDIT')) return say({ type: 'result', subtype: 'success', is_error: true, api_error_status: 400, result: 'Credit balance is too low' });
     if (prompt.includes('FAIL-LIMIT')) return say({ type: 'result', subtype: 'success', is_error: true, api_error_status: 429, result: 'Claude usage limit reached' });
+    if (prompt.includes('FAIL-LONG')) return say({ type: 'result', subtype: 'success', is_error: true, api_error_status: 400, result: 'Prompt is too long' });
+    if (prompt.includes('NATIVE-TOOL')) {
+      const cut = prompt.includes('NATIVE-TOOL-CUT');
+      say({ type: 'stream_event', event: { type: 'content_block_start', index: 1, content_block: { type: 'tool_use', id: 'toolu_1', name: 'read', input: {} } } });
+      for (const partial_json of ['{"path":', ...(cut ? [] : ['"a.txt"}'])]) say({ type: 'stream_event', event: { type: 'content_block_delta', index: 1, delta: { type: 'input_json_delta', partial_json } } });
+      return say({ type: 'result', subtype: 'error_max_turns', is_error: true, stop_reason: cut ? 'max_tokens' : 'tool_use', errors: ['Reached maximum number of turns (1)'], usage: { input_tokens: 7, output_tokens: 3 } });
+    }
     if (prompt.includes('SLEEP')) { setInterval(() => {}, 1000); return; }
     if (prompt.includes('WHOLE-ONLY')) { say({ type: 'assistant', message: { content: [{ type: 'text', text: 'Réponse entière' }] } }); return done('Réponse entière'); }
     if (prompt.includes('CALL-TOOL') && prompt.includes('[Résultat de l’outil')) {

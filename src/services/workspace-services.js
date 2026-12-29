@@ -11,7 +11,7 @@ const sameRoot = (a, b) => Boolean(a && b && canonical(a) === canonical(b));
 
 // The Rust workspace token already identifies this agent, account and sandbox.
 // A tool body cannot change their root or account by supplying extra fields.
-function workspaceServiceAction(context, body, { memory, conversations, tasks, skills, pentest, githubToken }) {
+function workspaceServiceAction(context, body, { memory, corrections, conversations, tasks, skills, pentest, githubToken }) {
   const user = context.user.id, input = body.input || {}, root = context.projectRoot || context.root;
   // An isolated sub-agent works in a copy; engagement data belongs to the
   // project the user opened.
@@ -32,7 +32,17 @@ function workspaceServiceAction(context, body, { memory, conversations, tasks, s
     })) };
   }
   if (body.action === 'memory') {
-    if (['list', 'search'].includes(input.action || 'list')) return { summary: 'Mémoires du projet.', records: memory.list(user, { root, q: input.query || input.q }) };
+    if (['list', 'search'].includes(input.action || 'list')) {
+      const query = String(input.query || input.q || '');
+      // Errors already solved anywhere in the IDE come with the project's facts.
+      const errors = corrections && query ? corrections.search(user, root, query).map(({ id, project, status, problem, cause, summary, files, checks, attempts, occurrences }) => ({ id, project, status, problem, cause, solution: summary, files, checks, attempts, occurrences })) : [];
+      return { summary: errors.length ? `Mémoires du projet, et ${errors.length} erreur(s) déjà résolue(s).` : 'Mémoires du projet.', records: memory.list(user, { root, q: query }), ...(errors.length ? { solvedErrors: errors } : {}) };
+    }
+    if (input.action === 'save' && input.kind === 'lesson' && corrections) {
+      const record = corrections.learn(user, root, input);
+      return record ? { summary: 'Erreur résolue enregistrée dans la mémoire globale de l’IDE.', record: { id: record.id, problem: record.problem, occurrences: record.occurrences } }
+        : { summary: 'La mémoire des erreurs est désactivée par l’utilisateur : rien n’a été enregistré.' };
+    }
     if (input.action === 'save') {
       if (input.id) scopedMemory(input.id);
       // Saved without a prompt, so secrets are masked and the record is marked

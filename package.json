@@ -22,6 +22,7 @@
   },
   "pkg": {
     "assets": [
+      "src/hre/worker.py",
       "interface/**/*",
       "src/mac-build/*.sh",
       "src/mac-build/assistant/*.zip",

@@ -57,6 +57,8 @@ pub trait Tool: Send + Sync + std::fmt::Debug {
         context: ToolContext,
         cancel: CancellationToken,
     ) -> Result<ToolResult>;
+    /// This folder is about to be removed: let go of what is held in it.
+    async fn release(&self, _workspace: &std::path::Path) {}
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -154,6 +156,15 @@ impl ToolRuntime {
         }
         tools.insert(definition.name, Arc::new(tool));
         Ok(())
+    }
+
+    /// Tell every tool that a folder (the copy of a sub-agent) goes away.
+    pub async fn release_workspace(&self, workspace: &std::path::Path) {
+        let root = dunce::canonicalize(workspace).unwrap_or_else(|_| workspace.to_path_buf());
+        let tools: Vec<_> = self.tools.read().expect("tools lock poisoned").values().cloned().collect();
+        for tool in tools {
+            tool.release(&root).await;
+        }
     }
 
     pub fn definitions(&self) -> Vec<ToolDefinition> {

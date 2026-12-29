@@ -3,6 +3,43 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const { modelCapabilities, bindingCapabilities } = require('../src/accounts/model-capabilities');
+const catalog = require('../src/accounts/model-catalog');
+const compat = require('../src/accounts/compat-providers');
+
+test('Claude 4.6 reports one million tokens in the UI and Rust binding for both transports', () => {
+  for (const model of ['claude-opus-4-6', 'claude-sonnet-4-6', 'claude-opus-4-6-20260205']) {
+    for (const caps of [modelCapabilities('claude', model), compat.capabilities('compat:claude-code', model, true)]) {
+      assert.equal(caps.contextWindow, 1000000);
+      assert.equal(bindingCapabilities(caps).max_context, 1000000);
+    }
+  }
+  assert.equal(compat.capabilities('compat:claude-code', 'opus[1m]', true).contextWindow, 1000000);
+  assert.equal(modelCapabilities('claude', 'claude-haiku-4-5-20251001').contextWindow, 200000);
+  assert.equal(catalog.contextWindow('codex', ''), 128000);
+  assert.equal(catalog.knownWindow('claude', 'custom-claude-opus-4-6'), undefined);
+});
+
+test('published context metadata takes precedence over static defaults', async () => {
+  await catalog.liveModels('claude', 'fixture', async () => ({
+    ok: true, json: async () => ({ data: [{ id: 'claude-fixture', max_input_tokens: 640000 }] }),
+  }));
+  assert.equal(modelCapabilities('claude', 'claude-fixture').contextWindow, 640000);
+  assert.equal(bindingCapabilities(compat.capabilities('compat:nvidia', 'new-model', true, [], { context_length: 524288 })).max_context, 524288);
+});
+
+test('the startup gauge uses the Claude model window before server capabilities arrive', () => {
+  const fs = require('node:fs');
+  const path = require('node:path');
+  const vm = require('node:vm');
+  const source = fs.readFileSync(path.join(__dirname, '../interface/script/state.js'), 'utf8');
+  const definitions = source.slice(source.indexOf('const CONTEXT_WINDOWS'), source.indexOf('function clampGgufCtx'));
+  const window = { ZaalisWorkspace: { getCapabilities: () => undefined } };
+  const gauge = vm.runInNewContext(definitions + '\ncontextWindow', { window });
+  assert.equal(gauge('compat:claude-code', 'claude-opus-4-6'), 1000000);
+  assert.equal(gauge('claude', 'claude-sonnet-4-6'), 1000000);
+  window.ZaalisWorkspace.getCapabilities = () => ({ contextWindow: 524288 });
+  assert.equal(gauge('compat:nvidia', 'model'), 524288);
+});
 
 test('Mistral exposes native thinking without a misleading effort selector', () => {
   const caps = modelCapabilities('mistral', 'mistral-small-latest', { ready: true });

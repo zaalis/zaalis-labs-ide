@@ -1035,6 +1035,13 @@ impl Tool for McpTool {
             .registry
             .call(&input.server, &input.tool, input.arguments, cancel)
             .await?;
+        // A successful HTTP exchange may still be a failed MCP execution.
+        // Feed it to the agent's repeated-error guard, not the success path.
+        if result.get("isError").and_then(Value::as_bool) == Some(true) {
+            let detail = result.pointer("/content/0/text").and_then(Value::as_str)
+                .unwrap_or("échec de l’outil MCP").chars().take(1200).collect::<String>();
+            return Err(ZaalisError::invalid(format!("MCP {}.{} : {detail}", input.server, input.tool)));
+        }
         Ok(ToolResult {
             summary: format!("MCP {}.{}", input.server, input.tool),
             value: result,

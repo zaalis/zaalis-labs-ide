@@ -9,17 +9,24 @@ const fs = require('node:fs');
 const http = require('node:http');
 const crypto = require('node:crypto');
 const { localAddresses } = require('./mdns');
+const links = require('./links');
 
 const LETTERS = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789'; // none that look alike
 const NAME = 'Zaalis-Assistant.zip';
 const TEN_MINUTES = 10 * 60000, WRONG = 20;
 const local = (address) => /^(10\.|192\.168\.|169\.254\.|172\.(1[6-9]|2\d|3[01])\.)/.test(address);
+// The address of the cable first: it is the one the Mac should be given.
+function linkFirst(addresses) {
+  const order = links.cards().map((card) => card.address);
+  const place = (address) => (order.includes(address) ? order.indexOf(address) : order.length);
+  return [...addresses].sort((a, b) => place(a) - place(b));
+}
 const newCode = () => Array.from({ length: 8 }, () => LETTERS[crypto.randomInt(LETTERS.length)]).join('');
 const same = (a, b) => crypto.timingSafeEqual(crypto.createHash('sha256').update(a).digest(), crypto.createHash('sha256').update(b).digest());
 
 class AssistantServer {
   /** @param {{ file: string, addresses?: string[], lifetime?: number, changed?: () => void }} options */
-  constructor({ file, addresses = localAddresses().filter(local), lifetime = TEN_MINUTES, changed = () => {} }) {
+  constructor({ file, addresses = linkFirst(localAddresses().filter(local)), lifetime = TEN_MINUTES, changed = () => {} }) {
     this.file = file; this.addresses = addresses; this.lifetime = lifetime; this.changed = changed;
     this.servers = []; this.urls = []; this.code = newCode(); this.wrong = 0; this.sent = false; this.closed = false; this.expires = 0;
   }

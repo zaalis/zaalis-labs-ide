@@ -156,7 +156,7 @@
     document.querySelector('.topbar-left > .logo')?.remove();
     document.addEventListener('pointerdown', event => { if (!windowMenu.contains(event.target)) windowMenu.open = false; });
     document.addEventListener('keydown', event => { if (event.key === 'Escape') windowMenu.open = false; });
-    const memoryButton = button(text('Mémoire des corrections', 'Correction memory'), 'memory', () => window.openCorrectionMemory?.(), 'ws-icon-button');
+    const memoryButton = button(text('Mémoire des erreurs','Error memory'), 'memory', () => window.openCorrectionMemory?.(), 'ws-icon-button');
 
     document.querySelector('.topbar-left').append(modeControl);
     const version = el('span', 'ws-version', 'V1.0.17');
@@ -757,6 +757,21 @@
     const runContexts = new Map();
     let activeRun = null;
     let refreshTimer = null;
+    let agentsTimer = null;
+    // Sessions this window is following. An unfinished agent of any other
+    // session belongs to a run that was stopped or cut off.
+    const liveRuns = new Set();
+    function endRun(sessionId) {
+        if (!sessionId || !liveRuns.delete(sessionId)) return;
+        const context = runContexts.get(sessionId);
+        for (const agent of context?.conv?.agentRuns || []) if (agent.sessionId === sessionId && !window.ZaalisAgentActivity.terminal(agent.state)) {
+            agent.state = 'cancelled'; agent.finishedAt = new Date().toISOString();
+        }
+        if (context?.conv) persistChats(context.kind);
+        scheduleRefresh();
+    }
+    // Text arriving word by word only changes the open report of an agent.
+    function scheduleAgents() { if (!agentsTimer) agentsTimer = setTimeout(() => { agentsTimer = null; if (panel === 'agents') renderAgents(); }, 500); }
     function scheduleRefresh() { if (!refreshTimer) refreshTimer = setTimeout(() => { refreshTimer = null; refresh(); }, 100); }
     function onAgentEvent(event) {
         if (!event || !event.type) return;
@@ -765,8 +780,11 @@
             if (!currentConversation(kind)) saveConversation(kind);
             const conv = currentConversation(kind);
             activeRun = event.sessionId || event.runId;
+            if (activeRun) liveRuns.add(activeRun);
             if (conv && activeRun) { conv.sessionId = activeRun; runContexts.set(activeRun, { conv, kind }); persistChats(kind); }
-            if (kind === 'agents' && panel !== 'agents') setPanel('agents');
+            // On a narrow window the panel lies over the chat and its Stop button:
+            // there it only opens when asked (the answer shows the team anyway).
+            if (kind === 'agents' && panel !== 'agents' && matchMedia('(min-width:1201px)').matches) setPanel('agents');
         }
         const context = runContexts.get(event.sessionId || activeRun) || { conv: currentConversation(), kind: activeKind() };
         const { conv, kind } = context;
@@ -783,6 +801,7 @@
                     agent.finishedAt = new Date().toISOString();
                 }
                 if (event.result?.sessionId) conv.sessionId = event.result.sessionId;
+                liveRuns.delete(sessionId);
             }
             if (!['text_delta', 'reasoning_delta'].includes(frame.type)) persistChats(kind);
         }
@@ -800,7 +819,8 @@
         }
         if (event.type === 'artifact_created') registerArtifacts([event.artifact || event], kind);
         if ((event.type === 'tool_done' || event.type === 'tool_started') && (event.tool === 'process' || event.tool === 'run')) refreshProcesses();
-        if (!['text_delta', 'reasoning_delta'].includes(frame.type) || panel === 'agents') scheduleRefresh();
+        if (!['text_delta', 'reasoning_delta'].includes(frame.type)) scheduleRefresh();
+        else if (frame.type === 'text_delta' && panel === 'agents') scheduleAgents();
     }
     var backgroundProcesses = [];
     var processFetch = null;
@@ -831,8 +851,12 @@
     setInterval(() => { if (panel === 'agents' && !document.hidden) refreshProcesses(); }, 3000);
     function renderAgents() {
         const pane = panes.agents;
-        const conversation = currentConversation();
-        const agents = conversation?.agentRuns || [];
+        const saved = currentConversation();
+        // Shown as stopped, without touching the saved copy: another window may
+        // still be following that run.
+        const agents = (saved?.agentRuns || []).map(agent => liveRuns.has(agent.sessionId) || window.ZaalisAgentActivity.terminal(agent.state) ? agent
+            : { ...agent, state: 'cancelled', finishedAt: agent.finishedAt || agent.startedAt });
+        const conversation = saved && { ...saved, agentRuns: agents };
         const options = { el, text, processes: backgroundProcesses, kill: killProcess, stop: async agent => {
                 try {
                     const individual = agent.parentId || agent.teamWorker;
@@ -973,7 +997,7 @@
         if (event.ctrlKey && event.shiftKey && event.code === 'KeyE') { event.preventDefault(); setMode(mode === 'chat' ? 'editor' : 'chat'); }
         if (event.key === 'Escape' && !document.querySelector('.modal-overlay.active')) { document.body.classList.remove('ws-mobile-navigation'); scheduleBrowserSync(); }
     });
-    window.ZaalisWorkspace = { setMode, setPanel, setSidebarView, refresh, renderNavigation, registerArtifacts, onAgentEvent, flushConversation, getCapabilities, refreshCapabilities, syncReasoning, safelyNavigate, get mode() { return mode; } };
+    window.ZaalisWorkspace = { setMode, setPanel, setSidebarView, refresh, renderNavigation, registerArtifacts, onAgentEvent, endRun, flushConversation, getCapabilities, refreshCapabilities, syncReasoning, safelyNavigate, get mode() { return mode; } };
     initializeLayout();
     // The authenticated startup path refreshes this after model restoration.
 })();

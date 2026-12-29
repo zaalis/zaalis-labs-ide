@@ -226,3 +226,96 @@ async fn background_subagent_settles_before_session_turn_completes() {
         matches!(result,ToolDispatch::Complete {outcome:ToolOutcome::Ok {result,..},..} if result["report"]["summary"]=="Terminé")
     );
 }
+
+/// Answers according to who asks: a parent and its sub-agents run together,
+/// so their rounds come in no fixed order.
+struct TeamProvider {
+    gate: Arc<tokio::sync::Notify>,
+    seen: Mutex<Vec<(String, String)>>,
+}
+
+impl std::fmt::Debug for TeamProvider {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { f.write_str("TeamProvider") }
+}
+
+#[async_trait]
+impl ModelProvider for TeamProvider {
+    fn id(&self) -> ProviderId { ProviderId::Mistral }
+    fn capabilities(&self) -> Capabilities { Capabilities::default() }
+    async fn stream_turn(&self, request: TurnRequest, _cancel: CancellationToken) -> std::result::Result<ProviderStream, ProviderError> {
+        let call = |id: &str, name: &str, arguments: serde_json::Value| TurnEvent::ToolCallCompleted { call: ProviderToolCall { id: id.into(), name: name.into(), arguments } };
+        let say = |text: &str| vec![TurnEvent::TextDelta { text: text.into() }, TurnEvent::Completed { reason: StopReason::EndTurn }];
+        let user = request.messages.iter().filter_map(|message| match message { Message::User { text, .. } => Some(text.as_str()), _ => None }).collect::<Vec<_>>().join("\n");
+        let results: Vec<_> = request.messages.iter().filter_map(|message| match message { Message::Tool { content, .. } => Some(content.clone()), _ => None }).collect();
+        let who = if user.contains("Mission lente") { "lente" } else if user.contains("Mission rapide") { "rapide" } else { "parent" };
+        self.seen.lock().unwrap().push((who.into(), format!("{user}\n{}", results.join("\n"))));
+        let mut events = match (who, results.len()) {
+            ("parent", 0) => vec![
+                call("s1", "spawn_agent", serde_json::json!({"objective":"Mission lente","background":true})),
+                call("s2", "spawn_agent", serde_json::json!({"objective":"Mission rapide","background":true})),
+            ],
+            ("parent", 2) => {
+                let ids: Vec<String> = results.iter().map(|text| text[text.find("agt_").unwrap()..].chars().take_while(|c| c.is_alphanumeric() || "_-".contains(*c)).collect()).collect();
+                vec![
+                    call("m", "agent_message", serde_json::json!({"agent_id":ids[0],"message":"Le port est 8443"})),
+                    call("w", "agent_wait", serde_json::json!({"agent_ids":ids,"all":true})),
+                ]
+            }
+            ("lente", 0) => vec![call("g", "computer", serde_json::json!({}))],
+            ("lente", _) => return Ok(stream::iter(say(if user.contains("8443") { "Port 8443 utilisé" } else { "Aucun port" })).boxed()),
+            _ => return Ok(stream::iter(say("Fini")).boxed()),
+        };
+        events.push(TurnEvent::Completed { reason: StopReason::ToolUse });
+        Ok(stream::iter(events).boxed())
+    }
+}
+
+/// Busy until the parent has written to it.
+#[derive(Debug)]
+struct GateTool(Arc<tokio::sync::Notify>);
+
+#[async_trait]
+impl Tool for GateTool {
+    fn definition(&self) -> ToolDefinition { FakeComputerTool.definition() }
+    fn access(&self, input: &serde_json::Value, context: &ToolContext) -> zaalis_core::Result<AccessRequest> { FakeComputerTool.access(input, context) }
+    async fn execute(&self, _: serde_json::Value, _: ToolContext, _: CancellationToken) -> zaalis_core::Result<ToolResult> {
+        self.0.notified().await;
+        Ok(ToolResult { summary: "libre".into(), value: serde_json::json!({}) })
+    }
+}
+
+#[tokio::test]
+async fn a_parent_informs_a_working_sub_agent_then_waits_for_all() {
+    let gate = Arc::new(tokio::sync::Notify::new());
+    let provider = Arc::new(TeamProvider { gate: gate.clone(), seen: Mutex::default() });
+    let f = fixture(SessionRunMode::Chat, vec![provider.clone()]);
+    f.session.inner.tools.register(GateTool(gate)).unwrap();
+    let parent = f.session.add_root(node(&f.session, ProviderId::Mistral, PermissionMode::Bypass)).await.unwrap();
+    // The slow one is let go only once the message is in its box.
+    let release = {
+        let (session, gate) = (f.session.clone(), provider.gate.clone());
+        tokio::spawn(async move {
+            let mut events = session.subscribe();
+            next_matching(&mut events, |event| matches!(event, Event::ToolStarted { tool, .. } if tool == "agent_wait")).await;
+            gate.notify_one();
+        })
+    };
+    tokio::time::timeout(std::time::Duration::from_secs(20), f.session.run_turn("Fais travailler deux sous-agents")).await.unwrap().unwrap();
+    release.await.unwrap();
+    let seen = provider.seen.lock().unwrap().clone();
+    let last = &seen.iter().rfind(|(who, _)| who == "parent").unwrap().1;
+    assert!(last.contains("Port 8443 utilisé") && last.contains("Fini"), "{last}");
+    let slow = f.session.tree().await.iter().find(|node| node.objective.contains("lente")).unwrap().id.clone();
+    let invoke = |name: &'static str, agent: zaalis_core::AgentId, input: serde_json::Value| {
+        f.session.inner.tools.invoke(
+            ToolInvocation { call_id: ToolCallId::new(), name: name.into(), input },
+            ToolContext { agent_id: agent, permissions: PermissionSet::new(PermissionMode::Bypass), workspace: Workspace::open(&f.root).unwrap() },
+            CancellationToken::new(),
+        )
+    };
+    let refused = |dispatch: ToolDispatch| !matches!(dispatch, ToolDispatch::Complete { outcome: ToolOutcome::Ok { .. }, .. });
+    // Too late, then not one's own sub-agent, then nobody.
+    assert!(refused(invoke("agent_message", parent.clone(), serde_json::json!({"agent_id":slow,"message":"trop tard"})).await));
+    assert!(refused(invoke("agent_message", slow.clone(), serde_json::json!({"agent_id":parent,"message":"ordre"})).await));
+    assert!(refused(invoke("agent_wait", parent.clone(), serde_json::json!({})).await));
+}

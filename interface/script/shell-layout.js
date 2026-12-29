@@ -17,7 +17,7 @@
     clear.setAttribute('aria-label',text('Effacer le chat','Clear chat'));clear.title=text('Effacer le chat','Clear chat');
     const tools=document.querySelector('.workspace-rail');
     for(const control of [...left.querySelectorAll('.collab-launch')]){control.classList.add('ws-rail-button');tools.append(control);}
-    const memory=[...left.querySelectorAll('button')].find(item=>item.title===text('Mémoire des corrections','Correction memory'));
+    const memory=[...left.querySelectorAll('button')].find(item=>item.title===text('Mémoire des erreurs','Error memory'));
     if(memory){memory.className='ws-rail-button';tools.append(memory);}
     let toolsCollapsed=false;try{toolsCollapsed=localStorage.getItem('zaalis-tools-collapsed')==='true';}catch{ /* storage unavailable or damaged: defaults apply */ }
     const railToggle=button('',()=>{toolsCollapsed=!toolsCollapsed;if(toolsCollapsed)window.ZaalisWorkspace.setPanel(null);applyTools();});
@@ -47,7 +47,7 @@
     }
     new MutationObserver(agents).observe(document.getElementById('agents-list'),{childList:true,subtree:true,characterData:true});agents();
     window.ZaalisCommands.register('history',text('Historique','History'),()=>window.ZaalisConversations.open());
-    window.ZaalisCommands.register('memory',text('Mémoire des corrections','Correction memory'),()=>window.openCorrectionMemory());
+    window.ZaalisCommands.register('memory',text('Mémoire des erreurs','Error memory'),()=>window.openCorrectionMemory());
     for(const control of tools.querySelectorAll('.ws-rail-button:not(#workspace-tools-toggle)')){
         const label=control.getAttribute('aria-label')||control.title;
         window.ZaalisCommands.register('tool-'+label,label,()=>{if(toolsCollapsed){toolsCollapsed=false;applyTools();}control.click();});

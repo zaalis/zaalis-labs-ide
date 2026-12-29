@@ -264,6 +264,7 @@ if (olDetect) olDetect.addEventListener('click', async () => {
         const url = encodeURIComponent($('#ollama-url').value.trim() || 'http://127.0.0.1:11434');
         const res = await fetch('/api/ollama-models?url=' + url);
         const data = await res.json();
+        if (data.offline) throw new Error(data.error);
         const found = (data.models || []);
         if (found.length) { found.forEach(addOllamaModel); olDetect.textContent = (lang === 'en' ? 'Found ' : 'Trouvés : ') + found.length; }
         else olDetect.textContent = lang === 'en' ? 'No model found' : 'Aucun modèle trouvé';

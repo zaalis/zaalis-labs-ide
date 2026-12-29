@@ -100,7 +100,7 @@
             jobs.push(fetch(`/api/ollama-models?url=${encodeURIComponent(ollamaUrl())}`)
                 .then(async (r) => {
                     const data = await r.json();
-                    if (!r.ok) throw new Error(data.error || `HTTP ${r.status}`);
+                    if (!r.ok || data.offline) throw new Error(data.error || `HTTP ${r.status}`);
                     ollama = { names: (data.models || []).map(fullName), sizes: data.sizes || {}, error: '' };
                     _installedModels = new Set(ollama.names);
                 })

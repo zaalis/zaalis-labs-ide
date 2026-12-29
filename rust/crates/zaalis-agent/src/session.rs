@@ -97,6 +97,7 @@ pub(crate) struct SessionInner {
     pub agent_cancels: Mutex<HashMap<AgentId, CancellationToken>>,
     pub background_wakeup: tokio::sync::Notify,
     pub state_notify: tokio::sync::Notify,
+    pub inbox: crate::inbox::Inbox,
     pub hook_agents: Mutex<HashSet<AgentId>>,
     pub plan_mode: AtomicBool,
     pub envelope: Mutex<crate::envelope::Envelope>,
@@ -138,6 +139,7 @@ impl AgentSession {
             agent_cancels: Mutex::new(HashMap::new()),
             background_wakeup: tokio::sync::Notify::new(),
             state_notify: tokio::sync::Notify::new(),
+            inbox: crate::inbox::Inbox::default(),
             hook_agents: Mutex::new(HashSet::new()),
             plan_mode: AtomicBool::new(initial_plan),
             envelope: Mutex::new(crate::envelope::Envelope::default()),
@@ -156,7 +158,7 @@ impl AgentSession {
             .register(NativeBatchSpawnTool::new(Arc::downgrade(&inner)))
             .expect("register native spawn_agents tool");
         inner.tools.register(crate::clarify::ClarifyTool(Arc::downgrade(&inner))).expect("register user input tool");
-        for action in ["agent_status", "agent_wait", "agent_cancel"] {
+        for action in crate::agent_control::ACTIONS {
             inner.tools.register(crate::agent_control::AgentControlTool::new(Arc::downgrade(&inner),action)).expect("register agent control tool");
         }
         inner
@@ -428,6 +430,37 @@ impl AgentSession {
             .await
             .insert(id.clone(), history);
         Ok(())
+    }
+
+    /// Compact the actual session instead of replacing a UI-only transcript.
+    pub async fn compact_history(&self) -> Result<serde_json::Value> {
+        let _turn = self.inner.turn_lock.try_lock().map_err(|_| ZaalisError::invalid("Tour en cours"))?;
+        let tree = self.tree().await;
+        let mut before = 0;
+        let mut after = 0;
+        let mut changed = 0;
+        for id in tree.roots() {
+            let Some(mut history) = self.inner.histories.lock().await.get(id).cloned() else {continue};
+            let Some(node) = tree.get(id) else {continue};
+            let size = crate::context::estimate(&crate::prompt_history::render(&history));
+            before += size;
+            // Explicit /compact is local and never bills a model request.
+            if size > 600 && crate::context::compact(&mut history, size * 2 / 3).unwrap_or(false) {
+                let reduced = crate::context::estimate(&crate::prompt_history::render(&history));
+                if reduced < size {
+                    self.inner.checkpoint_history(id, &history).await;
+                    let mut usage = node.usage;
+                    usage.context_compactions = usage.context_compactions.saturating_add(1);
+                    usage.context_tokens = 0;
+                    self.inner.update_usage(id, usage).await;
+                    changed += 1;
+                    after += reduced;
+                    continue;
+                }
+            }
+            after += size;
+        }
+        Ok(serde_json::json!({"changed":changed,"before":before,"after":after}))
     }
 
     pub async fn run_turn(&self, prompt: impl Into<String>) -> Result<Usage> {

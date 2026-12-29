@@ -1,5 +1,7 @@
 'use strict';
 
+const { claudeCodeModel } = require('./model-catalog');
+
 // Claude subscription (beta channel), through the official Claude Code CLI.
 //
 // Zaalis never sees the user's Claude credentials and does not imitate any
@@ -21,16 +23,22 @@ const path = require('node:path');
 
 const MODEL_RE = /^[a-z0-9][a-z0-9._-]{0,63}(?:\[1m\])?$/i;
 const EFFORTS = new Set(['low', 'medium', 'high', 'xhigh', 'max']);
-const MAX_PROMPT_BYTES = 3 * 1024 * 1024;
+const MAX_PROMPT_BYTES = 16 * 1024 * 1024;
 const MAX_PARALLEL = 3;
 const IDLE_MS = 180000;
 const TOTAL_MS = 15 * 60 * 1000;
 const STATUS_TTL_MS = 20000;
+const UNSURE_GRACE_MS = 2 * 60 * 1000;
+const SPAWN_RETRIES = 3;
 const LOGIN_TTL_MS = 5 * 60 * 1000;
 const INSTALL_TTL_MS = 10 * 60 * 1000;
 const LATEST_TTL_MS = 6 * 60 * 60 * 1000;
 const INSTALL_HINT = 'winget install Anthropic.ClaudeCode';
-const SYSTEM_STUB = 'Tu es le moteur de langage d’un environnement de développement. Les consignes complètes, les outils disponibles et la conversation sont fournis dans le message de l’utilisateur : suis-les à la lettre. Réponds directement.';
+// Claude Code describes its own empty folder as the working directory, after the
+// conversation: without this, the model looks for the project's files there.
+const OWN_FOLDER = 'Le bloc « Environment » ajouté par Claude Code (dossier de travail, outils) décrit un dossier technique vide, pas le projet : ignore-le. Les chemins relatifs partent du dossier du projet.';
+const SYSTEM_STUB = 'Tu es le moteur de langage d’un environnement de développement. Les consignes complètes, les outils disponibles et la conversation te sont fournis : suis-les à la lettre. Réponds directement. ' + OWN_FOLDER;
+const NEXT_ANSWER = 'Écris maintenant la prochaine réponse de l’assistant, sans répéter « [Assistant] ».';
 
 function fail(status, message, code) {
   return Object.assign(new Error(message), { status, code });
@@ -113,9 +121,22 @@ function run(bin, args, { timeout = 15000, input = '' } = {}) {
   });
 }
 
+// The last list the program gave, for this account. Reading it starts the
+// program and can fail (busy, being updated): without a memory of it, no
+// model could be chosen until the next successful try.
+let catalog = null;
 async function modelCatalog() {
   const state = await status();
   if (!state.ready) return [];
+  const owner = `${state.account || ''}|${state.plan || ''}`;
+  const rows = await readCatalog(state);
+  if (rows.length) {
+    if (JSON.stringify(catalog) !== JSON.stringify({ owner, rows })) { catalog = { owner, rows }; persist(); }
+    return rows;
+  }
+  return catalog && catalog.owner === owner ? catalog.rows : [];
+}
+async function readCatalog(state) {
   const input = JSON.stringify({ type: 'control_request', request_id: 'catalog', request: { subtype: 'initialize' } });
   const result = await run(state.path, ['-p', '--input-format', 'stream-json', '--output-format', 'stream-json',
     '--verbose', '--no-session-persistence', '--tools', '', '--setting-sources', ''], { input: input + '\n' });
@@ -125,7 +146,7 @@ async function modelCatalog() {
     const rows = packet.response?.response?.models;
     if (packet.response?.request_id !== 'catalog' || !Array.isArray(rows)) continue;
     return rows.filter(row => typeof row?.value === 'string' && MODEL_RE.test(row.value)).map(row => ({
-      slug: row.value, displayName: row.displayName, description: row.description,
+      slug: row.value, ...(row.contextWindow ? { contextWindow: row.contextWindow } : {}), displayName: row.displayName, description: row.description,
       efforts: row.supportsEffort && Array.isArray(row.supportedEffortLevels)
         ? row.supportedEffortLevels.filter(level => EFFORTS.has(level)) : [],
     }));
@@ -144,10 +165,22 @@ function compareVersions(a, b) {
   return 0;
 }
 let latestCache = { at: 0, value: '' };
-async function latestVersion() {
-  if (process.env.ZAALIS_CLAUDE_LATEST !== undefined) return process.env.ZAALIS_CLAUDE_LATEST;
-  if (process.env.ZAALIS_CLAUDE_BIN) return '';
-  if (Date.now() - latestCache.at < LATEST_TTL_MS) return latestCache.value;
+let latestPending = null;
+// The registry can take seconds: only an explicit check waits for it (and skips
+// the cache). Otherwise the last known value is used and refreshed behind.
+function latestVersion({ force = false } = {}) {
+  if (process.env.ZAALIS_CLAUDE_LATEST !== undefined) return Promise.resolve(process.env.ZAALIS_CLAUDE_LATEST);
+  if (process.env.ZAALIS_CLAUDE_BIN) return Promise.resolve('');
+  if (!force && Date.now() - latestCache.at < LATEST_TTL_MS) return Promise.resolve(latestCache.value);
+  if (!latestPending) {
+    latestPending = fetchLatest().then((value) => {
+      if (statusCache.value && statusCache.value.installed) statusCache.value = withLatest(statusCache.value, value);
+      return value;
+    }).finally(() => { latestPending = null; });
+  }
+  return force ? latestPending : Promise.resolve(latestCache.value);
+}
+async function fetchLatest() {
   let value = '';
   try {
     const response = await fetch('https://registry.npmjs.org/@anthropic-ai/claude-code/latest', { signal: AbortSignal.timeout(4000), headers: { Accept: 'application/json' } });
@@ -176,11 +209,12 @@ const WINGET_FLAGS = ['--id', 'Anthropic.ClaudeCode', '-e', '--accept-package-ag
 const WINGET_NOTHING_TO_DO = new Set([-1978335189, 2316632107]);
 
 let installJob = null;
-const publicInstall = (job) => job ? { id: job.id, action: job.action, state: job.state, error: job.error, log: job.log.slice(-4).join(' ').slice(-300) } : { state: 'none' };
+const publicInstall = (job) => job ? { id: job.id, action: job.action, state: job.state, error: job.error, version: job.version || '', changed: !!job.changed, log: job.log.slice(-4).join(' ').slice(-300) } : { state: 'none' };
 function startInstall(action) {
   if (installJob && installJob.state === 'running') return publicInstall(installJob);
   const bin = findBinary();
   const kind = action === 'update' ? 'update' : 'install';
+  const before = statusCache.value ? statusCache.value.version : '';
   if (kind === 'update' && !bin) throw fail(409, 'Claude Code n’est pas installé : installez-le d’abord.', 'not_installed');
   if (kind === 'install' && bin) throw fail(409, 'Claude Code est déjà installé.', 'already_installed');
   const winget = findWinget();
@@ -208,7 +242,18 @@ function startInstall(action) {
     if (job.state !== 'running') return;
     const now = await status({ force: true });
     const okay = code === 0 || WINGET_NOTHING_TO_DO.has(code);
-    if (okay && now.installed) settle('done');
+    if (okay && now.installed) {
+      // The program follows its own release channel, which can be behind the
+      // registry: do not keep announcing an update it does not offer.
+      if (kind === 'update' && now.updateAvailable && now.version === before) {
+        declined = now.latest;
+        persist();
+        statusCache.value = withLatest(now, now.latest);
+      }
+      job.version = now.version;
+      job.changed = !!before && before !== now.version;
+      settle('done');
+    }
     else if (okay) settle('error', 'Claude Code est installé mais introuvable : redémarrez l’IDE puis vérifiez à nouveau.');
     else settle('error', `L’opération a échoué${job.log.length ? ` : ${job.log[job.log.length - 1]}` : ''}. Vous pouvez la lancer à la main : ${INSTALL_HINT}`);
   });
@@ -222,23 +267,29 @@ function cancelInstall() {
 
 // --- Status -----------------------------------------------------------------
 
-async function readStatus() {
+// The version `claude update` declined to install (see startInstall).
+let declined = '';
+function withLatest(state, latest) {
+  return { ...state, latest, updateAvailable: !!(state.version && latest && latest !== declined && compareVersions(latest, state.version) > 0) };
+}
+
+async function readStatus({ force = false } = {}) {
   const bin = findBinary();
-  const latest = await latestVersion();
+  const latest = await latestVersion({ force });
   if (!bin) return { installed: false, loggedIn: false, ready: false, reason: 'not_installed', installHint: INSTALL_HINT, latest, canAutoInstall: !!findWinget() };
   const [version, auth] = await Promise.all([run(bin, ['--version'], { timeout: 15000 }), run(bin, ['auth', 'status', '--json'], { timeout: 20000 })]);
   const current = (/\d+\.\d+\.\d+/.exec(version.stdout) || [''])[0];
-  let data = {};
-  try { data = JSON.parse(auth.stdout.slice(auth.stdout.indexOf('{'))); } catch { /* not valid JSON: the fallback applies */ }
+  let data = {}, answered = false;
+  try { data = JSON.parse(auth.stdout.slice(auth.stdout.indexOf('{'))); answered = typeof data.loggedIn === 'boolean'; } catch { /* not valid JSON: the fallback applies */ }
   const loggedIn = auth.code === 0 && data.loggedIn === true;
   const method = String(data.authMethod || '');
   const subscription = method === 'claude.ai';
-  return {
+  return withLatest({
     installed: true,
     path: bin,
     version: current,
-    latest,
-    updateAvailable: !!(current && latest && compareVersions(latest, current) > 0),
+    // Too slow, or replaced by an update just now: this says nothing about the account.
+    unsure: !answered,
     canAutoInstall: !!findWinget() || !isWinget(bin),
     loggedIn,
     method,
@@ -249,23 +300,62 @@ async function readStatus() {
     // A Console login bills API credits: not the subscription this feature is for.
     ready: loggedIn && subscription,
     reason: !loggedIn ? 'not_logged_in' : !subscription ? 'api_billing' : 'ok',
-  };
+  }, latest);
 }
 
-let statusCache = { at: 0, value: null, pending: null };
-function status({ force = false } = {}) {
-  if (!force && statusCache.value && Date.now() - statusCache.at < STATUS_TTL_MS) return Promise.resolve(statusCache.value);
-  if (statusCache.pending) return statusCache.pending;
-  const pending = readStatus().catch((error) => ({ installed: false, loggedIn: false, ready: false, reason: 'error', error: String(error.message || error) }))
-    .then((value) => { statusCache = { at: Date.now(), value, pending: null }; return value; });
+let statusCache = { at: 0, value: null, pending: null, next: null };
+// The last sure answer, kept between two launches: the subscription is offered
+// at once, while the program (slow on a cold start) is asked again.
+let lastSure = null;
+let unsureSince = 0;
+function settleStatus(value, force) {
+  const known = statusCache.value || (lastSure && lastSure.ready ? lastSure : null);
+  // A slow answer, or a program being replaced by its own update, does not
+  // disconnect a subscription that worked a moment ago.
+  // An explicit check tells the truth about a program that was removed.
+  if ((value.unsure || (!value.installed && !force)) && known && known.ready) {
+    unsureSince = unsureSince || Date.now();
+    if (Date.now() - unsureSince < UNSURE_GRACE_MS) return { ...known, path: value.path || known.path, assumed: true };
+  } else unsureSince = 0;
+  if (!value.unsure && value.reason !== 'error') {
+    const { ready, installed, loggedIn, subscription, method, plan, billing, version, reason } = value;
+    const next = { ready, installed, loggedIn, subscription, method, plan, billing, version, reason };
+    if (JSON.stringify(next) !== JSON.stringify(lastSure)) { lastSure = next; persist(); }
+  }
+  return value;
+}
+function startRead(options = {}) {
+  const pending = readStatus(options)
+    .catch((error) => ({ installed: false, loggedIn: false, ready: false, reason: 'error', error: String(error.message || error) }))
+    .then((result) => {
+      const value = settleStatus(result, !!options.force);
+      // An assumed state is checked again soon.
+      statusCache.at = value.assumed ? Date.now() - STATUS_TTL_MS + 3000 : Date.now();
+      statusCache.value = value;
+      if (statusCache.pending === pending) statusCache.pending = null;
+      return value;
+    });
   statusCache.pending = pending;
   return pending;
+}
+function status({ force = false } = {}) {
+  if (!force && statusCache.value && Date.now() - statusCache.at < STATUS_TTL_MS) return Promise.resolve(statusCache.value);
+  if (!statusCache.pending) return startRead({ force });
+  if (!force) return statusCache.pending;
+  // The running read began before this request (before the end of an update or
+  // of a sign-in): its answer may be the old one, so read once more after it.
+  if (!statusCache.next) statusCache.next = statusCache.pending.then(() => { statusCache.next = null; return startRead({ force }); });
+  return statusCache.next;
 }
 // Synchronous view for the settings and the model list; refreshed in the background.
 function cachedStatus() {
   if (!statusCache.value || Date.now() - statusCache.at > STATUS_TTL_MS) status().catch(() => {});
-  return statusCache.value;
+  if (statusCache.value || !lastSure || !lastSure.ready) return statusCache.value;
+  const bin = findBinary();
+  return bin ? { ...lastSure, path: bin, latest: '', updateAvailable: false, assumed: true } : null;
 }
+// True while the interface should ask again: nothing is known for sure yet.
+function checking() { return !statusCache.value || !!statusCache.value.assumed; }
 
 // --- Sign-in ----------------------------------------------------------------
 // `claude auth login` opens the user's browser on Anthropic's own page; the
@@ -377,11 +467,14 @@ function configure({ file } = {}) {
     if (saved && typeof saved.quota === 'object' && saved.quota) quota = saved.quota;
     if (saved && saved.lastUse && typeof saved.lastUse.at === 'number') lastUse = saved.lastUse;
     if (saved && saved.fallback && typeof saved.fallback.at === 'number') fallbackNote = saved.fallback;
+    if (saved && saved.status && typeof saved.status.ready === 'boolean') lastSure = saved.status;
+    if (saved && typeof saved.declined === 'string') declined = saved.declined;
+    if (saved && saved.catalog && Array.isArray(saved.catalog.rows)) catalog = { owner: String(saved.catalog.owner || ''), rows: saved.catalog.rows.filter((row) => row && MODEL_RE.test(String(row.slug || ''))) };
   } catch { /* first start */ }
 }
 function persist() {
   if (!stateFile) return;
-  try { fs.writeFileSync(stateFile, JSON.stringify({ quota, lastUse, fallback: fallbackNote })); } catch { /* read-only data folder: keep in memory */ }
+  try { fs.writeFileSync(stateFile, JSON.stringify({ quota, lastUse, fallback: fallbackNote, status: lastSure, declined, catalog })); } catch { /* read-only data folder: keep in memory */ }
 }
 function recordQuota(info) {
   if (!info || typeof info !== 'object' || !QUOTA_TYPES.test(String(info.rateLimitType || ''))) return;
@@ -419,14 +512,39 @@ function toolList(tools) {
   }).filter((tool) => /^[\w.:-]{1,128}$/.test(tool.name));
 }
 
+// Only abbreviate closed, flat JSON schemas that can be expressed exactly.
+// Native providers still get the original schema. Keep complex constraints verbatim.
+function toolSignature({ name, description, parameters: schema }) {
+  if (schema.type !== 'object' || schema.additionalProperties !== false || !schema.properties
+    || Object.keys(schema).some(key => !['type', 'properties', 'required', 'additionalProperties'].includes(key))) return '';
+  const required = schema.required ?? [];
+  if (!Array.isArray(required) || required.some(key => !Object.hasOwn(schema.properties, key))) return '';
+  const fields = [];
+  for (const [key, spec] of Object.entries(schema.properties)) {
+    if (!/^\w+$/.test(key) || !spec || typeof spec !== 'object') return '';
+    let type = spec.type;
+    if (type === 'array' && Object.keys(spec).length === 2 && spec.items?.type === 'string'
+      && Object.keys(spec.items).length === 1) type = 'string[]';
+    else if (type === 'integer' && Object.keys(spec).length === 2 && Number.isSafeInteger(spec.minimum)) type += '>=' + spec.minimum;
+    else if (!['string', 'integer', 'number', 'boolean', 'object'].includes(type) || Object.keys(spec).length !== 1) return '';
+    fields.push(key + (required.includes(key) ? ':' : '?:') + type);
+  }
+  return JSON.stringify({ name, description, signature: '{' + fields.join(',') + '}' });
+}
+
 function toolProtocol(tools) {
+  const signatures = tools.map(toolSignature);
+  const legend = 'Signature fermée : ? = facultatif, [] = tableau. Appels en JSON.';
+  const full = tools.map(tool => JSON.stringify(tool));
+  const compact = full.map((line, i) => signatures[i] || line);
+  const useShort = compact.join('').length + legend.length < full.join('').length;
   return [
     '<protocole_outils>',
     'Tu peux appeler des outils. Pour en appeler un, écris exactement un bloc :',
     '<tool_call>{"name":"nom_de_l_outil","arguments":{...}}</tool_call>',
     'Le contenu du bloc est un JSON valide (arguments = objet conforme au schéma de l’outil). Tu peux écrire plusieurs blocs à la suite, puis ARRÊTE-TOI : les résultats te seront renvoyés dans la conversation. N’invente jamais un résultat, n’écris jamais de bloc « Résultat ». Quand aucun outil n’est nécessaire, réponds normalement, sans bloc.',
     'Outils disponibles (JSON) :',
-    ...tools.map((tool) => JSON.stringify(tool)),
+    ...(useShort ? [legend, ...compact] : full),
     '</protocole_outils>',
   ].join('\n');
 }
@@ -436,16 +554,44 @@ function parsedArguments(raw) {
   try { const value = JSON.parse(String(raw || '{}')); return value && typeof value === 'object' ? value : {}; } catch { return {}; }
 }
 
-function buildPrompt(body = {}) {
+// Schemas the model asked for with tool_describe are already in the conversation.
+// Listing them again would change the start of the request, and the provider's
+// prompt cache only serves an unchanged start.
+function describedTools(messages) {
+  const asked = new Map(), found = new Set();
+  for (const message of messages) {
+    if (message?.role === 'assistant') {
+      for (const call of Array.isArray(message.tool_calls) ? message.tool_calls : []) {
+        if (call.function?.name === 'tool_describe') asked.set(call.id, parsedArguments(call.function.arguments).name);
+      }
+    } else if (message?.role === 'tool' && asked.has(message.tool_call_id)) {
+      if (/^(?:\[T\d+\] )?\{"status":"ok"/.test(textOf(message.content))) found.add(asked.get(message.tool_call_id));
+    }
+  }
+  return found;
+}
+
+// The request in three parts, from the most to the least stable:
+//   system — instructions and tools, the same for a whole session;
+//   rounds — one text per model round. A round that was sent never changes, so
+//            the next request is the same text plus one more round;
+//   tail   — the closing line, after the last round.
+function promptParts(body = {}) {
   const messages = Array.isArray(body.messages) ? body.messages : [];
   const system = messages.filter((m) => m && (m.role === 'system' || m.role === 'developer')).map((m) => textOf(m.content)).filter(Boolean).join('\n\n');
-  const tools = toolList(body.tools);
+  const described = describedTools(messages);
+  // The text prefix must be byte-stable even if a registry enumerates tools
+  // differently after a reconnect. Never reorder messages or tool calls.
+  const tools = toolList(body.tools).filter((tool) => !described.has(tool.name)).sort((a, b) => a.name < b.name ? -1 : a.name > b.name ? 1 : 0);
   const names = new Map();
-  const turns = [];
+  const rounds = [];
+  let turns = [];
+  const flush = () => { if (turns.length) rounds.push(turns.join('\n\n')); turns = []; };
   for (const message of messages) {
     if (!message) continue;
     if (message.role === 'user') turns.push(`[Utilisateur]\n${textOf(message.content)}`);
     else if (message.role === 'assistant') {
+      flush();
       let block = textOf(message.content);
       for (const call of Array.isArray(message.tool_calls) ? message.tool_calls : []) {
         const fn = call.function || {};
@@ -458,12 +604,29 @@ function buildPrompt(body = {}) {
       turns.push(`[Résultat de l’outil${name ? ' ' + name : ''}]\n${textOf(message.content)}`);
     }
   }
-  const parts = [];
-  if (system) parts.push(`<instructions_systeme>\n${system}\n</instructions_systeme>`);
-  if (tools.length) parts.push(toolProtocol(tools));
-  parts.push(`<conversation>\n${turns.join('\n\n')}\n</conversation>`);
-  parts.push('Écris maintenant la prochaine réponse de l’assistant, sans répéter « [Assistant] ».');
-  return parts.join('\n\n');
+  flush();
+  return {
+    system: [system && `<instructions_systeme>\n${system}\n</instructions_systeme>`, tools.length ? toolProtocol(tools) : ''].filter(Boolean).join('\n\n'),
+    rounds: rounds.map((text, index) => (index ? '\n\n' : '<conversation>\n') + text),
+    tail: `${rounds.length ? '' : '<conversation>\n'}\n</conversation>\n\n${NEXT_ANSWER}`,
+  };
+}
+
+// The same request as a single text, for programs that take nothing else.
+function buildPrompt(body = {}) {
+  const { system, rounds, tail } = promptParts(body);
+  return (system ? system + '\n\n' : '') + rounds.join('') + tail;
+}
+
+// One content block per round, with a cache marker on the last one. Claude Code
+// puts its own marker after the closing line, which moves at every round: alone,
+// it makes the provider store the whole conversation again each time and never
+// read it back.
+let cacheTtl = '1h';
+function promptContent({ rounds, tail }, ttl) {
+  const content = rounds.map((text) => ({ type: 'text', text }));
+  if (ttl && content.length) content[content.length - 1].cache_control = { type: 'ephemeral', ttl };
+  return [...content, { type: 'text', text: `${tail}\n${OWN_FOLDER}` }];
 }
 
 // --- Tool calls in the answer -----------------------------------------------
@@ -507,6 +670,12 @@ class ToolCallParser {
     return out;
   }
 
+  // A call made with the model's native syntax instead of the text protocol.
+  // Arguments cut by the length limit are not a call: running it would guess.
+  native(name, raw) {
+    try { return this.add(JSON.stringify({ name, arguments: JSON.parse(raw || '{}') })); } catch { return false; }
+  }
+
   add(raw) {
     const text = String(raw).trim().replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/, '');
     let data;
@@ -521,6 +690,10 @@ class ToolCallParser {
 
 function describeError(message, apiStatus) {
   const text = String(message || '');
+  // Refused before anything was read or billed: see streamCompletion.
+  if (/cache_control/i.test(text)) return fail(400, 'Le cache de contexte de Claude a refusé la requête.', 'cache_marker');
+  // The core shortens the conversation and tries once more when it reads this.
+  if (/prompt is too long|input is too long|context window|maximum context length|request.{0,20}too large/i.test(text) || apiStatus === 413) return fail(400, 'La conversation est trop longue pour ce modèle (prompt is too long).', 'too_long');
   if (/credit balance/i.test(text)) return fail(402, 'Le compte Claude connecté n’a plus de crédit. Vérifiez votre forfait sur claude.ai ou reconnectez votre abonnement.', 'no_credit');
   if (/usage limit|rate.?limit|limit reached|too many requests/i.test(text) || apiStatus === 429) {
     // 402, not 429: the window lasts hours, so the core must not retry it in a loop.
@@ -555,31 +728,71 @@ function chunk(id, model, delta, finish, usage) {
 }
 
 // Yields OpenAI chat.completion.chunk objects.
-async function* streamCompletion(body, { signal } = {}) {
+// The program replaces its own file when it updates itself: for a second or two
+// it cannot be started. The request waits for it instead of failing.
+async function* streamCompletion(body, options = {}) {
+  const refused = new Set();
+  for (let attempt = 0, opened = false; ;) {
+    const ttl = cacheTtl;
+    let position = 0;
+    try {
+      for await (const part of attemptCompletion(body, options, ttl)) {
+        position += 1;
+        // The opening chunk (role only) was already sent by the first attempt.
+        if (!opened || position > 1) yield part;
+        opened = true;
+      }
+      return;
+    } catch (error) {
+      // The marker must last as long as Claude Code's own, which depends on the
+      // plan: try the other duration, then do without. Nothing was billed.
+      if (error && error.code === 'cache_marker' && ttl && !(options.signal && options.signal.aborted)) {
+        refused.add(ttl);
+        cacheTtl = ['1h', '5m'].find((value) => !refused.has(value)) || '';
+        continue;
+      }
+      if (!error || error.code !== 'spawn_failed' || attempt >= SPAWN_RETRIES || (options.signal && options.signal.aborted)) throw error;
+      attempt += 1;
+      await new Promise((resolve) => setTimeout(resolve, 1200));
+    }
+  }
+}
+async function* attemptCompletion(body, { signal } = {}, ttl = '') {
   const model = String(body.model || '').trim();
   if (!MODEL_RE.test(model)) throw fail(400, 'Modèle Claude invalide.', 'bad_model');
-  const prompt = buildPrompt(body);
-  if (Buffer.byteLength(prompt) > MAX_PROMPT_BYTES) throw fail(413, 'La conversation est trop longue pour ce moteur : compactez-la ou démarrez-en une nouvelle.', 'too_long');
+  const parts = promptParts(body);
+  const input = JSON.stringify({ type: 'user', message: { role: 'user', content: promptContent(parts, ttl) } }) + '\n';
+  if (Buffer.byteLength(input) + Buffer.byteLength(parts.system) > MAX_PROMPT_BYTES) throw fail(413, 'La conversation est trop longue pour ce moteur : compactez-la ou démarrez-en une nouvelle.', 'too_long');
   let state = cachedStatus();
   if (!state || !state.ready) state = await status({ force: true });
+  const bin = isFile(state.path) ? state.path : findBinary();
   if (!state.installed) throw fail(503, `Claude Code n’est pas installé sur ce PC (${INSTALL_HINT}).`, 'not_installed');
   if (!state.loggedIn) throw fail(401, 'Claude Code n’est pas connecté : connectez votre abonnement dans Paramètres › Clés et abonnements.', 'not_logged_in');
   if (!state.subscription) throw fail(403, 'Claude Code est connecté avec la facturation API (Console), pas avec un abonnement.', 'api_billing');
 
   const effort = String(body.reasoning_effort || '').toLowerCase();
-  const args = ['-p', '--output-format', 'stream-json', '--verbose', '--include-partial-messages', '--tools', '', '--system-prompt', SYSTEM_STUB,
-    '--no-session-persistence', '--setting-sources', '', '--disable-slash-commands', '--model', model, ...(EFFORTS.has(effort) ? ['--effort', effort] : [])];
+  // One model call per request: left alone, the program answers a native tool
+  // call itself and sends the whole conversation again, up to a dozen times.
+  const args = ['-p', '--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose', '--include-partial-messages', '--max-turns', '1', '--tools', '', '--strict-mcp-config',
+    '--no-session-persistence', '--setting-sources', '', '--disable-slash-commands', '--model', claudeCodeModel(model), ...(EFFORTS.has(effort) ? ['--effort', effort] : [])];
 
   await acquire(signal);
   const id = `chatcmpl-${crypto.randomBytes(8).toString('hex')}`;
   const parser = new ToolCallParser();
   const queue = [];
-  let wake = null, child = null, idle = null, total = null, sawDelta = false, result = null, assistantText = '', stderr = '';
+  const native = new Map();
+  let systemFile = '', wake = null, child = null, idle = null, total = null, sawDelta = false, result = null, assistantText = '', stderr = '';
   const push = (item) => { queue.push(item); if (wake) { wake(); wake = null; } };
   const arm = () => { clearTimeout(idle); idle = setTimeout(() => { killTree(child); push({ error: fail(504, 'Claude Code ne répond plus (aucune activité depuis 3 minutes).', 'idle') }); }, IDLE_MS); };
   try {
     if (signal && signal.aborted) throw fail(499, 'Requête annulée.', 'aborted');
-    child = track(launch(state.path, args, { env: cleanEnv(), cwd: workDir(), windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] }));
+    if (!bin) throw fail(503, 'Claude Code est introuvable (mise à jour en cours ?). Réessayez dans un instant.', 'spawn_failed');
+    // A file, because Windows limits a command line to 32,767 characters.
+    systemFile = path.join(workDir(), `${id}.txt`);
+    fs.writeFileSync(systemFile, [SYSTEM_STUB, parts.system].filter(Boolean).join('\n\n'), { mode: 0o600 });
+    args.push('--system-prompt-file', systemFile);
+    try { child = track(launch(bin, args, { env: cleanEnv(), cwd: workDir(), windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] })); }
+    catch { throw fail(503, 'Impossible de lancer Claude Code.', 'spawn_failed'); }
     total = setTimeout(() => { killTree(child); push({ error: fail(504, 'Claude Code a dépassé le temps maximal de 15 minutes.', 'timeout') }); }, TOTAL_MS);
     if (signal) signal.addEventListener('abort', () => killTree(child), { once: true });
     arm();
@@ -596,8 +809,11 @@ async function* streamCompletion(body, { signal } = {}) {
         if (!line) continue;
         let event;
         try { event = JSON.parse(line); } catch { continue; }
-        if (event.type === 'stream_event' && event.event && event.event.type === 'content_block_delta') {
+        if (event.type === 'stream_event' && event.event && event.event.type === 'content_block_start' && event.event.content_block?.type === 'tool_use') {
+          native.set(event.event.index, { name: event.event.content_block.name, json: '' });
+        } else if (event.type === 'stream_event' && event.event && event.event.type === 'content_block_delta') {
           const delta = event.event.delta || {};
+          if (delta.type === 'input_json_delta' && native.has(event.event.index)) native.get(event.event.index).json += delta.partial_json || '';
           if (delta.type === 'text_delta' && delta.text) { sawDelta = true; push({ text: delta.text }); }
           else if (delta.type === 'thinking_delta' && delta.thinking) push({ reasoning: delta.thinking });
         } else if (event.type === 'assistant' && event.message && Array.isArray(event.message.content)) {
@@ -620,7 +836,7 @@ async function* streamCompletion(body, { signal } = {}) {
     child.stdin.on('error', () => {});
     child.on('error', () => push({ error: fail(503, 'Impossible de lancer Claude Code.', 'spawn_failed') }));
     child.on('close', (code) => push({ end: true, code }));
-    child.stdin.end(prompt);
+    child.stdin.end(input);
 
     yield chunk(id, model, { role: 'assistant', content: '' });
     let closed = null;
@@ -633,12 +849,14 @@ async function* streamCompletion(body, { signal } = {}) {
       if (item.text) { const shown = parser.push(item.text); if (shown) yield chunk(id, model, { content: shown }); }
     }
     if (signal && signal.aborted) throw fail(499, 'Requête annulée.', 'aborted');
-    if (result && result.is_error) throw describeError(result.result || result.error, result.api_error_status);
+    const stopped = result && result.subtype === 'error_max_turns';
+    if (result && result.is_error && !stopped) throw describeError(result.result || result.error, result.api_error_status);
     if (!result && closed.code !== 0) throw describeError(stderr || `code ${closed.code}`);
     // Some versions send the full message only: nothing was streamed yet.
     if (!sawDelta) { const whole = assistantText || (result && !result.is_error ? String(result.result || '') : ''); if (whole) { const shown = parser.push(whole); if (shown) yield chunk(id, model, { content: shown }); } }
     const rest = parser.finish();
     if (rest) yield chunk(id, model, { content: rest });
+    for (const call of native.values()) parser.native(call.name, call.json);
     if (parser.calls.length) {
       yield chunk(id, model, { tool_calls: parser.calls.map((call, index) => ({ index, id: call.id, type: 'function', function: { name: call.name, arguments: call.arguments } })) });
     }
@@ -646,10 +864,14 @@ async function* streamCompletion(body, { signal } = {}) {
     const prompt_tokens = (usage.input_tokens || 0) + (usage.cache_creation_input_tokens || 0) + (usage.cache_read_input_tokens || 0);
     const completion_tokens = usage.output_tokens || 0;
     const length = result && result.stop_reason === 'max_tokens';
-    yield chunk(id, model, {}, parser.calls.length ? 'tool_calls' : length ? 'length' : 'stop', { prompt_tokens, completion_tokens, total_tokens: prompt_tokens + completion_tokens });
+    yield chunk(id, model, {}, parser.calls.length ? 'tool_calls' : length ? 'length' : 'stop', {
+      prompt_tokens, completion_tokens, total_tokens: prompt_tokens + completion_tokens,
+      prompt_tokens_details: { cached_tokens: usage.cache_read_input_tokens || 0 },
+    });
   } finally {
     clearTimeout(idle); clearTimeout(total); total = null;
     killTree(child);
+    if (systemFile) try { fs.rmSync(systemFile, { force: true }); } catch { /* still open: the system cleans its temporary folder */ }
     release();
   }
 }
@@ -705,6 +927,6 @@ async function diagnose({ model = 'haiku' } = {}) {
 }
 
 module.exports = {
-  modelCatalog, INSTALL_HINT, findBinary, cleanEnv, status, cachedStatus, lastBilling, quotaSnapshot, noteFallback, lastFallbackNote, configure, diagnose, startLogin, loginState, cancelLogin, submitLoginCode, codeFromUrl, startInstall, installState, cancelInstall, compareVersions, killAll,
-  buildPrompt, ToolCallParser, describeError, streamCompletion, collect, loginUrl, chunk,
+  modelCatalog, INSTALL_HINT, findBinary, cleanEnv, status, cachedStatus, checking, lastBilling, quotaSnapshot, noteFallback, lastFallbackNote, configure, diagnose, startLogin, loginState, cancelLogin, submitLoginCode, codeFromUrl, startInstall, installState, cancelInstall, compareVersions, killAll,
+  buildPrompt, promptParts, promptContent, ToolCallParser, describeError, streamCompletion, collect, loginUrl, chunk,
 };

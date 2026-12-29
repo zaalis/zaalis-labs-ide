@@ -9,7 +9,7 @@ const mcpRegistry = require('../../agent/mcp-registry');
 const blenderConnector = require('../../integrations/blender-connector');
 const dccConnector = require('../../integrations/dcc/connector');
 
-const { APP_DIR } = require('./environment');
+const { APP_DIR, DATA_DIR } = require('./environment');
 const { loadUsers, saveUsers } = require('./accounts');
 
 // ---------------------------------------------------------------------------
@@ -22,6 +22,7 @@ const { loadUsers, saveUsers } = require('./accounts');
 // DELETE /api/<app>/connect   take it away
 // POST   /api/<app>/readonly  { readOnly } look only, change nothing
 // POST   /api/<app>/open      start the application
+blenderConnector.rememberVersionsIn(path.join(DATA_DIR, 'blender-versions.json'));
 const blender = blenderConnector.create({ addonDirs: [path.join(APP_DIR, 'blender'), path.join(APP_DIR, 'native', 'blender')] });
 const dccSourceDirs = [APP_DIR, path.join(APP_DIR, 'native')];
 const dccServers = { blender, houdini: dccConnector.create('houdini', { sourceDirs: dccSourceDirs }), maya: dccConnector.create('maya', { sourceDirs: dccSourceDirs }) };

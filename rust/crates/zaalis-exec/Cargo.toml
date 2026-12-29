@@ -16,6 +16,7 @@ tokio = { workspace = true, features = ["io-util", "process", "rt", "sync", "tim
 tokio-util = { workspace = true }
 uuid = { workspace = true }
 dunce = { workspace = true }
+regex = "1"
 portable-pty = "0.9"
 process-wrap = { version = "9.1", default-features = false, features = ["tokio1", "kill-on-drop", "job-object", "process-group", "process-session"] }
 

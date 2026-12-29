@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio_util::sync::CancellationToken;
 use zaalis_core::{AccessKind, Result, ZaalisError};
-use zaalis_exec::{ExecRuntime, PtyRuntime, SandboxLevel};
+use zaalis_exec::{ExecRuntime, PtyRuntime, SandboxLevel, WaitOptions, WaitReason};
 use zaalis_guard::AccessRequest;
 
 #[derive(Debug, Clone, Copy)]
@@ -113,6 +113,7 @@ impl ToolRuntime {
 
     /// Stop every background process spawned inside `workspace_root` (used before Windows worktree removal).
     pub async fn kill_workspace_processes(&self, workspace_root: &Path) {
+        self.release_workspace(workspace_root).await;
         let Some(runtimes) = self.exec_runtimes.lock().expect("exec handle poisoned").clone() else {
             return;
         };
@@ -171,6 +172,15 @@ enum ProcessInput {
         name: Option<String>,
     },
     Poll { process_id: String },
+    Wait {
+        process_ids: Vec<String>,
+        #[serde(default)]
+        until: Option<String>,
+        #[serde(default)]
+        all: bool,
+        #[serde(default)]
+        timeout_ms: Option<u64>,
+    },
     Write { process_id: String, input: String },
     Kill { process_id: String },
     List,
@@ -228,10 +238,11 @@ impl Tool for ExecTool {
                 ),
             ),
             ExecKind::Process => (
-                "Démarrer, interroger, alimenter ou arrêter un processus persistant (compilation longue, serveur, watcher, tests). Donne toujours un `name` court au démarrage : l'utilisateur voit la tâche dans Activité des agents et peut l'arrêter.",
+                "Démarrer, interroger, alimenter ou arrêter un processus persistant (compilation longue, serveur, watcher, tests). Donne toujours un `name` court au démarrage : l'utilisateur voit la tâche dans Activité des agents et peut l'arrêter. Pour attendre, un seul wait (fin du processus, ou ligne `until` comme « error|Listening on ») au lieu de poll répétés.",
                 json!({"type":"object","oneOf":[
                     object(json!({"action":{"const":"start"},"command":{"type":"string"},"name":{"type":"string","description":"Nom court affiché à l'utilisateur dans Activité des agents, ex. « Compilation app », « Serveur de dev », « Tests »"}}), &["action","command"]),
                     object(json!({"action":{"const":"poll"},"process_id":{"type":"string"}}), &["action","process_id"]),
+                    object(json!({"action":{"const":"wait"},"process_ids":{"type":"array","items":{"type":"string"},"minItems":1,"maxItems":16},"until":{"type":"string","description":"Expression régulière cherchée dans la sortie non lue"},"all":{"type":"boolean","description":"Attendre la fin de tous, pas du premier"},"timeout_ms":{"type":"integer","minimum":0,"maximum":600000,"description":"120000 par défaut"}}), &["action","process_ids"]),
                     object(json!({"action":{"const":"write"},"process_id":{"type":"string"},"input":{"type":"string"}}), &["action","process_id","input"]),
                     object(json!({"action":{"const":"kill"},"process_id":{"type":"string"}}), &["action","process_id"]),
                     object(json!({"action":{"const":"list"}}), &["action"]),
@@ -279,6 +290,9 @@ impl Tool for ExecTool {
                 }
                 ProcessInput::Poll { process_id } => {
                     (AccessKind::Session, format!("process poll {process_id}"))
+                }
+                ProcessInput::Wait { process_ids, .. } => {
+                    (AccessKind::Session, format!("process wait {}", process_ids.join(" ")))
                 }
                 ProcessInput::Remove { process_id } => {
                     (AccessKind::Session, format!("process remove {process_id}"))
@@ -350,6 +364,24 @@ impl Tool for ExecTool {
                         .into(),
                         serde_json::to_value(poll)?,
                     )
+                }
+                ProcessInput::Wait { process_ids, until, all, timeout_ms } => {
+                    let options = WaitOptions {
+                        process_ids,
+                        all,
+                        until,
+                        timeout: timeout_ms.map(Duration::from_millis),
+                    };
+                    let wait = runtime.wait(options, cancel).await?;
+                    let summary = match (&wait.reason, &wait.matched) {
+                        (WaitReason::Matched, Some(line)) => format!("Ligne attendue : {line}"),
+                        (WaitReason::TimedOut, _) => "Toujours en cours à la fin du délai".into(),
+                        _ => {
+                            let over = wait.processes.iter().filter(|process| !process.running).count();
+                            format!("{over} processus terminé(s) sur {}", wait.processes.len())
+                        }
+                    };
+                    (summary, serde_json::to_value(wait)?)
                 }
                 ProcessInput::Write { process_id, input } => {
                     runtime.write(&process_id, &input).await?;

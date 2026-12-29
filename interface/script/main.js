@@ -20,24 +20,9 @@ function restoreConfiguredModelSelection() {
         const wantedModel = state.config.aiModel || 'codex';
         modelSelect.value = wantedModel;
         if (!modelSelect.value) modelSelect.value = 'codex';
-        modelSelect.dispatchEvent(new Event('change'));
-        // A subscription or provider that is not ready yet (still being detected)
-        // must not erase the last model used: keep it, it is applied as soon as it appears.
-        if (String(wantedModel).startsWith('compat:') && modelSelect.value !== wantedModel) {
-            state.config.aiModel = wantedModel;
-            if (savedSubmodel) state.config.aiSubmodel = savedSubmodel;
-            saveState();
-        }
-        if (savedSubmodel && Array.from(submodelSelect.options).some(opt => opt.value === savedSubmodel)) {
-            submodelSelect.value = savedSubmodel;
-        } else {
-            // Default to newest submodel (first in the list) if saved one not found
-            const subs = SUBMODELS[modelSelect.value] || [];
-            if (subs.length) {
-                submodelSelect.value = subs[0]; // newest = first
-            }
-        }
-        submodelSelect.dispatchEvent(new Event('change'));
+        // A subscription, a provider or a model list that is not known yet must
+        // not erase the last choice: it is kept, and applied as soon as it appears.
+        applyModelChoice({ model: wantedModel, submodel: savedSubmodel || '' });
         if (typeof createCustomSelect === 'function') {
             createCustomSelect('ai-model');
             createCustomSelect('ai-submodel');
@@ -54,15 +39,21 @@ document.addEventListener('DOMContentLoaded', async () => {
     if (typeof state.config.defaultReasoning === 'number') state.reasoningLevel = state.config.defaultReasoning;
 
     // UI Init
-    renderTabs();
-    if (state.activeFile) {
-        if (!state.openFiles[state.activeFile]) {
-            state.activeFile = null;
-        } else {
-            textarea.value = state.openFiles[state.activeFile].content || '';
-            updateGutter(textarea.value);
-            renderTabs();
+    try {
+        renderTabs();
+        if (state.activeFile) {
+            if (!state.openFiles[state.activeFile]) {
+                state.activeFile = null;
+            } else {
+                textarea.value = state.openFiles[state.activeFile].content || '';
+                updateGutter(textarea.value);
+                renderTabs();
+            }
         }
+    } catch (error) {
+        // A damaged saved tab must not keep the IDE from opening.
+        window.ZaalisReportError?.('restore_tabs', error);
+        state.openFiles = {}; state.activeFile = null;
     }
     
     // Auth is handled in-page via the overlay in index.html.
@@ -75,11 +66,11 @@ document.addEventListener('DOMContentLoaded', async () => {
     if (typeof initAgentModelDropdowns === 'function') initAgentModelDropdowns();
     window.refreshAgentCatalog?.();
     // Make sure the preferred default agent is enabled in Agents mode.
-    if (leadAgentModel()) {
+    if (leadAgentModel() && !window.ZaalisTeam?.hasSavedTeam()) {
         const defAgent = document.querySelector(`.agent-check[data-agent="${leadAgentModel()}"]`);
         if (defAgent) {
             defAgent.checked = true;
-            // The preferred agent is always on the team, even if it was benched.
+            // Only apply the initial default before the user has chosen a team.
             defAgent.closest('.agent-card')?.removeAttribute('data-removed');
         }
     }

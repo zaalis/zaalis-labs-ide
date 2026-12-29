@@ -7,6 +7,27 @@
 (function () {
     'use strict';
 
+    // Web fonts are a bonus: added from here they never hold back the page or its
+    // scripts, so the IDE opens at once offline (the system fonts take over).
+    const fonts = document.createElement('link');
+    fonts.rel = 'stylesheet';
+    fonts.href = 'https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap';
+    document.head.appendChild(fonts);
+
+    // What breaks in the interface goes to the IDE journal (a few entries per
+    // launch at most): a blank or dead screen otherwise leaves no trace.
+    let reported = 0;
+    const report = (code, error, where) => {
+        const message = String((error && error.message) || error || '').slice(0, 300);
+        if (!message || message.startsWith('ResizeObserver') || (error && error.name === 'AbortError') || reported >= 12) return;
+        reported += 1;
+        const detail = `${where || ''} ${(error && error.stack) || ''}`.trim().slice(0, 1500);
+        fetch('/api/error-log', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ source: 'page', code, message, detail }) }).catch(() => {});
+    };
+    window.addEventListener('error', event => { if (event.message) report('script_error', event.error || event.message, `${event.filename}:${event.lineno}`); });
+    window.addEventListener('unhandledrejection', event => report('unhandled_rejection', event.reason));
+    window.ZaalisReportError = report;
+
     const NS = 'http://www.w3.org/2000/svg';
     const VARIANTS = ['trace', 'bricks', 'slices', 'cube'];
     const DEFAULT_VARIANT = 'off';

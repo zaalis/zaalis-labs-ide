@@ -79,7 +79,8 @@
     function icon({ id = '', lead = false, running = false, color, size = 32, className = '' } = {}) {
         const span = document.createElement('span');
         span.className = 'zant' + (running ? ' is-walking' : '') + (className ? ' ' + className : '');
-        span.style.setProperty('--zant', COLORS[color] || COLORS[colorFor(id, lead)]);
+        // As an attribute too: a saved conversation keeps no inline style.
+        span.dataset.zant = COLORS[color] ? color : colorFor(id, lead);
         span.style.setProperty('--zant-size', size + 'px');
         span.setAttribute('aria-hidden', 'true');
         span.innerHTML = markup({ lead, running });

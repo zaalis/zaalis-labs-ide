@@ -5,20 +5,24 @@ function opaleText(fr, en) { return state.language === 'en' ? en : fr; }
 function renderOpale(status) {
     const label = $('#opale-status');
     if (!label) return;
-    const vault = status && status.vault && status.vault.name ? ` — ${opaleText('coffre', 'vault')} « ${status.vault.name} »` : '';
-    let text;
-    if (!status) text = opaleText(uiText('État inconnu'), 'Unknown');
-    else if (!status.detected) text = opaleText('Opale introuvable sur ce PC', 'Opale not found on this PC');
-    else if (!status.connected) text = opaleText(uiText('Lien coupé'), 'Link switched off') + (status.running ? vault : '');
-    else if (status.running) text = opaleText(uiText('Relié'), 'Linked') + vault;
-    else text = opaleText(uiText('Relié — Opale est fermé'), 'Linked — Opale is closed');
-    label.textContent = text;
-    label.classList.toggle('connected', !!(status && status.connected && status.running));
-    const connect = $('#opale-connect');
-    connect.hidden = !status || !status.detected || status.connected;
-    $('#opale-open').hidden = !(status && status.detected);
-    $('#opale-open').textContent = status && status.running ? opaleText(uiText('Ouvrir Opale'), 'Open Opale') : opaleText('Lancer Opale', 'Start Opale');
-    $('#opale-disconnect').hidden = !(status && status.detected && status.connected);
+    const name = status && status.version ? `Opale ${status.version}` : 'Opale';
+    const ready = !!(status && status.detected);
+    label.textContent = !status ? opaleText('État d’Opale indisponible', 'Opale status unavailable')
+        : !ready ? opaleText('Opale n’est pas installé sur ce PC', 'Opale is not installed on this PC')
+        : !status.connected ? opaleText(`${name} est prêt — non activé`, `${name} is ready — not enabled`)
+        : status.running ? opaleText(`Activé — ${name} est ouvert et répond (port ${status.port})`, `Enabled — ${name} is responding (port ${status.port})`)
+        : opaleText('Activé — Opale est fermé', 'Enabled — Opale is closed');
+    $('#opale-connect').hidden = !(ready && !status.connected);
+    $('#opale-disconnect').hidden = !(ready && status.connected);
+    $('#opale-open').hidden = !(ready && !status.running);
+    $('#opale-readonly-row').hidden = !(ready && status.connected);
+    $('#opale-readonly').checked = !!(status && status.readOnly);
+    const live = $('#opale-live');
+    live.hidden = !(ready && status.running);
+    $('#opale-vault').textContent = live.hidden ? '' : [
+        status.vault && status.vault.name ? opaleText(`Coffre « ${status.vault.name} »`, `Vault “${status.vault.name}”`) : opaleText('Aucun coffre ouvert', 'No vault open'),
+        status.tools && status.tools.length ? opaleText(`${status.tools.length} outils`, `${status.tools.length} tools`) : '',
+    ].filter(Boolean).join(' · ');
 }
 function showOpaleError(message) {
     const box = $('#opale-error');
@@ -26,8 +30,8 @@ function showOpaleError(message) {
     box.textContent = message || '';
     box.hidden = !message;
 }
-async function opaleRequest(method, route) {
-    const response = await fetch(route, { method });
+async function opaleRequest(method, route, body) {
+    const response = await fetch(route, { method, headers: body ? { 'Content-Type': 'application/json' } : undefined, body: body ? JSON.stringify(body) : undefined });
     const data = await response.json().catch(() => ({}));
     if (!response.ok) throw new Error(data.error || opaleText(uiText('Opale ne répond pas.'), 'Opale is not responding.'));
     return data;
@@ -63,6 +67,11 @@ $('#opale-open')?.addEventListener('click', async () => {
     showOpaleError('');
     try { renderOpale(await opaleRequest('POST', '/api/opale/open')); }
     catch (error) { showOpaleError(error.message); }
+});
+$('#opale-readonly')?.addEventListener('change', async event => {
+    showOpaleError('');
+    try { renderOpale(await opaleRequest('POST', '/api/opale/readonly', { readOnly: event.target.checked })); }
+    catch (error) { event.target.checked = !event.target.checked; showOpaleError(error.message); }
 });
 
 // ----- Blender: built-in MCP connection, with a guided install -------------
@@ -474,7 +483,7 @@ async function refreshSecureSettings() {
 
 let personalMcpServers = [];
 // Brand marks shown next to the servers we have a preset for.
-const MCP_LOGOS = { blender: 'image/blender.png' };
+const MCP_LOGOS = { blender: 'image/blender.png', houdini: 'image/houdini.png', maya: 'image/maya.png', opale: 'image/opale.png' };
 function mcpId(value) {
     return String(value || 'mcp').toLowerCase().trim().replace(/[^a-z0-9._-]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 80) || 'mcp';
 }
@@ -489,7 +498,7 @@ function mcpEscape(value) {
 }
 function mcpLogo(server) {
     const program = String(server.command || '').split(/[\\/]/).pop().toLowerCase().replace(/\.(exe|cmd|bat)$/, '');
-    const key = server.id === 'blender' || program === 'blender-mcp' ? 'blender' : '';
+    const key = Object.keys(MCP_LOGOS).find(name => server.id === name || program === `${name}-mcp`);
     return key ? `<img class="mcp-server-logo" src="${MCP_LOGOS[key]}" alt="" width="22" height="22">` : '';
 }
 // Arguments are typed on one line; quotes keep an argument with spaces whole.

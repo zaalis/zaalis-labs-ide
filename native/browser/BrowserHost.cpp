@@ -1514,6 +1514,35 @@ void Dispatch(const std::wstring& json)
     } catch (...) {}
 }
 
+bool CapturePage(std::function<void(IStream*)> done)
+{
+    if (g_closing) return false;
+    View* page = nullptr;
+    long long best = 0;
+    for (auto& entry : g_views) {
+        View* v = entry.second.get();
+        if (!v || v->destroyed || !v->visible || !v->webview) continue;
+        const long long area = (long long)v->dip.right * v->dip.bottom;   // width x height
+        if (area > best) { best = area; page = v; }
+    }
+    ComPtr<IStream> stream;
+    if (!page || FAILED(CreateStreamOnHGlobal(nullptr, TRUE, &stream))) return false;
+    // With the browser panel closed the page is not drawn: ask for it. The
+    // panel window stays hidden, so nothing appears on screen.
+    if (!g_visible && page->controller) page->controller->put_IsVisible(TRUE);
+    return SUCCEEDED(page->webview->CapturePreview(COREWEBVIEW2_CAPTURE_PREVIEW_IMAGE_FORMAT_JPEG, stream.Get(),
+        Callback<ICoreWebView2CapturePreviewCompletedHandler>(
+            [done, stream](HRESULT result) -> HRESULT {
+                done(SUCCEEDED(result) ? stream.Get() : nullptr);
+                return S_OK;
+            }).Get()));
+}
+
+void EndCapturePage()
+{
+    for (auto& entry : g_views) ApplyVisibility(entry.second.get());
+}
+
 void UpdateDpi()
 {
     if (!g_hwnd) return;

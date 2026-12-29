@@ -227,7 +227,10 @@ if ($env:ZAALIS_OVERLAY_PID) { $script:StopBar = [uint32]$env:ZAALIS_OVERLAY_PID
 # the batch loop instead of ending the process.
 $script:Batching = $false
 $script:StepResult = $null
+$script:ByText = $null
 function Result($obj) {
+  # A target found by its text only is reported with the line it was read in.
+  if ($script:ByText) { $obj.by_text = $script:ByText; $script:ByText = $null }
   if ($script:Batching) { $script:StepResult = $obj; throw 'zaalis-step-done' }
   [Console]::Out.Write(($obj | ConvertTo-Json -Compress -Depth 8)); exit
 }
@@ -302,7 +305,7 @@ function Capture($bounds, $maxDimension) {
 }
 # Windows' own OCR (Windows.Media.Ocr, in the user's languages) on the image
 # the model receives, so every frame is already in that image's pixels.
-function Ocr($png, $limit) {
+function Recognize($png) {
   Add-Type -AssemblyName System.Runtime.WindowsRuntime
   $null = [Windows.Media.Ocr.OcrEngine, Windows.Foundation, ContentType = WindowsRuntime]
   $null = [Windows.Graphics.Imaging.BitmapDecoder, Windows.Foundation, ContentType = WindowsRuntime]
@@ -319,7 +322,10 @@ function Ocr($png, $limit) {
   $stream = [System.IO.WindowsRuntimeStreamExtensions]::AsRandomAccessStream($memory)
   $decoder = & $await ([Windows.Graphics.Imaging.BitmapDecoder]::CreateAsync($stream)) ([Windows.Graphics.Imaging.BitmapDecoder])
   $bitmap = & $await ($decoder.GetSoftwareBitmapAsync()) ([Windows.Graphics.Imaging.SoftwareBitmap])
-  $recognized = & $await ($engine.RecognizeAsync($bitmap)) ([Windows.Media.Ocr.OcrResult])
+  return (& $await ($engine.RecognizeAsync($bitmap)) ([Windows.Media.Ocr.OcrResult]))
+}
+function Ocr($png, $limit) {
+  $recognized = Recognize $png
   $lines = @()
   foreach ($line in $recognized.Lines) {
     if ($lines.Count -ge $limit) { break }
@@ -406,6 +412,9 @@ function UiTree($handle, $shot, $limit) {
   } finally { $activation.Dispose() }
   return @{ application=(ActiveTitle); focusedWindow=(ActiveTitle); elements=$elements; truncated=($queue.Count -gt 0) }
 }
+function WindowClass($handle) {
+  try { return [string][System.Windows.Automation.AutomationElement]::FromHandle($handle).Current.ClassName } catch { return '' }
+}
 function OpenWindows {
   $list = @()
   foreach ($p in @(Get-Process | Where-Object { $_.MainWindowHandle -ne [IntPtr]::Zero -and $_.MainWindowTitle })) {
@@ -441,6 +450,110 @@ function GuardFocus {
   $name = $null
   try { Ui; $name = SensitiveName ([System.Windows.Automation.AutomationElement]::FocusedElement) ([string]$a.guard) } catch {}
   if ($name) { Result @{ok=$false;error='sensitive-target';target=$name} }
+}
+function Letters($s) { return ((Plain $s) -replace '[^\p{L}\p{N}]', '') }
+# A text drawn on screen, for applications that describe no control to Windows
+# (Blender, games, many creative tools): where it is, whole lines first, then
+# consecutive words of a line. Read at twice the size: their text is small.
+function TextPlaces($wanted) {
+  $target = Letters $wanted
+  if (-not $target) { return ,@() }
+  $shot = Capture (WindowBounds) 0
+  $factor = 1
+  if ([Math]::Max($shot.image_width, $shot.image_height) -le 2600) { $factor = 2 }
+  $picture = $shot.bitmap
+  if ($factor -ne 1) {
+    $picture = New-Object Drawing.Bitmap -ArgumentList @(($shot.image_width * $factor), ($shot.image_height * $factor))
+    $g = [Drawing.Graphics]::FromImage($picture)
+    $g.InterpolationMode = [Drawing.Drawing2D.InterpolationMode]::HighQualityBicubic
+    $g.DrawImage($shot.bitmap, 0, 0, $picture.Width, $picture.Height)
+    $g.Dispose(); $shot.bitmap.Dispose()
+  }
+  $memory = New-Object IO.MemoryStream
+  $picture.Save($memory, [Drawing.Imaging.ImageFormat]::Png)
+  $picture.Dispose()
+  $whole = @(); $part = @()
+  foreach ($line in (Recognize $memory.ToArray()).Lines) {
+    $words = @($line.Words)
+    $keys = @($words | ForEach-Object { Letters $_.Text })
+    for ($i = 0; $i -lt $words.Count; $i++) {
+      if (-not $keys[$i]) { continue }
+      $joined = ''
+      for ($j = $i; $j -lt $words.Count -and $joined.Length -lt $target.Length; $j++) {
+        $joined += $keys[$j]
+        if ($joined -ne $target) { continue }
+        $first = $words[$i].BoundingRect; $last = $words[$j].BoundingRect
+        $place = @{ role='OcrText'; line=[string]$line.Text; enabled=$true; x=[int]($shot.capture.x + ($first.X + $last.X + $last.Width) / 2 / $factor); y=[int]($shot.capture.y + ($first.Y + $first.Height / 2) / $factor) }
+        if (($keys -join '') -eq $target) { $whole += $place } else { $part += $place }
+        break
+      }
+    }
+  }
+  if ($whole.Count -gt 0) { return ,$whole }
+  return ,$part
+}
+# The control a gesture names instead of giving coordinates: by automation id,
+# else by exact name, in the active window then in its application's menus and
+# dialogs, else by the text read on screen. Waits a little, so a batch can open
+# a menu and pick an entry.
+function LocateElement {
+  if (-not $a.element) { return }
+  Ui
+  $Element = [System.Windows.Automation.AutomationElement]
+  $wanted = [string]$a.element
+  $byId = New-Object System.Windows.Automation.PropertyCondition -ArgumentList $Element::AutomationIdProperty, $wanted
+  $byName = New-Object System.Windows.Automation.PropertyCondition -ArgumentList $Element::NameProperty, $wanted, ([System.Windows.Automation.PropertyConditionFlags]::IgnoreCase)
+  $clock = [Diagnostics.Stopwatch]::StartNew()
+  $places = @()
+  $described = $null
+  do {
+    $window = $Element::FromHandle([ZaalisInput]::GetForegroundWindow())
+    $roots = @($window)
+    foreach ($attempt in @('window', 'process')) {
+      if ($attempt -eq 'process') {
+        $same = New-Object System.Windows.Automation.PropertyCondition -ArgumentList $Element::ProcessIdProperty, $window.Current.ProcessId
+        $roots = @($Element::RootElement.FindAll([System.Windows.Automation.TreeScope]::Children, $same))
+      }
+      foreach ($condition in @($byId, $byName)) {
+        $seen = @()
+        foreach ($root in $roots) {
+          foreach ($e in $root.FindAll([System.Windows.Automation.TreeScope]::Descendants, $condition)) {
+            try {
+              $info = $e.Current
+              $r = $info.BoundingRectangle
+              if ($info.IsOffscreen -or $r.IsEmpty -or $r.Width -lt 2 -or $r.Height -lt 2) { continue }
+              $seen += @{ role=(RoleOf $info); enabled=$info.IsEnabled; x=[int]($r.X + $r.Width / 2); y=[int]($r.Y + $r.Height / 2) }
+            } catch {}
+          }
+        }
+        # A button and the caption drawn on it share a name: the button counts.
+        $active = @($seen | Where-Object { $_.role -notmatch '^(Text|Group|Pane|Window|Image|Custom)$' })
+        if ($active.Count -gt 0) { $seen = $active }
+        if ($seen.Count -gt 0) { $places = $seen; break }
+      }
+      if ($places.Count -gt 0) { break }
+    }
+    if ($places.Count -eq 1 -and $places[0].enabled) { break }
+    if ($places.Count -gt 1) { break }
+    if ($places.Count -eq 0) {
+      # Few controls described: the text on screen is read at once, not last.
+      if ($null -eq $described) { $described = $window.FindAll([System.Windows.Automation.TreeScope]::Descendants, (New-Object System.Windows.Automation.PropertyCondition -ArgumentList $Element::IsOffscreenProperty, $false)).Count }
+      if ($described -lt 15 -or $clock.ElapsedMilliseconds -gt 1500) {
+        try { $places = @(TextPlaces $wanted) } catch {}
+        if ($places.Count -gt 0) {
+          # Nothing but its text names this button: the text is what is vetted.
+          if ($a.guard -and $wanted -match [string]$a.guard) { Result @{ok=$false;error='sensitive-target';target=$wanted} }
+          break
+        }
+      }
+    }
+    Start-Sleep -Milliseconds 100
+  } while ($clock.ElapsedMilliseconds -lt 2000)
+  if ($places.Count -eq 0) { Result @{ok=$false;error='element-not-found'} }
+  if ($places.Count -gt 1) { Result @{ok=$false;error='element-ambiguous'} }
+  if ($places[0].line) { $script:ByText = @{ line=$places[0].line; x=$places[0].x; y=$places[0].y } }
+  $a | Add-Member -NotePropertyName x -NotePropertyValue $places[0].x -Force
+  $a | Add-Member -NotePropertyName y -NotePropertyValue $places[0].y -Force
 }
 # Moves the pointer, or says why nothing under it can be reached.
 function PointAt($x, $y) {
@@ -615,10 +728,12 @@ if ($a.action -eq 'activate_app' -or $a.action -eq 'open_terminal') {
   Result @{ok=$true;launched=$true;resolved=$resolved;application=(ActiveTitle)}
 }
 if ($a.action -eq 'move') {
+  LocateElement
   PointAt $a.x $a.y
   Result @{ok=$true}
 }
 if ($a.action -eq 'click' -or $a.action -eq 'double_click' -or $a.action -eq 'triple_click') {
+  LocateElement
   GuardPoint $a.x $a.y
   $flags = MouseFlags ([string]$a.button)
   $mods = (ModifierKeys $a.modifiers).ToArray()
@@ -766,7 +881,12 @@ if ($a.action -eq 'observe' -or $a.action -eq 'inspect') {
     if ($a.include_ui -ne $false -and $handle -ne [IntPtr]::Zero) {
       $limit = 220
       if ($a.max_elements) { $limit = [int]$a.max_elements }
-      try { $out.ui = UiTree $handle $shot $limit } catch { $out.uiError = $_.Exception.Message }
+      try {
+        $out.ui = UiTree $handle $shot $limit
+        # Browsers and Electron applications describe their page only once
+        # someone asks: the first answer has no page in it.
+        if (@($out.ui.elements | Where-Object { $_.role -eq 'Document' }).Count -eq 0 -and (WindowClass $handle) -like 'Chrome_WidgetWin*') { Start-Sleep -Milliseconds 700; $out.ui = UiTree $handle $shot $limit }
+      } catch { $out.uiError = $_.Exception.Message }
     }
     try { $out.open_windows = OpenWindows } catch {}
   }
@@ -790,8 +910,12 @@ Result @{ok=$false;error=('unsupported-action: ' + [string]$a.action)}
 }
 # Several gestures in one process: no PowerShell start-up nor C# compilation
 # between them, so a click-type-Enter sequence runs as fast as a person would.
-if ($a.action -eq 'batch') {
-  $steps = @($a.actions)
+# With look, the window is inspected in the same process once they are done.
+if ($a.action -eq 'batch' -or $a.look) {
+  $single = $a.action -ne 'batch'
+  $look = $a.look
+  $steps = @($a)
+  if (-not $single) { $steps = @($a.actions) }
   $outcomes = @()
   $okAll = $true
   $script:Batching = $true
@@ -813,8 +937,18 @@ if ($a.action -eq 'batch') {
     # Lets the application react before the next gesture.
     Start-Sleep -Milliseconds 60
   }
+  $answer = @{ok=$okAll;steps=$outcomes}
+  if ($single) { $answer = $outcomes[0] }
+  if ($look) {
+    # The application draws the result of the last gesture first.
+    Start-Sleep -Milliseconds 250
+    $a = $look
+    $script:StepResult = $null
+    try { Dispatch } catch { if ($null -eq $script:StepResult) { $script:StepResult = @{ok=$false;error=('' + $_.Exception.GetBaseException().Message)} } }
+    $answer.look = $script:StepResult
+  }
   $script:Batching = $false
-  Result @{ok=$okAll;steps=$outcomes}
+  Result $answer
 }
 $failure = $null
 try { Dispatch } catch { $failure = $_.Exception.GetBaseException() }

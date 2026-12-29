@@ -147,6 +147,13 @@ impl Daemon {
             ClientMethod::SessionCancel => self.cancel(params(request)?).await,
             ClientMethod::SessionClose => self.close(params(request)?).await,
             ClientMethod::SessionUsage => self.usage(params(request)?).await,
+            ClientMethod::SessionCompact => {
+                let input: SessionResumeParams = params(request)?;
+                let managed = self.managed(&input.session_id).await?;
+                let result = managed.runtime.compact_history().await.map_err(RpcError::from)?;
+                self.persist(&managed, "idle").await?;
+                Ok((result, Vec::new()))
+            }
             ClientMethod::SessionInspect => self.inspect(params(request)?).await,
             ClientMethod::SessionPermissionMode => {
                 let input: zaalis_protocol::method::SessionPermissionModeParams = params(request)?;

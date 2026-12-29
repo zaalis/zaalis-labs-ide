@@ -59,12 +59,13 @@ impl ComputerTool {
     }
 }
 
-const COMPUTER_DESCRIPTION: &str = "Contrôler le bureau (souris, clavier, écran, presse-papiers) lorsque l'utilisateur l'a activé. Commence par inspect : capture, contrôles de la fenêtre active (UI Automation) et texte lu par l'OCR, chacun avec frame [x, y, largeur, hauteur] et center [x, y]. Toutes les coordonnées sont en pixels de la DERNIÈRE image reçue (conversion vers l'écran automatique) : pour cliquer un élément, vise son center.\n\
+const COMPUTER_DESCRIPTION: &str = "Contrôler le bureau (souris, clavier, écran, presse-papiers) lorsque l'utilisateur l'a activé. inspect décrit la fenêtre active : une ligne par contrôle « nom (rôle) @x,y #identifiant », plus le texte lu par l'OCR. Pour cliquer, donne element (identifiant sans #, nom exact, ou texte exact visible à l'écran, ce qui marche même dans une application qui ne décrit pas ses boutons, comme Blender ou un jeu) : le contrôle est cherché au moment du geste, donc même s'il n'apparaît qu'après un clic précédent du batch ; sinon x,y en pixels de la DERNIÈRE image reçue.\n\
+CHAQUE APPEL COÛTE CHER, pas les gestes : regroupe tout ce qui est prévisible dans un seul batch (ouvrir un menu, choisir, saisir, valider). batch et activate_app rendent déjà la fenêtre obtenue (seulement ce qui a changé) : n'appelle pas inspect juste après. Application inconnue : inspect puis menus montrent ce qu'elle sait faire ; un survol (move) affiche l'aide d'une icône sans nom. Préfère type ou key à une suite de clics quand l'application accepte le clavier.\n\
 Regarder : observe (capture seule ; display_index choisit l'écran), inspect (target active_window, display ou region), zoom (x, y, width, height : agrandit une zone de la dernière image pour lire un petit texte ou viser un petit bouton ; les coordonnées suivantes restent dans cette image zoomée jusqu'à la prochaine capture), menus, cursor_position.\n\
 Souris : move, click (button left/right/middle, modifiers ex. [\"ctrl\"] pour un ctrl+clic, [\"shift\"] pour étendre une sélection), double_click, triple_click (sélectionne une ligne/un paragraphe), drag (x,y vers to_x,to_y, duration), mouse_down / mouse_up (button, x,y facultatifs : glisser en plusieurs étapes, tracer, sélection longue), scroll (dy>0 descend, dy<0 monte, dx horizontal ; x,y facultatifs).\n\
 Clavier : type (texte Unicode, n'importe quelle disposition), key (key + modifiers + repeat ; touches nommées : enter, tab, escape, backspace, delete, insert, home, end, pageup, pagedown, flèches up/down/left/right, space, f1…f24, printscreen, pause, capslock, numlock, scrolllock, menu, win, volumeup/volumedown/volumemute, mediaplaypause/medianext/mediaprev/mediastop, numpad0…numpad9, ou un caractère ; ex. key \"s\" + [\"ctrl\"]), hold_key (key + modifiers maintenus pendant seconds, max 10).\n\
 Presse-papiers : clipboard_read (texte copié), clipboard_write (text) — combine avec key v + [\"ctrl\"] pour coller vite un long texte.\n\
-Autres : wait (seconds), activate_app (path = chemin .exe complet ou nom affiché dans le menu Démarrer, par ex. « Blender » ; met au premier plan une fenêtre déjà ouverte), batch (actions = liste de 2 à 20 gestes exécutés à la suite en un appel, ex. clic puis type puis key enter ; s'arrête à la première erreur ; pas de capture dans un batch, fais inspect ensuite).\n\
+Autres : wait (seconds), activate_app (path = chemin .exe complet ou nom affiché dans le menu Démarrer, par ex. « Blender » ; met au premier plan une fenêtre déjà ouverte), batch (actions = liste de 2 à 40 gestes exécutés à la suite en un appel ; s'arrête à la première erreur). look : true rend aussi la fenêtre après un geste seul, false l'évite après un batch.\n\
 Après une action, inspect/observe indique si l'écran a VRAIMENT changé (pixels, texte et contrôles comparés). L'IA n'écrit jamais dans un champ mot de passe ni un numéro de carte : demande à l'utilisateur. Pour le web, préfère l'outil browser ; pour une commande, run ; pour un fichier, read/write.";
 
 const COMPUTER_ACTIONS: [&str; 21] = [
@@ -83,6 +84,8 @@ fn computer_schema() -> Value {
         "action":{"type":"string","enum":COMPUTER_ACTIONS},
         "target":{"type":"string","enum":["active_window","display","region"]},
         "display_index":{"type":"integer","minimum":0},
+        "element":{"type":"string","description":"move et clics : identifiant, nom exact ou texte visible du contrôle visé, à la place de x,y"},
+        "look":{"type":"boolean"},
         "x":{"type":"number"},"y":{"type":"number"},"to_x":{"type":"number"},"to_y":{"type":"number"},
         "width":{"type":"number"},"height":{"type":"number"},"dx":{"type":"number"},"dy":{"type":"number"},
         "button":{"type":"string","enum":["left","right","middle"]},
@@ -96,11 +99,11 @@ fn computer_schema() -> Value {
     });
     let mut step = properties.clone();
     step["action"] = json!({"type":"string","enum":step_actions});
-    for key in ["target", "display_index", "include_image", "include_ui", "include_ocr", "max_elements", "max_dimension"] {
+    for key in ["look", "target", "display_index", "include_image", "include_ui", "include_ocr", "max_elements", "max_dimension"] {
         step.as_object_mut().expect("object").remove(key);
     }
     properties["actions"] = json!({
-        "type":"array","minItems":1,"maxItems":20,
+        "type":"array","minItems":1,"maxItems":40,
         "description":"batch : gestes à enchaîner, chacun avec ses propres champs (action, x, y, text, key…)",
         "items":{"type":"object","properties":step,"required":["action"],"additionalProperties":false}
     });
@@ -137,7 +140,7 @@ fn describe(input: &Value) -> String {
         "key" => format!("touches {}", chord()),
         "hold_key" => format!("maintenir {}", chord()),
         "activate_app" => format!("ouvrir {}", quoted("path")),
-        name @ ("click" | "double_click" | "triple_click" | "mouse_down" | "mouse_up" | "move" | "scroll") => [name.replace('_', " "), chord(), text("button").to_owned(), at("x", "y")]
+        name @ ("click" | "double_click" | "triple_click" | "mouse_down" | "mouse_up" | "move" | "scroll") => [name.replace('_', " "), chord(), text("button").to_owned(), if text("element").is_empty() { at("x", "y") } else { quoted("element") }]
             .into_iter().filter(|part| !part.is_empty()).collect::<Vec<_>>().join(" "),
         "drag" => format!("glisser de {} à {}", at("x", "y"), at("to_x", "to_y")),
         "batch" => input.get("actions").and_then(Value::as_array).into_iter().flatten().enumerate()
@@ -264,6 +267,7 @@ mod tests {
         assert!(step_actions.iter().any(|value| value == "click"));
         assert!(!step_actions.iter().any(|value| value == "batch" || value == "inspect"));
         assert!(step["properties"].get("target").is_none());
+        assert!(step["properties"].get("element").is_some() && step["properties"].get("look").is_none());
     }
 
     #[test]
@@ -279,6 +283,7 @@ mod tests {
         assert!(ask(json!({"action":"type","text":"del *\n\u{202e}x"})).contains("taper « del *\\n\\u{202e}x »"));
         let batch = ask(json!({"action":"batch","actions":[{"action":"click","x":10,"y":20.4,"button":"right"},{"action":"key","key":"enter","modifiers":["ctrl"]}]}));
         assert!(batch.contains("1. click right (10, 20) ; 2. touches ctrl+enter"), "{batch}");
+        assert!(ask(json!({"action":"batch","actions":[{"action":"click","element":"Envoyer"}]})).contains("click « Envoyer »"));
         assert!(ask(json!({"action":"type","text":"é".repeat(500)})).contains("(+100 caractères)"));
     }
 

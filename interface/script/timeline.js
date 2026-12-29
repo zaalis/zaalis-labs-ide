@@ -47,6 +47,10 @@
         if (['glob', 'grep', 'ls', 'list'].includes(name)) return { key: 'explore', icon: 'search', fr: () => 'a exploré le code', en: () => 'explored the code' };
         if (['web_search', 'deep_search', 'image_search'].includes(name)) return { key: 'web', icon: 'globe', fr: () => 'a recherché sur le Web', en: () => 'searched the web' };
         if (name === 'web_fetch') return { key: 'page', icon: 'page', fr: n => n > 1 ? `a consulté ${n} pages web` : 'a consulté une page web', en: n => n > 1 ? `read ${n} web pages` : 'read a web page' };
+        if (name === 'lsp') return { key: 'explore', icon: 'search', fr: () => 'a exploré le code', en: () => 'explored the code' };
+        if (name === 'image_generate') return { key: 'image', icon: 'sparkle', fr: n => n > 1 ? `a créé ${n} images` : 'a créé une image', en: n => n > 1 ? `made ${n} pictures` : 'made a picture' };
+        if (name === 'process' && action === 'wait') return { key: 'wait', icon: 'terminal', fr: () => 'a attendu une tâche de fond', en: () => 'waited for a background task' };
+        if (['agent_status', 'agent_wait', 'agent_message', 'agent_cancel'].includes(name)) return { key: 'follow', icon: 'users', fr: () => 'a suivi ses sous-agents', en: () => 'followed its sub-agents' };
         if (name === 'browser') return { key: 'browser', icon: 'browser', fr: () => 'a utilisé le navigateur', en: () => 'used the browser' };
         if (name === 'computer') return { key: 'computer', icon: 'monitor', fr: () => 'a utilisé l’ordinateur', en: () => 'used the computer' };
         if (name === 'vm') return { key: 'vm', icon: 'server', fr: () => 'a utilisé une machine virtuelle', en: () => 'used a virtual machine' };
@@ -76,6 +80,9 @@
             : name === 'ls' ? pick(input.path, '.')
             : ['web_search', 'deep_search', 'image_search'].includes(name) ? pick(input.query, input.q)
             : name === 'web_fetch' ? pick(input.url)
+            : name === 'lsp' ? [String(input.operation || '').replace('_', ' '), pick(input.symbol, input.query), input.path && L(`dans ${input.path}`, `in ${input.path}`)].filter(Boolean).join(' ')
+            : name === 'image_generate' ? pick(input.path)
+            : name === 'agent_message' ? pick(input.message)
             : name === 'browser' ? [input.action, pick(input.url, input.query, input.text)].filter(Boolean).join(' ')
             : name === 'mcp' ? [input.server, input.tool].filter(Boolean).join(' · ')
             : name === 'workspace' ? [input.action, input.repo || input.path].filter(Boolean).join(' ')
@@ -216,6 +223,14 @@
         let compactions = 0, finished = false, renderQueued = new Set(), steps = 0;
         let fullText = '';
         const plan = workPlan(container, head);
+        const live = window.ZaalisLiveView?.create(container);
+        const experiments = new Map();
+        function endExperiments() {
+            for (const [id, panel] of experiments) {
+                panel.replaceWith(window.HrePreview({ id, name: panel.dataset.name, phase: 'error', error: L('Interrompu.', 'Interrupted.') }, state.language === 'en'));
+            }
+            experiments.clear();
+        }
         const tick = () => {
             if (!finished) plan.timer.textContent = head.textContent = fmtDurationShort(Date.now() - startedAt);
         };
@@ -223,6 +238,30 @@
         const clock = setInterval(tick, 1000);
         const scroll = () => followScroll(container);
         const append = (el, mergeable) => { flowEl.append(el); lastBlock = mergeable || null; scroll(); return el; };
+        // The team at work, above the coordinator's answer: it only starts to
+        // write once the others are done.
+        let teamEl = null;
+        const TEAM_STATES = { pending: L('en attente', 'queued'), queued: L('en attente', 'queued'), blocked: L('en attente des autres', 'waiting for the others'), running: L('au travail', 'working'),
+            waiting_permission: L('autorisation requise', 'approval required'), waiting_budget: L('budget requis', 'budget required'), done: L('terminé', 'done'), failed: L('échec', 'failed'), cancelled: L('arrêté', 'stopped') };
+        function teamLine(id, stateName) {
+            const agent = agents.get(String(id));
+            if (!agent || !options.team || agent.parent_id) return;
+            if (!teamEl) { teamEl = document.createElement('div'); teamEl.className = 'tl-team'; flowEl.before(teamEl); }
+            let row = [...teamEl.children].find(item => item.dataset.agent === String(id));
+            if (!row) { row = document.createElement('div'); row.dataset.agent = String(id); teamEl.append(row); }
+            if (row.dataset.state === stateName) return;
+            const ended = ['done', 'failed', 'cancelled'].includes(stateName);
+            row.dataset.state = stateName;
+            const icon = window.ZaalisAnts?.icon({ id: agent.id, lead: agent.role?.name === 'lead', running: stateName === 'running', size: 22 });
+            const name = document.createElement('span'), status = document.createElement('small');
+            name.textContent = agent.role?.label || agent.role?.name || ''; status.textContent = TEAM_STATES[stateName] || stateName;
+            row.replaceChildren(...(icon ? [icon] : []), name, status);
+            if (ended && agent.role?.name === 'lead') teamEl.classList.add('is-over');
+            scroll();
+        }
+        function endTeam(stateName) {
+            if (teamEl) for (const row of [...teamEl.children]) if (!['done', 'failed', 'cancelled'].includes(row.dataset.state)) teamLine(row.dataset.agent, stateName);
+        }
         const isLead = frame => {
             const id = String(frame.agent_id || '');
             if (!id) return !leadId;
@@ -238,7 +277,17 @@
             }
             renderQueued = new Set(); scroll();
         };
-        const queue = segment => { if (!renderQueued.size) requestAnimationFrame(flush); renderQueued.add(segment); };
+        // The whole segment is formatted again at each step: a long answer is
+        // refreshed less often, so that formatting never takes over the window.
+        let renderCost = 0, flushing = false;
+        const timedFlush = () => { flushing = false; if (!renderQueued.size) return; const from = performance.now(); flush(); renderCost = performance.now() - from; };
+        const queue = segment => {
+            renderQueued.add(segment);
+            if (flushing) return;
+            flushing = true;
+            if (renderCost < 6) requestAnimationFrame(timedFlush);
+            else setTimeout(timedFlush, Math.min(400, renderCost * 5));
+        };
         function startSegment(segment) {
             if (segment.kind === 'reasoning') {
                 const el = document.createElement('details');
@@ -370,7 +419,7 @@
             if (created) parts.push(L(created > 1 ? `a ajouté ${created} fichiers` : 'a ajouté un fichier', created > 1 ? `added ${created} files` : 'added a file'));
             if (removed) parts.push(L(removed > 1 ? `a supprimé ${removed} fichiers` : 'a supprimé un fichier', removed > 1 ? `deleted ${removed} files` : 'deleted a file'));
             const running = [...block.files.values()].some(file => file.state === 'running');
-            block.el.querySelector('.tl-files-label').textContent = joinPhrases(parts) || (running ? L('Modification de fichiers…', 'Editing files…') : L('Aucun fichier modifié', 'No file changed'));
+            block.el.querySelector('.tl-files-label').textContent = running ? L('Modification de fichiers…', 'Editing files…') : joinPhrases(parts) || L('Aucun fichier modifié', 'No file changed');
             const add = files.reduce((n, file) => n + file.added, 0), del = files.reduce((n, file) => n + file.removed, 0);
             block.el.querySelector('.tl-files-total').innerHTML = (add || del) ? `<span class="tl-add">+${full(add)}</span><span class="tl-del">−${full(del)}</span>` : '';
             block.el.dataset.state = running ? 'running' : 'done';
@@ -444,6 +493,17 @@
             body,
             onEvent(event) {
                 if (!event || finished) return;
+                if (event.type === 'hre_preview') {
+                    const panel = window.HrePreview(event, state.language === 'en');
+                    panel.dataset.name = event.name;
+                    const previous = experiments.get(event.id);
+                    if (previous) previous.replaceWith(panel);
+                    else append(panel);
+                    if (event.phase === 'running') experiments.set(event.id, panel);
+                    else experiments.delete(event.id);
+                    scroll();
+                    return;
+                }
                 if (event.type === 'permission_required') { note('wait', 'lock', L('En attente de votre autorisation : ', 'Waiting for your approval: ') + (event.summary || event.target || ''), String(event.requestId || '')); return; }
                 if (event.type === 'plan_required') { note('wait', 'map', L('Plan proposé : en attente de votre validation.', 'Plan proposed: waiting for your approval.'), String(event.requestId || '')); return; }
                 if (event.type === 'clarification_required') { note('wait', 'map', L('Précisions demandées : ', 'Clarification requested: ') + (event.questions || []).map(question => question.prompt || question.question || '').join(' · '), String(event.requestId || '')); return; }
@@ -460,13 +520,20 @@
                     else if (!leadId && !agent.parent_id) leadId = String(agent.id);
                     // A resumed session already counts its earlier compactions.
                     if (String(agent.id) === leadId) compactions = Number(agent.usage?.context_compactions || 0);
+                    teamLine(agent.id, agent.state?.state || agent.state || 'pending');
                     return;
                 }
+                if (frame.type === 'agent_state_changed') teamLine(frame.agent_id, frame.state?.state || frame.state);
+                if (frame.type === 'agent_completed') teamLine(frame.agent_id, 'done');
+                if (frame.type === 'agent_failed') teamLine(frame.agent_id, 'failed');
+                if (frame.type === 'agent_cancelled') teamLine(frame.agent_id, 'cancelled');
                 if (frame.type === 'permission_resolved') {
                     const pending = flowEl.querySelector(`.tl-note-wait[data-request="${CSS.escape(String(frame.request_id || ''))}"]`);
                     if (pending) { pending.className = 'tl-note ' + (frame.allowed ? 'tl-note-ok' : 'tl-note-denied'); pending.querySelector('span').textContent += frame.allowed ? L(' · autorisé', ' · approved') : L(' · refusé', ' · denied'); }
                     return;
                 }
+                // A sub-agent's work on screen is shown too.
+                if (frame.type === 'tool_started') live?.see(frame.tool, frame.input);
                 if (!isLead(frame)) return;
                 switch (frame.type) {
                     case 'segment_started': {
@@ -501,6 +568,23 @@
                 flush();
                 for (const segment of segments.values()) if (segment.kind === 'text' && segment.el.isConnected && segment.text.trim()) segment.el.innerHTML = formatAIResponse(segment.text);
                 const response = String(data.response || '');
+                if (data.hreInterpretation) {
+                    for (const segment of segments.values()) if (segment.kind === 'text') segment.el.remove();
+                    const summary = document.createElement('div');
+                    summary.className = 'tl-text md';
+                    summary.innerHTML = formatAIResponse(response);
+                    const raw = document.createElement('details');
+                    const label = document.createElement('summary');
+                    label.textContent = L('Interprétation du modèle · non vérifiée', 'Model interpretation · unverified');
+                    raw.append(label, document.createTextNode(data.hreInterpretation));
+                    flowEl.append(summary, raw);
+                    fullText = response;
+                } else if (fullText.trim() && data.hreSummary) {
+                    const summary = document.createElement('div');
+                    summary.className = 'tl-text md';
+                    summary.innerHTML = formatAIResponse(data.hreSummary + '\n\n' + L('**Interprétation du modèle · à vérifier**', '**Model interpretation · unverified**'));
+                    flowEl.prepend(summary);
+                }
                 if (!fullText.trim() && response.trim()) { const el = document.createElement('div'); el.className = 'tl-text md'; el.innerHTML = formatAIResponse(response); flowEl.append(el); }
                 if (!steps && Array.isArray(data.toolResults)) {
                     const results = data.toolResults.filter(result => result.tool !== 'todo');
@@ -508,8 +592,11 @@
                 }
                 for (const call of tools.values()) if (call.state === 'running') finishTool({ call_id: call.id, outcome: { status: 'error', message: L('Interrompu.', 'Interrupted.') } });
                 finished = true; clearInterval(clock);
+                endTeam('done');
+                endExperiments();
                 body.classList.remove('tl-running');
                 plan.hide();
+                live?.end();
                 const elapsed = Date.now() - startedAt;
                 if (plan.shown || steps || segments.size > 1 || [...segments.values()].some(s => s.kind === 'reasoning')) head.textContent = fmtDurationShort(elapsed);
                 else body.querySelector('.tl-head').remove();
@@ -517,9 +604,12 @@
                 if (usage && (usage.turnInput || usage.turnOutput)) {
                     const foot = document.createElement('div');
                     foot.className = 'tl-foot';
-                    foot.textContent = L(`${full(usage.turnInput)} tokens en entrée · ${full(usage.turnOutput)} en sortie (mesurés par le fournisseur)`, `${full(usage.turnInput)} input tokens · ${full(usage.turnOutput)} output (measured by the provider)`);
+                    const cached = usage.turnCached > 0 ? L(`, dont ${full(usage.turnCached)} en cache`, `, including ${full(usage.turnCached)} cached`) : '';
+                    foot.textContent = L(`${full(usage.turnInput)} tokens en entrée${cached} · ${full(usage.turnOutput)} en sortie (mesurés par le fournisseur)`, `${full(usage.turnInput)} input tokens${cached} · ${full(usage.turnOutput)} output (measured by the provider)`);
                     body.append(foot);
                 }
+                const memory = window.ZaalisMemoryNotice?.(data.memorySaved, data.memoryWarning);
+                if (memory) body.append(memory);
                 body.dataset.markdownSource = response || fullText;
                 scroll();
             },
@@ -529,8 +619,11 @@
                 for (const [segment_id] of segments) completeSegment({ segment_id });
                 for (const call of tools.values()) if (call.state === 'running') finishTool({ call_id: call.id, outcome: { status: 'error', message: L('Interrompu.', 'Interrupted.') } });
                 finished = true; clearInterval(clock);
+                endTeam('cancelled');
+                endExperiments();
                 body.classList.remove('tl-running');
                 plan.hide();
+                live?.end();
                 head.textContent = fmtDurationShort(Date.now() - startedAt);
                 const el = document.createElement('div'); el.className = 'tl-error'; el.textContent = message || L('Erreur agent.', 'Agent error.');
                 flowEl.append(el);

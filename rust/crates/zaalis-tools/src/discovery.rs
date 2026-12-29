@@ -36,7 +36,29 @@ pub fn expand(mut invocation: ToolInvocation) -> Result<ToolInvocation> {
     Ok(invocation)
 }
 
-pub fn query(name: &str, input: Value, definitions: Vec<ToolDefinition>) -> Result<ToolResult> {
+pub fn query(name: &str, input: Value, mut definitions: Vec<ToolDefinition>) -> Result<ToolResult> {
+    // Methods of the built-in lab are reached through mcp. Never register
+    // direct invocation aliases, which would bypass the MCP permission check.
+    if let Some(mcp) = definitions.iter_mut().find(|d| d.name == "mcp") {
+        if let Some(methods) = std::env::var("ZAALIS_HRE_CATALOG").ok()
+            .and_then(|raw| serde_json::from_str::<Vec<Value>>(&raw).ok())
+        {
+            let names = methods.iter().filter_map(|m| m["name"].as_str()).collect::<Vec<_>>();
+            mcp.description.push_str(&format!(" HRE (server=hre) : {}", names.join(", ")));
+            if name == "tool_describe" {
+                if let Some(method) = methods.iter().find(|m| m["name"] == input["name"]
+                    && !definitions.iter().any(|d| input["name"] == d.name))
+                {
+                    return Ok(ToolResult {
+                        summary: "Méthode MCP HRE active".into(),
+                        value: json!({"name":"mcp","method":method,
+                            "description":"Active MCP method. Call mcp with the following input, supplying required arguments.",
+                            "input":{"server":"hre","tool":method["name"],"arguments":{}}}),
+                    });
+                }
+            }
+        }
+    }
     let value = if name == "tool_search" {
         #[derive(Deserialize)]
         #[serde(deny_unknown_fields)]

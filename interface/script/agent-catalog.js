@@ -58,7 +58,7 @@
         card.querySelectorAll('.custom-select-container').forEach(n => n.remove());
         card.querySelectorAll('.agent-remove, .agent-sub').forEach(n => n.remove());
         card.querySelector('.ui-agent-details')?.removeAttribute('open');
-        for (const key of ['member', 'extra', 'removed', 'catalogAgent', 'wantModel']) delete card.dataset[key];
+        for (const key of ['member', 'extra', 'removed', 'catalogAgent', 'wantModel', 'seen']) delete card.dataset[key];
         card.classList.remove('working');
         card.dataset.agent = provider;
         card.querySelector('.agent-check').checked = false;
@@ -107,7 +107,7 @@
         if (members().length >= MAX_MEMBERS) return null;
         const option = [...document.getElementById('ai-model').options].find(o => o.value === provider && !o.dataset.action);
         if (!option) return null;
-        const card = newCard(provider, option.textContent.replace(/\s*\([^)]*\)\s*$/, '').trim() || option.textContent);
+        const card = newCard(provider, labelOf(option).replace(/\s*\([^)]*\)\s*$/, '').trim() || labelOf(option));
         card.dataset.member = id || `m${Date.now().toString(36)}${Math.random().toString(36).slice(2, 5)}`;
         card.dataset.extra = '1';
         if (model) card.dataset.wantModel = model;
@@ -185,6 +185,9 @@
         } finally { restoring = false; }
     }
 
+    // The state shown in the model list (« · vérification… ») is not a name.
+    const labelOf = option => option.textContent.split(' · ')[0].trim();
+
     window.refreshAgentCatalog = () => {
         readSaved();
         const providers = [...document.getElementById('ai-model').options].filter(o => !o.dataset.action && o.value);
@@ -199,7 +202,7 @@
         for (const provider of providers) {
             let card = members().find(c => c.dataset.agent === provider.value && !c.dataset.extra);
             if (!card) {
-                card = newCard(provider.value, provider.textContent);
+                card = newCard(provider.value, labelOf(provider));
                 card.dataset.catalogAgent = '1';
                 card.querySelector('.agent-check').checked = leadAgentModel() === provider.value;
                 list().append(card);
@@ -208,14 +211,18 @@
         members().forEach(card => { if (!card.dataset.extra && !card.dataset.seen) initCatalogCard(card); });
         for (const card of members()) {
             syncModels(card);
-            if (card.dataset.agent.startsWith('compat:') && !card.dataset.compatFetched) { card.dataset.compatFetched = '1'; fetchCompatModels(card.dataset.agent.slice(7)); }
+            // Asked again whenever the list is missing: a subscription that was
+            // still being checked at launch has none yet, and its members could
+            // not be used. fetchCompatModels itself limits repeated requests.
+            if (card.dataset.agent.startsWith('compat:') && card.dataset.removed !== '1' && !submodelsFor(card.dataset.agent).length) fetchCompatModels(card.dataset.agent.slice(7));
         }
         restoreExtras();
         updateLanguage();
         window.dispatchEvent(new Event('zaalis-team-changed'));
     };
 
-    window.ZaalisTeam = { add: addMember, remove: removeMember, enable: enableProvider, members, visibleMembers, max: MAX_MEMBERS, updateSummary, save };
+    window.ZaalisTeam = { add: addMember, remove: removeMember, enable: enableProvider, members, visibleMembers, max: MAX_MEMBERS, updateSummary, save,
+        hasSavedTeam: () => !!readSaved()?.length };
 
     document.addEventListener('zaalis-language-changed', () => {
         document.querySelectorAll('.agent-card').forEach(enhance);

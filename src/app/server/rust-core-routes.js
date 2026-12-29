@@ -15,7 +15,7 @@ const { APP_VERSION, app } = require('./environment');
 const { userApiKeys } = require('./accounts');
 const { rustAgentBridge, taskService } = require('./services');
 const { sharedConfigForUser } = require('./shared-config');
-const { compatReady, subscriptionCatalog } = require('./providers');
+const { compatReady, subscriptionCatalog, cachedModelWindow } = require('./providers');
 const { ggufModelPath, listGgufModels } = require('./gguf-engine');
 
 // ---------------------------------------------------------------------------
@@ -37,7 +37,7 @@ async function capabilitiesForUser(user, provider, model) {
     const rows = provider.claudeCode || provider.oauth === 'chatgpt' ? await subscriptionCatalog(user, provider)
       : provider.antigravity ? (antigravity.publicStatus().models || []) : [];
     const row = rows.find(item => item.slug === model);
-    return compatProviders.capabilities(id, model, compatReady(user, provider), row?.efforts);
+    return compatProviders.capabilities(id, model, compatReady(user, provider), row?.efforts, row || { contextWindow: cachedModelWindow(user, provider, model) });
   }
   if (!modelCatalog.PROVIDERS.some((entry) => entry.id === id)) {
     throw Object.assign(new Error('Fournisseur de modèle inconnu.'), { status: 400 });
@@ -142,6 +142,15 @@ app.get('/api/rust-core/processes', async (req, res) => {
 app.post('/api/rust-core/processes/kill', async (req, res) => {
   try { res.json(await rustAgentBridge.killProcess(req.user.id, req.body?.sessionId, req.body?.processId)); }
   catch (error) { res.status(error.status || 500).json({ error: error.message || String(error) }); }
+});
+
+app.post('/api/rust-core/compact', async (req, res) => {
+  try {
+    const result = await rustAgentBridge.compact(req.user.id, req.body?.sessionId);
+    res.json(result);
+  } catch (error) {
+    res.status(error.status || 500).json({ error: error.message || String(error) });
+  }
 });
 
 app.post('/api/rust-core/decision', async (req, res) => {

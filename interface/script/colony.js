@@ -4,6 +4,30 @@
     const terminal = state => window.ZaalisAgentActivity.terminal(state);
     const sessions = new Map();
 
+    // The panel is redrawn many times during a run. What did not change stays in
+    // place: replacing it would restart the ants at their first step, lose the
+    // click being made and move the reading position.
+    const markupOf = node => node.outerHTML.replace(/ (?:datetime|open)="[^"]*"/g, '');
+    function swap(contents, next) {
+        const old = [...contents.children], fresh = [...next.children];
+        const scrolls = new Map([...contents.querySelectorAll('[data-agent-key]')].map(card => [card.dataset.agentKey, card.querySelector('.ws-agent-report')?.scrollTop || 0]));
+        fresh.forEach((node, index) => {
+            const current = old[index];
+            if (!current) contents.append(node);
+            else if (markupOf(current) !== markupOf(node)) current.replaceWith(node);
+        });
+        for (const extra of old.slice(fresh.length)) extra.remove();
+        for (const card of contents.querySelectorAll('[data-agent-key]')) {
+            const report = card.querySelector('.ws-agent-report');
+            if (report && scrolls.get(card.dataset.agentKey)) report.scrollTop = scrolls.get(card.dataset.agentKey);
+        }
+        // Every ant walks on the page's clock: one that was redrawn carries on
+        // in step instead of starting again.
+        for (const ant of contents.querySelectorAll('.zant.is-walking')) {
+            for (const animation of ant.getAnimations?.({ subtree: true }) || []) animation.startTime = 0;
+        }
+    }
+
     function record(conversation, frame, sessionId) {
         if (!sessionId) return;
         if (!sessions.has(sessionId)) sessions.set(sessionId, new Map());
@@ -43,9 +67,8 @@
             head.append(title, status);
             pane.replaceChildren(head, tabs, filter, body);
             view = { title, status, tabs, filter, body, tab: 'overview', buttons: new Map() };
-            const choices = { overview: L('Aperçu', 'Overview'), board: L('Journal', 'Journal'), members: L('Équipe', 'Team'), map: L('Galeries', 'Tunnels') };
-            for (const [key, name] of Object.entries(choices)) {
-                const button = el('button', '', name); button.type = 'button';
+            for (const key of ['overview', 'board', 'members', 'map']) {
+                const button = el('button'); button.type = 'button';
                 button.onclick = () => { view.tab = key; filter.value = ''; render(pane, view.conversation, view.options); };
                 tabs.append(button); view.buttons.set(key, button);
             }
@@ -69,19 +92,25 @@
         view.title.textContent = conversation?.title || L('Une nouvelle mission', 'A new mission');
         view.status.textContent = live ? L('En cours', 'Live') : agents.length ? L('Mission close', 'Run closed') : L('Prête', 'Ready');
         view.status.classList.toggle('is-live', live);
-        for (const [key, button] of view.buttons) button.setAttribute('aria-pressed', String(key === view.tab));
+        const names = { overview: L('Aperçu', 'Overview'), board: L('Journal', 'Journal'), members: L('Équipe', 'Team'), map: L('Galeries', 'Tunnels') };
+        for (const [key, button] of view.buttons) {
+            if (button.textContent !== names[key]) button.textContent = names[key];
+            button.setAttribute('aria-pressed', String(key === view.tab));
+        }
         view.filter.hidden = !['board', 'members'].includes(view.tab);
         view.filter.placeholder = view.tab === 'board' ? L('Rechercher dans le journal', 'Search the journal') : L('Rechercher une fourmi', 'Search the team');
         view.filter.setAttribute('aria-label', view.filter.placeholder);
         const query = view.filter.value.trim().toLocaleLowerCase();
         const matches = (...values) => values.some(value => String(value || '').toLocaleLowerCase().includes(query));
-        const contents = view.body;
+        const contents = el('div');
+        const show = () => swap(view.body, contents);
         const empty = label => contents.append(el('p', 'colony-empty', label));
         if (view.tab === 'members') {
-            window.ZaalisAgentActivity.render(contents, agents.filter(agent => matches(agent.label, agent.objective, agent.activity)), options);
+            const open = [...view.body.querySelectorAll('details[data-agent-key]')].filter(item => item.open).map(item => item.dataset.agentKey);
+            window.ZaalisAgentActivity.render(contents, agents.filter(agent => matches(agent.label, agent.objective, agent.activity)), { ...options, open });
+            show();
             return;
         }
-        contents.replaceChildren();
         // Pixel ants: the coordinator is the winged queen; a working ant walks.
         const ant = (agent, size = 34, id = agent?.id) => window.ZaalisAnts.icon({
             id, size, lead: !agent?.galleryParent,
@@ -108,6 +137,7 @@
                 list.append(item);
             }
             contents.append(list);
+            show();
             return;
         }
         function tunnels(nodes) {
@@ -118,7 +148,7 @@
                 visited.add(agent.id);
                 const card = el('div', 'colony-chamber');
                 card.dataset.state = agent.state;
-                card.append(ant(agent), el('strong', '', agent.label), el('small', '', agent.activity || agent.objective || ''));
+                card.append(ant(agent), el('strong', '', agent.label), el('small', '', (terminal(agent.state) ? agent.objective : agent.activity || agent.objective) || ''));
                 item.append(card);
                 const children = nodes.filter(child => child.galleryParent === agent.id && !visited.has(child.id));
                 if (children.length) {
@@ -135,6 +165,7 @@
         if (view.tab === 'map') {
             if (!agents.length) empty(L('Les galeries apparaîtront au démarrage de la mission.', 'Tunnels appear once the run starts.'));
             else contents.append(tunnels(agents));
+            show();
             return;
         }
         const summary = el('section', 'colony-summary');
@@ -150,6 +181,7 @@
         }
         contents.append(summary);
         if (agents.length) contents.append(tunnels(agents));
+        show();
     }
     window.ZaalisColony = { record, render };
 })();

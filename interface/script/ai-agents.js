@@ -11,9 +11,20 @@ function activeTeamMembers() {
         const agent = card.dataset.agent;
         const roleSel = card.querySelector('.agent-role-select');
         const modelSel = card.querySelector('.agent-model-select');
-        members.push({ agent, role: roleSel ? roleSel.value : 'developer', submodel: modelSel ? modelSel.value : state.config.ollamaModel, card });
+        members.push({ agent, role: roleSel ? roleSel.value : 'developer', submodel: modelSel ? modelSel.value || card.dataset.wantModel || '' : state.config.ollamaModel, card });
     });
     return members;
+}
+
+// State of a member on its card in the team list.
+function showMemberState(card, stateName) {
+    if (!card) return;
+    const lang = state.language || 'fr';
+    const [key, style] = { running: ['working', 'working'], done: ['done', 'done'], failed: ['failed', 'failed'], cancelled: ['cancelled', 'idle'], idle: ['idle', 'idle'] }[stateName] || ['waiting', 'idle'];
+    card.classList.toggle('working', style === 'working');
+    const badge = card.querySelector('.agent-badge');
+    card.dataset.runState = stateName;
+    if (badge) { badge.textContent = TRANSLATIONS[lang]['status-' + key]; badge.className = 'agent-badge ' + style; }
 }
 
 function teamMemberName(labels, agent) {
@@ -56,6 +67,10 @@ async function sendRustAgentTeam(task, taskDraft, activeAgents, labels) {
     const team = buildRustAgentTeam(activeAgents, labels, lang);
     const { aiText = '', names = [], images = [] } = taskDraft;
     if (!state.currentAgentConvId) state.currentAgentConvId = crypto.randomUUID();
+    // Shown before the server answers: a slow start or a dropped connection
+    // must not make the request disappear.
+    addMsg($('#agents-log'), 'user', lang === 'en' ? 'You' : 'Vous', task + (names.length ? `\n📎 ${names.join(', ')}` : ''));
+    forceScrollBottom($('#agents-log'), false);
     const response = await fetch('/api/rust-agent-team', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', 'Accept': 'application/x-ndjson' },
@@ -68,13 +83,12 @@ async function sendRustAgentTeam(task, taskDraft, activeAgents, labels) {
             sessionId: state.agentConversations.find(conv => conv.id === state.currentAgentConvId)?.sessionId
         })
     });
-    if (response.status === 404 || response.status === 503) return false;
+    if (response.status === 404 || response.status === 503) return { fallback: true };
 
-    addMsg($('#agents-log'), 'user', lang === 'en' ? 'You' : 'Vous', task + (names.length ? `\n📎 ${names.join(', ')}` : ''));
     saveConversation('agents');
     const workers = activeAgents.filter(agent => agent !== lead);
     const timeline = window.ZaalisTimeline.create($('#agents-log'), {
-        label: teamMemberName(labels, lead), checkpoint: () => saveConversation('agents')
+        label: teamMemberName(labels, lead), team: true, checkpoint: () => saveConversation('agents')
     });
     const byId = new Map();
     let interrupted = false;
@@ -93,12 +107,7 @@ async function sendRustAgentTeam(task, taskDraft, activeAgents, labels) {
                 const roleName = byId.get(frame.agent_id);
                 const selected = roleName === 'lead' ? lead : workers.find((agent, index) => roleName === `worker_${index}_${agent.agent}`);
                 const card = selected && selected.card;
-                if (card) {
-                    const badge = card.querySelector('.agent-badge');
-                    const stateName = frame.state && frame.state.state || 'running';
-                    card.classList.toggle('working', stateName === 'running');
-                    if (badge) { badge.textContent = stateName; badge.className = `agent-badge ${stateName === 'done' ? 'done' : 'working'}`; }
-                }
+                showMemberState(card, currentState || 'running');
             }
         }
     }).catch(error => ({ error: error.name === 'AbortError' ? uiText('Interrompu.') : error.message }));
@@ -136,6 +145,11 @@ async function callWorkerWithRetry(agent, submodel, message, images, signal, opt
 async function sendAgentTask(input) {
     const lang = state.language || 'fr';
     let task = (input && typeof input === 'object') ? String(input.message || '').trim() : String(input || '').trim();
+    if (task.toLowerCase() === '/compact') {
+        return compactContext(null, null, { force: true, team: true });
+    }
+    // Members may have been added since the tab was opened.
+    if (!state.agentMode && document.querySelector('.ai-tab.active')?.dataset.tab === 'agents') state.agentMode = true;
     if (!state.agentMode) {
         addMsg($('#agents-log'), 'system', null, lang === 'en' ? "Activate Agent Mode first." : "Activez le Mode Agents d'abord.");
         return;
@@ -146,6 +160,7 @@ async function sendAgentTask(input) {
     // A member is its card: several members may share one provider (two
     // Claude with different models), so never look a card up by provider.
     const activeAgents = activeTeamMembers();
+    let teamBox = null, waveCanvas = null;
     labels.__member = member => {
         const base = labels[member.agent] || member.agent;
         if (activeAgents.filter(other => other.agent === member.agent).length < 2) return base;
@@ -157,8 +172,8 @@ async function sendAgentTask(input) {
     if (missingModels.length) {
         addMsg($('#agents-log'), 'system', null,
             lang === 'en'
-                ? `${missingModels.map(a => labels[a.agent] || a.agent).join(', ')} has no installed model selected.`
-                : `${missingModels.map(a => labels[a.agent] || a.agent).join(', ')} n'a aucun modele installe selectionne.`);
+                ? `${missingModels.map(a => labels[a.agent] || a.agent).join(', ')} has no model selected.`
+                : `${missingModels.map(a => labels[a.agent] || a.agent).join(', ')} n’a aucun modèle sélectionné.`);
         return;
     }
 
@@ -169,6 +184,7 @@ async function sendAgentTask(input) {
 
     agentTaskRunning = true;
     agentAbort = new AbortController();
+    activeAgents.forEach(member => showMemberState(member.card, 'pending'));
     let queueMayContinue = false;
     const sendButton = $('#agents-send-btn');
     sendButton.innerHTML = STOP_ICON; sendButton.classList.add('stop');
@@ -178,7 +194,8 @@ async function sendAgentTask(input) {
 
     const rustDraft = (input && typeof input === 'object') ? input : createAgentDraft(task);
     const rustRun = await sendRustAgentTeam(task, rustDraft, activeAgents, labels);
-    if (rustRun) { queueMayContinue = rustRun.completed; return; }
+    if (rustRun && !rustRun.fallback) { queueMayContinue = rustRun.completed; return; }
+    if (/^\/hre(?:\s|$)/i.test(task)) throw Error(lang === 'en' ? 'HRE requires the Rust agent core.' : 'HRE nécessite le cœur Rust des agents.');
 
     // Identify lead agent
     const leadIdx = activeAgents.findIndex(a => a.role === 'lead');
@@ -193,7 +210,7 @@ async function sendAgentTask(input) {
         workers = activeAgents.slice(1);
         const noLeadMsg = lang === 'en'
             ? `No Project Lead selected. ${labels[leadAgent.agent]} will coordinate the response.`
-            : `Aucun Chef de projet selectionne. ${labels[leadAgent.agent]} coordonnera la reponse.`;
+            : `Aucun chef de projet sélectionné. ${labels[leadAgent.agent]} coordonnera la réponse.`;
         addMsg($('#agents-log'), 'system', null, noLeadMsg);
     }
 
@@ -205,14 +222,14 @@ async function sendAgentTask(input) {
     // No static project tree here any more: every agent now runs on the engine,
     // which injects the project context itself and lets the agent read the real
     // files with glob/grep/read instead of working from a frozen listing.
-    addMsg($('#agents-log'), 'user', lang === 'en' ? 'You' : 'Vous', displayTask);
+    if (!rustRun) addMsg($('#agents-log'), 'user', lang === 'en' ? 'You' : 'Vous', displayTask);
 
     const agentsLog = $('#agents-log');
 
     // Thinking indicator = ONE standalone rectangle (no chat bubble around it),
     // with the wavy-dot animation. It shows only each agent's status
     // (analysing → done), never their full text — the lead does the summary.
-    const teamBox = document.createElement('div');
+    teamBox = document.createElement('div');
     teamBox.className = 'msg msg-ai';
     teamBox.innerHTML = `
         <div class="team-thinking">
@@ -230,7 +247,7 @@ async function sendAgentTask(input) {
     followScroll(agentsLog);
     const teamList = teamBox.querySelector('.team-thinking-list');
     const teamProgress = teamBox.querySelector('.team-progress');
-    const waveCanvas = teamBox.querySelector('.wave-canvas');
+    waveCanvas = teamBox.querySelector('.wave-canvas');
     startWave(waveCanvas);
 
     let context = '';
@@ -240,10 +257,8 @@ async function sendAgentTask(input) {
     for (const member of workers) {
         const { agent, role, submodel, card } = member;
         if (agentAbort.signal.aborted) throw new DOMException('Stopped', 'AbortError');
-        card.classList.add('working');
-        const badge = card.querySelector('.agent-badge');
-        badge.textContent = TRANSLATIONS[lang]['status-working'];
-        badge.className = 'agent-badge working';
+        showMemberState(card, 'running');
+        let memberState = 'done';
 
         const roleLabel = TRANSLATIONS[lang]['role-' + role] || role;
         const line = document.createElement('div');
@@ -272,6 +287,7 @@ async function sendAgentTask(input) {
                 computerControl: false
             }, retry => { statusText.textContent = lang === 'en' ? `retrying (${retry})…` : `nouvel essai (${retry})…`; });
             if (data.error) {
+                memberState = 'failed';
                 statusText.textContent = lang === 'en' ? 'error' : 'erreur';
                 statusText.classList.add('err');
                 // The lead must know a colleague is missing, not assume they had nothing to say.
@@ -283,14 +299,13 @@ async function sendAgentTask(input) {
             }
         } catch (err) {
             if (err && err.name === 'AbortError') throw err;
+            memberState = 'failed';
             statusText.textContent = lang === 'en' ? 'connection error' : 'erreur de connexion';
             statusText.classList.add('err');
             context += `\n[${teamMemberName(labels, member)} (${roleLabel})]: ${lang === 'en' ? 'UNAVAILABLE — connection error' : 'INDISPONIBLE — erreur de connexion'}.\n`;
         }
 
-        card.classList.remove('working');
-        badge.textContent = TRANSLATIONS[lang]['status-done'];
-        badge.className = 'agent-badge done';
+        showMemberState(card, memberState);
 
         completedCount++;
         teamProgress.textContent = `${completedCount}/${workers.length}`;
@@ -304,10 +319,8 @@ async function sendAgentTask(input) {
 
     if (agentAbort.signal.aborted) throw new DOMException('Stopped', 'AbortError');
     const leadCard = leadAgent.card;
-    leadCard.classList.add('working');
-    const leadBadge = leadCard.querySelector('.agent-badge');
-    leadBadge.textContent = TRANSLATIONS[lang]['status-working'];
-    leadBadge.className = 'agent-badge working';
+    showMemberState(leadCard, 'running');
+    let leadState = 'done';
 
     const leadIsLocal = leadAgent.agent === 'local' || leadAgent.agent === 'gguf';
     // The lead runs the full engine (same tools as Chat and the CLI), so its
@@ -347,6 +360,7 @@ As the Project Lead, synthesize their work, make final decisions, and formulate 
         });
         stopThinking(streamTarget);
         if (data.error) {
+            leadState = 'failed';
             streamTarget.textContent = data.error;
             streamTarget.classList.add('error');
         } else {
@@ -367,13 +381,12 @@ As the Project Lead, synthesize their work, make final decisions, and formulate 
         }
     } catch (err) {
         stopThinking(streamTarget);
-        streamTarget.textContent = TRANSLATIONS[lang]['err-conn-lead'] || uiText('Erreur de connexion.');
+        leadState = err?.name === 'AbortError' ? 'cancelled' : 'failed';
+        streamTarget.textContent = leadState === 'cancelled' ? uiText('Interrompu.') : TRANSLATIONS[lang]['err-conn-lead'] || uiText('Erreur de connexion.');
         streamTarget.classList.add('error');
     }
 
-    leadCard.classList.remove('working');
-    leadBadge.textContent = TRANSLATIONS[lang]['status-done'];
-    leadBadge.className = 'agent-badge done';
+    showMemberState(leadCard, leadState);
     followScroll(agentsLog);
 
     // Save this agents session to the (separate) agents history.
@@ -383,11 +396,15 @@ As the Project Lead, synthesize their work, make final decisions, and formulate 
         saveConversation('agents');
     } finally {
         const wasAborted = agentAbort?.signal.aborted;
+        // Interrupted while the team was thinking: its box would animate for ever.
+        if (waveCanvas) stopWave(waveCanvas);
+        teamBox?.remove();
         agentAbort = null; agentTaskRunning = false;
         sendButton.innerHTML = SEND_ICON; sendButton.classList.remove('stop');
         sendButton.setAttribute('aria-label', 'Envoyer la tâche');
         $('#agents-log').setAttribute('aria-busy', 'false');
-        $$('.agent-card.working').forEach(card => card.classList.remove('working'));
+        // Whatever did not reach an end was stopped with the task.
+        activeAgents.forEach(({ card }) => { if (!['done', 'failed', 'cancelled'].includes(card.dataset.runState)) showMemberState(card, 'cancelled'); });
         if (queueMayContinue && !wasAborted && pendingAgentQueue.length) {
             const next = takePendingAgentDraft();
             if (next) setTimeout(() => sendAgentTask(next), 0);
@@ -395,11 +412,111 @@ As the Project Lead, synthesize their work, make final decisions, and formulate 
     }
 }
 
+// Agent commands must go through sendAgentTask, never the chat handlers.
+const closeAgentSlash = (() => {
+    const input = $('#agents-input');
+    const menu = document.createElement('div');
+    menu.id = 'agents-slash-menu';
+    menu.className = 'slash-menu';
+    menu.setAttribute('role', 'listbox');
+    input.closest('.chat-input-area').appendChild(menu);
+    input.setAttribute('aria-controls', menu.id);
+    input.setAttribute('aria-autocomplete', 'list');
+    const presets = [
+        ['hre qe compare', 'Comparer 50 et 60 Ry avec Quantum ESPRESSO', 'Compare 50 and 60 Ry with Quantum ESPRESSO'],
+        ['hre atom', 'Ionisation de l’hydrogène', 'Hydrogen ionization'],
+        ['hre radial', 'Résoudre l’équation radiale', 'Solve the radial equation'],
+        ['hre molecule', 'Étudier la molécule H₂', 'Study the H₂ molecule'],
+        ['hre vibration', 'Simuler les vibrations de H₂', 'Simulate H₂ vibrations'],
+    ].map(([name, fr, en]) => ({ name, fr, en }));
+    let items = [], index = 0, revision = 0;
+    function close() {
+        revision++;
+        menu.classList.remove('open');
+        input.removeAttribute('aria-activedescendant');
+        items = [];
+    }
+    function select(i) {
+        index = (i + items.length) % items.length;
+        Array.from(menu.children).forEach((row, j) => {
+            row.classList.toggle('active', index === j);
+            row.setAttribute('aria-selected', String(index === j));
+        });
+        const row = menu.children[index];
+        input.setAttribute('aria-activedescendant', row.id);
+        row.scrollIntoView({ block: 'nearest' });
+    }
+    function accept(item) {
+        close();
+        input.value = '/' + (item.raw || item.name) + ' ';
+        autoGrow(input);
+        input.focus();
+    }
+    function render(prefix) {
+        const commands = SLASH_COMMANDS.filter(c => c.dynamic || ['hre', 'skill', 'revers', 'pentest', 'compact'].includes(c.name));
+        commands.splice(1, 0, ...presets);
+        const matches = commands.filter(c => c.name.toLowerCase().startsWith(prefix)
+            && !(prefix.includes(' ') && c.name === prefix));
+        if (matches.length === items.length && matches.every((c, i) => c === items[i])) return;
+        items = matches;
+        menu.replaceChildren();
+        menu.classList.toggle('open', !!items.length);
+        input.removeAttribute('aria-activedescendant');
+        items.forEach((c, i) => {
+            const row = document.createElement('div');
+            row.id = menu.id + '-' + i;
+            row.className = 'slash-item';
+            row.setAttribute('role', 'option');
+            const name = document.createElement('span'), desc = document.createElement('span');
+            name.className = 'slash-name';
+            name.textContent = '/' + c.name;
+            desc.className = 'slash-desc';
+            desc.textContent = state.language === 'en' ? c.en : c.fr;
+            row.append(name, desc);
+            row.addEventListener('mousedown', e => e.preventDefault());
+            row.addEventListener('click', () => accept(c));
+            menu.appendChild(row);
+        });
+        if (items.length) select(0);
+    }
+    input.addEventListener('input', () => {
+        const value = input.value.toLowerCase();
+        if (!/^\/[\w.:-]*$/.test(value) && !/^\/hre [\w ]+$/i.test(value)) return close();
+        const request = ++revision;
+        render(value.slice(1));
+        window.ZaalisSlash?.refresh().then(() => {
+            if (request === revision && input.value.toLowerCase() === value) render(value.slice(1));
+        }).catch(() => {});
+    });
+    input.addEventListener('keydown', e => {
+        if (!items.length || e.isComposing || e.shiftKey) return;
+        if (e.key === 'ArrowDown') select(index + 1);
+        else if (e.key === 'ArrowUp') select(index - 1);
+        else if (e.key === 'Escape') close();
+        else if (e.key === 'Enter' || e.key === 'Tab') accept(items[index]);
+        else return;
+        e.preventDefault();
+        e.stopImmediatePropagation();
+    }, true);
+    document.addEventListener('pointerdown', e => {
+        if (e.target !== input && !menu.contains(e.target)) close();
+    });
+    document.addEventListener('focusin', e => {
+        if (e.target !== input && !menu.contains(e.target)) close();
+    });
+    return close;
+})();
+
 function handleAgentsSubmit() {
     const input = $('#agents-input');
+    closeAgentSlash();
     const text = input.value.trim();
     if (!text) return;
     if (agentTaskRunning) {
+        if (text.toLowerCase() === '/compact') {
+            addMsg($('#agents-log'), 'system', null, state.language === 'en' ? 'Wait for the current task to finish.' : 'Attendez la fin de la tâche en cours.');
+            return;
+        }
         if (queuePendingAgent(text)) resetInput(input);
         return;
     }

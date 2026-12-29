@@ -20,6 +20,7 @@ pub const SESSION_PROMPT: &str = "session.prompt";
 pub const SESSION_CANCEL: &str = "session.cancel";
 pub const SESSION_CLOSE: &str = "session.close";
 pub const SESSION_USAGE: &str = "session.usage";
+pub const SESSION_COMPACT: &str = "session.compact";
 pub const SESSION_INSPECT: &str = "session.inspect";
 pub const SESSION_PERMISSION_MODE: &str = "session.permission_mode";
 pub const AGENT_ADD: &str = "agent.add";
@@ -62,6 +63,7 @@ pub enum ClientMethod {
     SessionCancel,
     SessionClose,
     SessionUsage,
+    SessionCompact,
     SessionInspect,
     SessionPermissionMode,
     AgentAdd,
@@ -101,6 +103,7 @@ impl ClientMethod {
             SESSION_CANCEL => ClientMethod::SessionCancel,
             SESSION_CLOSE => ClientMethod::SessionClose,
             SESSION_USAGE => ClientMethod::SessionUsage,
+            SESSION_COMPACT => ClientMethod::SessionCompact,
             SESSION_INSPECT => ClientMethod::SessionInspect,
             SESSION_PERMISSION_MODE => ClientMethod::SessionPermissionMode,
             AGENT_ADD => ClientMethod::AgentAdd,
@@ -141,6 +144,7 @@ impl ClientMethod {
             ClientMethod::SessionCancel => SESSION_CANCEL,
             ClientMethod::SessionClose => SESSION_CLOSE,
             ClientMethod::SessionUsage => SESSION_USAGE,
+            ClientMethod::SessionCompact => SESSION_COMPACT,
             ClientMethod::SessionInspect => SESSION_INSPECT,
             ClientMethod::SessionPermissionMode => SESSION_PERMISSION_MODE,
             ClientMethod::AgentAdd => AGENT_ADD,
@@ -656,6 +660,7 @@ mod tests {
             ClientMethod::SessionCancel,
             ClientMethod::SessionClose,
             ClientMethod::SessionUsage,
+            ClientMethod::SessionCompact,
             ClientMethod::SessionInspect,
             ClientMethod::SessionPermissionMode,
             ClientMethod::AgentAdd,

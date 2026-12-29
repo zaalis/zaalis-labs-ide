@@ -129,15 +129,21 @@ function subscriptionReasoning(efforts = []) {
   return { mode: 'effort', supported: true, levels };
 }
 
-function capabilities(provider, model, ready, efforts) {
+function capabilities(provider, model, ready, efforts, row) {
   const entry = get(provider);
   const lower = String(model || '').toLowerCase();
+  const { knownWindow, publishedWindow, claudeCodeModel } = require('./model-catalog');
+  const family = entry.claudeCode ? 'claude' : entry.antigravity || entry.vertex ? 'gemini'
+    : entry.oauth === 'chatgpt' ? 'codex' : entry.oauth === 'xai' ? 'grok' : '';
+  const slug = lower.split('/').pop();
+  const explicitLongContext = entry.claudeCode && claudeCodeModel(lower).endsWith('[1m]');
+  const limit = explicitLongContext ? 1000000 : publishedWindow(row) || knownWindow(family, slug);
   if (entry.claudeCode || entry.antigravity) {
     return {
       provider: `${PREFIX}${entry.id}`,
       model: String(model || ''),
       reasoning: subscriptionReasoning(efforts),
-      contextWindow: entry.context,
+      contextWindow: limit || entry.context,
       tools: true,
       vision: false,
       ready: !!ready,
@@ -148,7 +154,7 @@ function capabilities(provider, model, ready, efforts) {
       provider: `${PREFIX}${entry.id}`,
       model: String(model || ''),
       reasoning: subscriptionReasoning(efforts),
-      contextWindow: entry.oauth === 'minimax' ? 200000 : 272000,
+      contextWindow: limit || (entry.oauth === 'minimax' ? 200000 : 272000),
       tools: true,
       vision: entry.oauth === 'minimax' ? /^minimax-m3/i.test(lower) : true,
       ready: !!ready,
@@ -160,7 +166,7 @@ function capabilities(provider, model, ready, efforts) {
     // Reasoning streamed back by the model is displayed; nothing is requested,
     // because the knob differs from one gateway to the next.
     reasoning: { mode: 'native', supported: false, levels: [] },
-    contextWindow: entry.context || 128000,
+    contextWindow: limit || entry.context || 128000,
     tools: true,
     vision: /(^|[-/_.])(vl|vision|omni)([-/_.]|$)|glm-5v|gemini|claude|gpt-[56]/.test(lower),
     ready: !!ready,

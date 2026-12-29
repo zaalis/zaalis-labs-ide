@@ -53,7 +53,7 @@ const CONTEXT_WINDOWS = {
   claude: {
     'claude-fable-5-2': 1000000, 'claude-opus-5-6': 1000000, 'claude-sonnet-5-6': 1000000, 'claude-opus-5-5': 1000000, 'claude-sonnet-5-5': 1000000, 'claude-haiku-5-5': 1000000,
     'claude-fable-5-1': 1000000, 'claude-opus-5': 1000000, 'claude-fable-5': 1000000, 'claude-opus-4-8': 1000000, 'claude-sonnet-5': 1000000,
-    'claude-haiku-4-5': 200000, _default: 200000
+    'claude-opus-4-6': 1000000, 'claude-sonnet-4-6': 1000000, 'claude-opus-4-7': 1000000, 'claude-haiku-4-5': 200000, _default: 200000
   },
   gemini: {
     'gemini-4-neon': 1048576, 'gemini-4-carbon': 1048576, 'gemini-4-argon': 1048576, 'gemini-4-hydrogen': 1048576, 'gemini-3.8-flash': 1048576, 'gemini-3.5-flash': 1048576, 'gemini-3.1-pro-preview': 1048576, 'gemini-3.1-flash-lite': 1048576,
@@ -94,16 +94,27 @@ const PROVIDERS = [
 
 function modelLabel(id) { return MODEL_LABELS[id] || id; }
 
-function contextWindow(provider, submodel) {
+const publishedWindows = new Map();
+function claudeCodeModel(model) {
+  return /^claude-(opus|sonnet)-4-6(?:-\d{8})?$/i.test(model) ? model + '[1m]' : model;
+}
+
+function publishedWindow(row) {
+  return [row?.contextWindow, row?.context_window, row?.context_length, row?.max_model_len, row?.max_input_tokens, row?.inputTokenLimit, row?.max_context_length].map(Number).find(n => Number.isSafeInteger(n) && n >= 512);
+}
+function knownWindow(provider, submodel) {
   const table = CONTEXT_WINDOWS[provider] || {};
   const wanted = String(submodel || '').toLowerCase().trim();
-  if (table[wanted]) return table[wanted];
+  if (!wanted || wanted === '_default') return undefined;
+  if (Object.hasOwn(table, wanted)) return table[wanted];
   // Longest key first so `gpt-5.5` wins over `gpt-5`.
   const keys = Object.keys(table).filter((k) => k !== '_default').sort((a, b) => b.length - a.length);
   for (const key of keys) {
-    if (wanted.includes(key) || key.includes(wanted)) return table[key];
+    if (wanted.startsWith(key + '-') || wanted === key + '[1m]') return table[key];
   }
-  return table._default || 128000;
+}
+function contextWindow(provider, submodel) {
+  return publishedWindows.get(provider + '/' + submodel) || knownWindow(provider, submodel) || CONTEXT_WINDOWS[provider]?._default || 128000;
 }
 
 // A GGUF file name doubles as its id; the label just drops the extension.
@@ -176,13 +187,15 @@ async function liveModels(id, key, fetchImpl = fetch) {
     if (id === 'codex' && !/^(gpt-|o[134])/.test(name)) continue;
     if (id === 'gemini' && !name.startsWith('gemini-')) continue;
     if (/embedding|moderation|realtime|audio|transcribe|tts|image|whisper|ocr|rerank|speech|video/i.test(name)) continue;
+    const limit = publishedWindow(row);
+    if (limit) publishedWindows.set(id + '/' + name, limit);
     names.add(name);
   }
   return [...new Set([...SUBMODELS[id].filter(name => names.has(name)), ...names])];
 }
 
 module.exports = {
-  liveModels,
+  liveModels, knownWindow, publishedWindow, claudeCodeModel,
   SUBMODELS, MODEL_LABELS, CONTEXT_WINDOWS, PROVIDERS,
   modelLabel, contextWindow, buildCatalog,
 };

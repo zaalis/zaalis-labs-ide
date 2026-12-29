@@ -15,6 +15,8 @@
 #include "WebView2.h"
 #include <string>
 #include "browser/BrowserHost.h"
+#include "server/ServerHost.h"
+#include "live/LiveView.h"
 #include "AppShortcuts.h"
 
 #pragma comment(lib, "ws2_32.lib")
@@ -34,12 +36,10 @@
 
 using namespace Microsoft::WRL;
 
-// Port of the bundled server. ZAALIS_PORT (also read by the server) lets a
-// development build run beside the installed app.
-static int          SERVER_PORT  = 3000;
-static std::wstring APP_URL      = L"http://localhost:3000";
+// The port asked for at launch: it names this copy of the app, even when the
+// server had to move to another one.
+static int g_basePort = 3000;
 static const wchar_t* WINDOW_TITLE = L"zaalis IDE";
-static const wchar_t* SERVER_EXE   = L"zaalis-server.exe";
 
 static ComPtr<ICoreWebView2Controller> g_controller;
 static ComPtr<ICoreWebView2>           g_webview;
@@ -49,7 +49,9 @@ static ComPtr<ICoreWebView2> g_editorView;
 static HWND g_editor = nullptr;
 static HWND g_main = nullptr;
 static std::wstring g_editorRequest;
-static HANDLE                          g_job = nullptr;
+static UINT                            g_showMessage = 0;      // "show yourself", from a second launch
+static const wchar_t* WINDOW_CLASS = L"zaalisWindow";
+static const wchar_t* PORT_PROP    = L"zaalisPort";
 
 static void ReportNativeCapabilities() {
     if (g_webview) g_webview->PostWebMessageAsJson(
@@ -57,7 +59,8 @@ static void ReportNativeCapabilities() {
 }
 
 static bool IsAppSource(const std::wstring& source) {
-    return source == APP_URL || source.rfind(APP_URL + L"/", 0) == 0;
+    const std::wstring& url = ZaalisServer::AppUrl();
+    return source == url || source.rfind(url + L"/", 0) == 0;
 }
 
 // Folder containing this executable.
@@ -89,64 +92,39 @@ static std::wstring WebViewDataDir() {
     return dir;
 }
 
-// Launch the Node server inside a Job Object marked KILL_ON_JOB_CLOSE.
-static bool LaunchServer() {
-    g_job = CreateJobObjectW(nullptr, nullptr);
-    if (g_job) {
-        JOBOBJECT_EXTENDED_LIMIT_INFORMATION info = {};
-        info.BasicLimitInformation.LimitFlags =
-            JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE |
-            JOB_OBJECT_LIMIT_SILENT_BREAKAWAY_OK;
-        SetInformationJobObject(g_job, JobObjectExtendedLimitInformation, &info, sizeof(info));
-    }
-
-    std::wstring exe = ExeDir() + L"\\" + SERVER_EXE;
-    std::wstring cmd = L"\"" + exe + L"\"";
-
-    STARTUPINFOW si = { sizeof(si) };
-    PROCESS_INFORMATION pi = {};
-    // Create suspended so the child can be assigned to the job before it runs.
-    BOOL ok = CreateProcessW(
-        exe.c_str(), &cmd[0],
-        nullptr, nullptr, FALSE,
-        CREATE_NO_WINDOW | CREATE_SUSPENDED,
-        nullptr, ExeDir().c_str(),
-        &si, &pi);
-    if (!ok) return false;
-
-    if (g_job) AssignProcessToJobObject(g_job, pi.hProcess);
-    ResumeThread(pi.hThread);
-    CloseHandle(pi.hThread);
-    CloseHandle(pi.hProcess);
-    return true;
+static void ShowMain() {
+    if (!g_main) return;
+    ShowWindow(g_main, IsIconic(g_main) ? SW_RESTORE : SW_SHOW);
+    SetForegroundWindow(g_main);
 }
 
-// Poll the server port until it accepts connections (or timeout).
-static bool WaitForServer(int timeoutMs) {
-    WSADATA wsa;
-    if (WSAStartup(MAKEWORD(2, 2), &wsa) != 0) return false;
-
-    bool up = false;
-    int waited = 0;
-    while (waited < timeoutMs) {
-        SOCKET s = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
-        if (s != INVALID_SOCKET) {
-            sockaddr_in addr = {};
-            addr.sin_family = AF_INET;
-            addr.sin_port = htons((u_short)SERVER_PORT);
-            InetPtonW(AF_INET, L"127.0.0.1", &addr.sin_addr);
-            if (connect(s, (sockaddr*)&addr, sizeof(addr)) == 0) {
-                up = true;
-                closesocket(s);
-                break;
-            }
-            closesocket(s);
+// One app per port. Two of them would share the first one's server, and closing
+// the first would leave the second one's window dead. Returns false when a
+// running app was shown instead.
+static bool BecomeOnlyInstance() {
+    const std::wstring suffix = std::to_wstring(g_basePort);
+    g_showMessage = RegisterWindowMessageW((L"zaalis.show." + suffix).c_str());
+    // Held until the process ends.
+    const HANDLE mutex = CreateMutexW(nullptr, FALSE, (L"Local\\zaalis.app." + suffix).c_str());
+    if (!mutex) return true;
+    for (int waited = 0; waited < 25000; waited += 100) {
+        const DWORD state = WaitForSingleObject(mutex, 100);
+        if (state == WAIT_OBJECT_0 || state == WAIT_ABANDONED) return true;
+        // Still starting or already closing: no window yet, keep waiting.
+        HWND window = nullptr;
+        while ((window = FindWindowExW(nullptr, window, WINDOW_CLASS, nullptr)) != nullptr) {
+            if (GetPropW(window, PORT_PROP) != reinterpret_cast<HANDLE>(static_cast<INT_PTR>(g_basePort))) continue;
+            DWORD pid = 0;
+            GetWindowThreadProcessId(window, &pid);
+            AllowSetForegroundWindow(pid);
+            PostMessageW(window, g_showMessage, 0, 0);
+            return false;
         }
-        Sleep(200);
-        waited += 200;
     }
-    WSACleanup();
-    return up;
+    MessageBoxW(nullptr,
+        L"Une autre fenêtre de zaalis est en train de démarrer ou de se fermer et ne répond pas.\n\nAttendez un instant puis relancez l’application. Si le message revient, terminez « zaalis.exe » dans le Gestionnaire des tâches.",
+        WINDOW_TITLE, MB_ICONWARNING | MB_OK | MB_SETFOREGROUND);
+    return false;
 }
 
 static bool g_editorClosing = false;
@@ -222,21 +200,53 @@ static void OpenEditor(const std::wstring& query) {
                         LPWSTR source = nullptr, message = nullptr;
                         args->get_Source(&source);
                         if (source && IsAppSource(source) && SUCCEEDED(args->TryGetWebMessageAsString(&message)) &&
-                            message && std::wstring(message) == L"show-ide" && g_main) {
-                            ShowWindow(g_main, IsIconic(g_main) ? SW_RESTORE : SW_SHOW);
-                            SetForegroundWindow(g_main);
-                        }
+                            message && std::wstring(message) == L"show-ide") ShowMain();
                         CoTaskMemFree(source); CoTaskMemFree(message);
                         return S_OK;
                     }).Get(), &token);
-                g_editorView->Navigate((APP_URL + L"/?surface=editor&" + g_editorRequest).c_str());
+                g_editorView->Navigate((ZaalisServer::AppUrl() + L"/?surface=editor&" + g_editorRequest).c_str());
                 return S_OK;
             }).Get());
     if (FAILED(result)) DestroyWindow(editor);
 }
 
+// ---------------------------------------------------------------------------
+// The main page. Nothing here fails in silence: a page that cannot load is
+// asked for again, a component that cannot start is retried, then explained.
+// ---------------------------------------------------------------------------
+static const UINT     WM_SERVER_DOWN   = WM_APP + 41;
+static const UINT_PTR TIMER_NAVIGATE   = 41;
+static const UINT_PTR TIMER_CREATE     = 42;
+static int            g_createFailures = 0;
+static void CreateMainView(HWND hwnd);
+
+static void CreateFailed(HWND hwnd, HRESULT result) {
+    if (g_main != hwnd) return;                       // the window is closing
+    if (++g_createFailures <= 3) { SetTimer(hwnd, TIMER_CREATE, 700, nullptr); return; }
+    wchar_t text[640];
+    swprintf_s(text, L"L’interface de zaalis n’a pas pu s’afficher (code 0x%08X).\n\nElle utilise le composant « Microsoft Edge WebView2 Runtime ». S’il manque ou est en cours de mise à jour, installez-le depuis le site de Microsoft (rechercher « WebView2 Runtime ») ou redémarrez Windows, puis réessayez.", static_cast<unsigned>(result));
+    if (MessageBoxW(hwnd, text, WINDOW_TITLE, MB_ICONERROR | MB_RETRYCANCEL | MB_SETFOREGROUND) == IDRETRY) {
+        g_createFailures = 0;
+        SetTimer(hwnd, TIMER_CREATE, 50, nullptr);
+    } else DestroyWindow(hwnd);
+}
+
 static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM w, LPARAM l) {
+    if (g_showMessage && msg == g_showMessage) { ShowMain(); return 0; }
     switch (msg) {
+    case WM_TIMER:
+        if (w == TIMER_CREATE) { KillTimer(hwnd, TIMER_CREATE); CreateMainView(hwnd); return 0; }
+        if (w == TIMER_NAVIGATE) {
+            KillTimer(hwnd, TIMER_NAVIGATE);
+            if (g_webview) g_webview->Navigate(ZaalisServer::AppUrl().c_str());
+            return 0;
+        }
+        break;
+    case WM_SERVER_DOWN:
+        if (MessageBoxW(hwnd,
+            L"Le serveur de zaalis s’arrête dès qu’il démarre.\n\nLa cause est notée dans %LOCALAPPDATA%\\zaalis\\server-data\\logs\\ide-errors.log. Réessayer ?",
+            WINDOW_TITLE, MB_ICONERROR | MB_RETRYCANCEL | MB_SETFOREGROUND) == IDRETRY) ZaalisServer::Retry();
+        return 0;
     case WM_SIZE:
         if (g_controller) {
             RECT rc; GetClientRect(hwnd, &rc);
@@ -256,7 +266,9 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM w, LPARAM l) {
         if (g_editor) { ShowWindow(hwnd, SW_HIDE); return 0; }
         break;
     case WM_DESTROY:
+        RemovePropW(hwnd, PORT_PROP);
         g_main = nullptr;
+        ZaalisLive::Shutdown();
         ZaalisBrowser::Shutdown();
         if (g_controller) g_controller->Close();
         g_webview.Reset();
@@ -267,75 +279,37 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM w, LPARAM l) {
     return DefWindowProcW(hwnd, msg, w, l);
 }
 
-int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int) {
-    // 0) Crisp rendering on high-DPI / 4K screens (must be set before any window).
-    SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
-    wchar_t port[16] = {};
-    if (GetEnvironmentVariableW(L"ZAALIS_PORT", port, 16)) {
-        const int value = _wtoi(port);
-        if (value > 0 && value < 65536) { SERVER_PORT = value; APP_URL = L"http://localhost:" + std::to_wstring(value); }
-    }
-
-    // 1) Start the bundled server and wait until it answers. The integrated
-    //    browser's private channel must exist first: the server inherits its
-    //    name and one-time token through the environment.
-    ZaalisBrowser::PrepareChannel();
-    LaunchServer();
-    if (!WaitForServer(20000)) {
-        MessageBoxW(nullptr,
-            L"Le serveur zaalis n'a pas demarre.\nVerifiez que zaalis-server.exe est present a cote de l'application.",
-            L"zaalis IDE", MB_ICONERROR | MB_OK);
-        if (g_job) CloseHandle(g_job);
-        return 1;
-    }
-
-    // 2) Create the main window.
-    HICON appIcon = LoadIconW(hInst, MAKEINTRESOURCEW(1)); // icon embedded via app.rc
-
-    WNDCLASSW wc = {};
-    wc.lpfnWndProc   = WndProc;
-    wc.hInstance     = hInst;
-    wc.lpszClassName = L"zaalisWindow";
-    wc.hCursor       = LoadCursor(nullptr, IDC_ARROW);
-    wc.hIcon         = appIcon;
-    RegisterClassW(&wc);
-
-    HWND hwnd = CreateWindowExW(
-        0, wc.lpszClassName, WINDOW_TITLE, WS_OVERLAPPEDWINDOW,
-        CW_USEDEFAULT, CW_USEDEFAULT, 1280, 800,
-        nullptr, nullptr, hInst, nullptr);
-    g_main = hwnd;
-
-    // Match the title bar to the IDE's dark background (Windows 10 2004+/11).
-    BOOL dark = TRUE;
-    DwmSetWindowAttribute(hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE, &dark, sizeof(dark));
-    COLORREF caption = RGB(0x0f, 0x0f, 0x12); // IDE background
-    COLORREF textcol = RGB(0xe5, 0xe5, 0xe5);
-    DwmSetWindowAttribute(hwnd, DWMWA_CAPTION_COLOR, &caption, sizeof(caption));
-    DwmSetWindowAttribute(hwnd, DWMWA_TEXT_COLOR, &textcol, sizeof(textcol));
-
-    ShowWindow(hwnd, SW_SHOWMAXIMIZED);
-
-    CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
-
-    // 3) Create the WebView2 and navigate to the local app.
+static void CreateMainView(HWND hwnd) {
     std::wstring userDataDir = WebViewDataDir();
-    CreateCoreWebView2EnvironmentWithOptions(nullptr, userDataDir.c_str(), nullptr,
+    // Last try: a damaged or locked profile must not keep the IDE from opening.
+    if (g_createFailures == 3) userDataDir += L"-secours";
+    const HRESULT started = CreateCoreWebView2EnvironmentWithOptions(nullptr, userDataDir.c_str(), nullptr,
         Callback<ICoreWebView2CreateCoreWebView2EnvironmentCompletedHandler>(
-            [hwnd](HRESULT, ICoreWebView2Environment* env) -> HRESULT {
-                if (!env) return S_OK;
+            [hwnd](HRESULT result, ICoreWebView2Environment* env) -> HRESULT {
+                if (!env) { CreateFailed(hwnd, result); return S_OK; }
+                if (g_main != hwnd) return S_OK;
                 g_environment = env;
-                env->CreateCoreWebView2Controller(hwnd,
+                const HRESULT asked = env->CreateCoreWebView2Controller(hwnd,
                     Callback<ICoreWebView2CreateCoreWebView2ControllerCompletedHandler>(
-                        [hwnd](HRESULT, ICoreWebView2Controller* controller) -> HRESULT {
-                            if (!controller) return S_OK;
+                        [hwnd](HRESULT result, ICoreWebView2Controller* controller) -> HRESULT {
+                            if (g_main != hwnd) { if (controller) controller->Close(); return S_OK; }
+                            if (!controller) { CreateFailed(hwnd, result); return S_OK; }
+                            g_createFailures = 0;
                             g_controller = controller;
                             g_controller->get_CoreWebView2(&g_webview);
                             RECT rc; GetClientRect(hwnd, &rc);
                             g_controller->put_Bounds(rc);
-                            ZaalisBrowser::Initialize(hwnd, [](const std::wstring& json) {
-                                if (g_webview) g_webview->PostWebMessageAsJson(json.c_str());
-                            });
+                            // Once for the window: they outlive a page view created again.
+                            static bool servicesReady = false;
+                            if (!servicesReady) {
+                                servicesReady = true;
+                                ZaalisBrowser::Initialize(hwnd, [](const std::wstring& json) {
+                                    if (g_webview) g_webview->PostWebMessageAsJson(json.c_str());
+                                });
+                                ZaalisLive::Initialize([](const std::wstring& json) {
+                                    if (g_webview) g_webview->PostWebMessageAsJson(json.c_str());
+                                });
+                            }
                             g_webview->AddScriptToExecuteOnDocumentCreated(
                                 L"window.zaalisNativeCapabilities = Object.freeze({browser:true,browserEngine:'zaalis-webview2'});", nullptr);
                             EventRegistrationToken token;
@@ -370,15 +344,40 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int) {
                                         }
                                         LPWSTR json = nullptr;
                                         if (SUCCEEDED(args->get_WebMessageAsJson(&json)) && json) {
-                                            ZaalisBrowser::Dispatch(json);
+                                            if (!ZaalisLive::Dispatch(json)) ZaalisBrowser::Dispatch(json);
                                             CoTaskMemFree(json);
                                         }
                                         return S_OK;
                                     }).Get(), &token);
                             g_webview->add_NavigationCompleted(
                                 Callback<ICoreWebView2NavigationCompletedEventHandler>(
-                                    [](ICoreWebView2*, ICoreWebView2NavigationCompletedEventArgs*) -> HRESULT {
+                                    [hwnd](ICoreWebView2*, ICoreWebView2NavigationCompletedEventArgs* args) -> HRESULT {
+                                        BOOL loaded = TRUE;
+                                        COREWEBVIEW2_WEB_ERROR_STATUS status = COREWEBVIEW2_WEB_ERROR_STATUS_UNKNOWN;
+                                        args->get_IsSuccess(&loaded);
+                                        args->get_WebErrorStatus(&status);
+                                        // The server is restarting: ask for the page until it is back.
+                                        if (!loaded && status != COREWEBVIEW2_WEB_ERROR_STATUS_OPERATION_CANCELED) {
+                                            SetTimer(hwnd, TIMER_NAVIGATE, 800, nullptr);
+                                            return S_OK;
+                                        }
                                         ReportNativeCapabilities();
+                                        return S_OK;
+                                    }).Get(), &token);
+                            g_webview->add_ProcessFailed(
+                                Callback<ICoreWebView2ProcessFailedEventHandler>(
+                                    [hwnd](ICoreWebView2* view, ICoreWebView2ProcessFailedEventArgs* args) -> HRESULT {
+                                        COREWEBVIEW2_PROCESS_FAILED_KIND kind = COREWEBVIEW2_PROCESS_FAILED_KIND_UNKNOWN_PROCESS_EXITED;
+                                        args->get_ProcessFailedKind(&kind);
+                                        if (kind == COREWEBVIEW2_PROCESS_FAILED_KIND_BROWSER_PROCESS_EXITED) {
+                                            // The whole component stopped (its own update, a crash): new view.
+                                            g_webview.Reset();
+                                            g_controller.Reset();
+                                            g_environment.Reset();
+                                            SetTimer(hwnd, TIMER_CREATE, 500, nullptr);
+                                        } else if (kind == COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_EXITED) {
+                                            view->Reload();
+                                        }
                                         return S_OK;
                                     }).Get(), &token);
                             // The dictation button records the microphone from the app's own
@@ -397,11 +396,72 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int) {
                                             args->put_State(COREWEBVIEW2_PERMISSION_STATE_ALLOW);
                                         return S_OK;
                                     }).Get(), &token);
-                            g_webview->Navigate(APP_URL.c_str());
+                            g_webview->Navigate(ZaalisServer::AppUrl().c_str());
                             return S_OK;
                         }).Get());
+                if (FAILED(asked)) CreateFailed(hwnd, asked);
                 return S_OK;
             }).Get());
+    if (FAILED(started)) CreateFailed(hwnd, started);
+}
+
+int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int) {
+    // 0) Crisp rendering on high-DPI / 4K screens (must be set before any window).
+    SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+    // ZAALIS_PORT (also read by the server) lets a development build run beside
+    // the installed app.
+    ZaalisServer::ReadPort();
+    g_basePort = ZaalisServer::Port();
+
+    if (!BecomeOnlyInstance()) return 0;
+
+    // 1) Start the bundled server and wait until it answers. The integrated
+    //    browser's private channel must exist first: the server inherits its
+    //    name and one-time token through the environment.
+    ZaalisServer::AvoidOccupiedPort();
+    ZaalisBrowser::PrepareChannel();
+    while (!ZaalisServer::Start(30000)) {
+        if (MessageBoxW(nullptr,
+            L"Le serveur de zaalis n’a pas démarré.\n\nVérifiez que zaalis-server.exe est présent à côté de l’application et qu’un antivirus ne le bloque pas, puis réessayez.",
+            WINDOW_TITLE, MB_ICONERROR | MB_RETRYCANCEL | MB_SETFOREGROUND) != IDRETRY) {
+            ZaalisServer::Stop();
+            return 1;
+        }
+    }
+
+    // 2) Create the main window.
+    HICON appIcon = LoadIconW(hInst, MAKEINTRESOURCEW(1)); // icon embedded via app.rc
+
+    WNDCLASSW wc = {};
+    wc.lpfnWndProc   = WndProc;
+    wc.hInstance     = hInst;
+    wc.lpszClassName = WINDOW_CLASS;
+    wc.hCursor       = LoadCursor(nullptr, IDC_ARROW);
+    wc.hIcon         = appIcon;
+    RegisterClassW(&wc);
+
+    HWND hwnd = CreateWindowExW(
+        0, wc.lpszClassName, WINDOW_TITLE, WS_OVERLAPPEDWINDOW,
+        CW_USEDEFAULT, CW_USEDEFAULT, 1280, 800,
+        nullptr, nullptr, hInst, nullptr);
+    g_main = hwnd;
+    SetPropW(hwnd, PORT_PROP, reinterpret_cast<HANDLE>(static_cast<INT_PTR>(g_basePort)));
+
+    // Match the title bar to the IDE's dark background (Windows 10 2004+/11).
+    BOOL dark = TRUE;
+    DwmSetWindowAttribute(hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE, &dark, sizeof(dark));
+    COLORREF caption = RGB(0x0f, 0x0f, 0x12); // IDE background
+    COLORREF textcol = RGB(0xe5, 0xe5, 0xe5);
+    DwmSetWindowAttribute(hwnd, DWMWA_CAPTION_COLOR, &caption, sizeof(caption));
+    DwmSetWindowAttribute(hwnd, DWMWA_TEXT_COLOR, &textcol, sizeof(textcol));
+
+    ShowWindow(hwnd, SW_SHOWMAXIMIZED);
+
+    CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+
+    // 3) Create the WebView2 and navigate to the local app.
+    ZaalisServer::Watch(hwnd, WM_SERVER_DOWN);
+    CreateMainView(hwnd);
 
     // 4) Message loop.
     MSG msg;
@@ -410,8 +470,8 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int) {
         DispatchMessageW(&msg);
     }
 
-    // 5) Closing the job kills the server (also happens on process exit).
-    if (g_job) CloseHandle(g_job);
+    // 5) Stop watching the server, then stop it.
+    ZaalisServer::Stop();
     g_environment.Reset();
     CoUninitialize();
     return 0;

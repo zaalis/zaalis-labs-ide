@@ -7,8 +7,8 @@
 /** @type {Record<string, [string, string]>} */
 const MESSAGES = {
   ssh_missing: ['Le programme ssh est introuvable sur ce PC.', 'Windows : Paramètres → Système → Fonctionnalités facultatives → ajoutez « Client OpenSSH ».'],
-  unreachable: ['Le Mac ne répond pas.', 'Vérifiez qu’il est allumé, sorti de veille et sur le même réseau que ce PC.'],
-  name_unknown: ['Le Mac est introuvable sur ce réseau.', 'Vérifiez que le Mac et ce PC sont sur le même réseau (même box, ou câble Ethernet).'],
+  unreachable: ['Le Mac ne répond pas.', 'Vérifiez qu’il est allumé et sorti de veille, puis branchez le câble USB-C / Thunderbolt ou mettez-le sur le même réseau que ce PC.'],
+  name_unknown: ['Le Mac est introuvable sur ce réseau.', 'Branchez le câble USB-C / Thunderbolt ou Ethernet, ou mettez le Mac et ce PC sur le même Wi-Fi.'],
   login_disabled: ['Le Mac est là, mais « Session à distance » est désactivée.', 'Sur le Mac : Réglages Système → Général → Partage → activez « Session à distance ».'],
   key_refused: ['Le Mac refuse la clé de ce PC.', 'Associez à nouveau le Mac. Vérifiez aussi que votre compte est autorisé dans « Session à distance ».'],
   password_refused: ['Le Mac a refusé ce mot de passe.', 'Vérifiez le nom du compte et le mot de passe de session du Mac.'],

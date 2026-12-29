@@ -18,6 +18,13 @@ const mcpRegistry = require('../agent/mcp-registry');
 
 const SERVER_ID = 'opale';
 const CLIENT_NAME = 'zaalis IDE';
+// What stays available in read-only mode. A tool missing from this list, a new
+// one included, is treated as one that writes.
+const READ_TOOLS = new Set(['vault_info', 'list_files', 'read_note', 'search', 'get_backlinks', 'get_links', 'list_tags', 'find_by_tag', 'get_active_note',
+  'read_board', 'board_catalog', 'note_metadata', 'note_outline', 'read_note_section', 'read_notes', 'list_tasks', 'get_note_properties', 'list_bookmarks',
+  'file_info', 'list_orphan_notes', 'list_unresolved_links', 'list_recent_notes', 'opale_mcp_status', 'search_note_page', 'read_presentation',
+  'read_note_chunk', 'list_shared_projects', 'read_shared_project', 'read_shared_file', 'design_catalog', 'read_design']);
+const offered = (list, readOnly) => list.filter((tool) => !readOnly || READ_TOOLS.has(tool.name));
 
 function homeDir() {
   if (process.env.OPALE_HOME) return path.resolve(process.env.OPALE_HOME);
@@ -157,7 +164,7 @@ async function status(appDir) {
   return {
     detected: installed, installed, running: !!inst, shortcut: desktopShortcut(),
     version: inst ? inst.version : '', vault: inst ? inst.vault : null,
-    endpoint: inst ? inst.endpoint : '',
+    endpoint: inst ? inst.endpoint : '', port: inst ? inst.port : 0,
   };
 }
 
@@ -195,7 +202,7 @@ function parameters(schema) {
 
 // The Skill the agent sees in its prompt catalogue. The one-line description
 // is always in the prompt; the body is loaded on demand through the skill tool.
-function skill(inst, toolList) {
+function skill(inst, toolList, readOnly = false) {
   const vault = inst.vault ? inst.vault.name.replace(/["\\]/g, '') : '';
   const description = `Coffre de notes Opale${vault ? ` « ${vault.slice(0, 40)} »` : ''} connecté. Pour les notes, moodboards, diaporamas, Opal Design et projets partagés : outil mcp avec server="${SERVER_ID}". Charge cette Skill pour la liste des outils.`;
   const lines = [
@@ -206,6 +213,7 @@ function skill(inst, toolList) {
     `Tu y accèdes avec l’outil \`mcp\` : \`{"server":"${SERVER_ID}","tool":"<outil>","arguments":{…}}\`.`,
     '',
     '## Outils',
+    ...(readOnly ? ['**Mode lecture seule** : tu peux lire et chercher, pas modifier. Ne cherche pas à contourner ; l’utilisateur peut l’enlever dans Paramètres → MCP.'] : []),
     ...toolList.map((tool) => `- \`${tool.name}\` (${parameters(tool.schema)}) — ${tool.description}`),
     '',
     '## Règles',
@@ -224,12 +232,15 @@ function skill(inst, toolList) {
 }
 
 // MCP server entry for the agent runtime, or null when Opale is not running.
-async function mcpServer() {
+async function mcpServer({ readOnly = false } = {}) {
   const inst = instance();
   if (!inst) return null;
   let toolList = [];
-  try { toolList = await tools(inst); } catch { return null; }
-  return { id: SERVER_ID, name: 'Opale', endpoint: inst.endpoint, token: inst.token, enabled: true, allow: [], deny: [], skill: skill(inst, toolList) };
+  try { toolList = offered(await tools(inst), readOnly); } catch { return null; }
+  // The core and the server both refuse a tool outside `allow`; an empty list
+  // would mean "everything".
+  if (readOnly && !toolList.length) return null;
+  return { id: SERVER_ID, name: 'Opale', endpoint: inst.endpoint, token: inst.token, enabled: true, allow: readOnly ? toolList.map((tool) => tool.name) : [], deny: [], skill: skill(inst, toolList, readOnly) };
 }
 
-module.exports = { SERVER_ID, homeDir, instance, running, launcher, launch, show, status, hello, greet, bye, tools, skill, mcpServer, validLaunch };
+module.exports = { SERVER_ID, homeDir, instance, running, launcher, launch, show, status, hello, greet, bye, tools, offered, skill, mcpServer, validLaunch };

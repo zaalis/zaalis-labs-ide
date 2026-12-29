@@ -22,6 +22,8 @@ app.get('/api/ollama-models', async (req, res) => {
     const list = (data.models || []).filter((m) => m.name);
     res.json({ models: list.map((m) => m.name), sizes: Object.fromEntries(list.map((m) => [m.name, m.size || 0])) });
   } catch (err) {
+    // Ollama not running is a normal state, asked for every 30 seconds: no error status.
+    if (err && (err.cause || err.name === 'TimeoutError')) return res.json({ models: [], sizes: {}, offline: true, error: 'Ollama ne répond pas.' });
     res.status(500).json({ error: err.message });
   }
 });

@@ -85,7 +85,7 @@
                 const action = current.action;
                 stopJob(false);
                 apply(data.providers);
-                window.showToast?.('Claude Code', action === 'update' ? t('Claude Code est à jour.', 'Claude Code is up to date.') : t('Claude Code est installé : connectez-vous pour terminer.', 'Claude Code is installed: sign in to finish.'));
+                window.showToast?.('Claude Code', action === 'update' ? (data.changed ? t(`Claude Code est passé à la version ${data.version}.`, `Claude Code was updated to version ${data.version}.`) : t(`Claude Code est déjà à jour (${data.version || '?'}).`, `Claude Code is already up to date (${data.version || '?'}).`)) : t('Claude Code est installé : connectez-vous pour terminer.', 'Claude Code is installed: sign in to finish.'));
                 return;
             }
             if (data.state !== 'running') {
@@ -287,6 +287,7 @@
         let text;
         if (job) text = job.action === 'update' ? t('Mise à jour en cours…', 'Updating…') : t('Installation en cours…', 'Installing…');
         else if (flow) text = t('Connexion en cours…', 'Signing in…');
+        else if (!info.installed && info.checking) text = t('Vérification…', 'Checking…');
         else if (!info.installed) text = t('Claude Code absent', 'Claude Code missing');
         else if (!info.loggedIn) text = t('Non connecté', 'Not connected');
         else if (info.reason === 'api_billing') text = t('Compte API (pas un abonnement)', 'API account (not a subscription)');
@@ -324,6 +325,8 @@
                 card.appendChild(manual);
             }
             actions.appendChild(button(t('Annuler', 'Cancel'), 'btn-ghost', () => { stopFlow(true); rerender(); }));
+        } else if (!info.installed && info.checking) {
+            card.appendChild(paragraph(t('Zaalis cherche Claude Code et votre abonnement sur ce PC…', 'Zaalis is looking for Claude Code and your subscription on this PC…'), 'chatgpt-sub-wait'));
         } else if (!info.installed) {
             const command = document.createElement('code');
             command.className = 'cc-command';

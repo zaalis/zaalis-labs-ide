@@ -7,6 +7,7 @@ const crypto = require('crypto');
 
 const { PORT } = require('./environment');
 const { macBuilds, workspaceTokens } = require('./services');
+const { imageProvider } = require('./image-generation');
 const { BROWSER_TOOL_TOKEN, browserHost, openInIntegratedBrowser } = require('./web-tools');
 
 // The agent's browser tool exists only where the integrated browser does: in
@@ -46,7 +47,7 @@ function stableWorkspaceConfig(req) {
     entry = { token: crypto.randomBytes(32).toString('base64url'), agents: new Map() };
     workspaceTokens.set(req.user.id, entry);
   }
-  return { workspaceEndpoint: `http://127.0.0.1:${PORT}/api/internal/rust-workspace`, workspaceToken: entry.token, macBuild: macBuilds.user(req.user.id).data.macs.length > 0 };
+  return { workspaceEndpoint: `http://127.0.0.1:${PORT}/api/internal/rust-workspace`, workspaceToken: entry.token, macBuild: macBuilds.user(req.user.id).data.macs.length > 0, images: Boolean(imageProvider(req.user)) };
 }
 
 function stableComputerConfig(req) {

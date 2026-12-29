@@ -68,6 +68,27 @@ impl Captured {
         self.truncated |= stream.dropped > 0;
     }
 
+    /// What was printed since the last reading, left in place. Each stream is
+    /// given apart: a line of one never continues a line of the other.
+    pub(crate) fn unread(&self) -> [String; 2] {
+        [&self.stdout, &self.stderr].map(|stream| {
+            let mut text = decode(&stream.head);
+            if stream.dropped > 0 {
+                text.push('\n');
+            }
+            text.push_str(&decode(&stream.tail.iter().copied().collect::<Vec<_>>()));
+            text
+        })
+    }
+
+    /// Bytes received and not read yet: tells whether there is anything new.
+    pub(crate) fn unread_bytes(&self) -> usize {
+        [&self.stdout, &self.stderr]
+            .iter()
+            .map(|stream| stream.head.len() + stream.tail.len() + stream.dropped)
+            .sum()
+    }
+
     /// Hand the captured text out, with secrets masked.
     ///
     /// This is the single place every one-shot and background process output

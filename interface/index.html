@@ -5,20 +5,25 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>zaalis IDE</title>
     <meta name="description" content="zaalis IDE - Multi-AI Development Environment">
-    <link rel="stylesheet" href="base.css?v=20261218">
-    <link rel="stylesheet" href="app.css?v=20261225">
+    <link rel="stylesheet" href="base.css?v=20261227.1">
+    <link rel="stylesheet" href="app.css?v=20261225.10">
+    <link rel="stylesheet" href="settings.css?v=20261225.10">
+    <link rel="stylesheet" href="chat-content.css?v=20261225.10">
+    <link rel="stylesheet" href="models.css?v=20261225.10">
+    <link rel="stylesheet" href="notices.css?v=20261225.10">
+    <link rel="stylesheet" href="agent-output.css?v=20261225.10">
+    <link rel="stylesheet" href="navigation.css?v=20261225.10">
     <link rel="stylesheet" href="workspace.css?v=20261216">
     <link rel="stylesheet" href="collaboration.css?v=20261015.7">
-    <link rel="stylesheet" href="timeline.css?v=20261219.2">
+    <link rel="stylesheet" href="timeline.css?v=20261225.10">
     <link rel="stylesheet" href="splash.css?v=20261015.7">
     <link rel="stylesheet" href="auth.css?v=20261119.3">
-    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
 </head>
 <body>
 
 <!-- ===== LAUNCH SPLASH (built and dismissed by script/splash.js) ===== -->
 <div id="zaalis-splash" class="zs-root"></div>
-<script src="script/splash.js?v=20261015.7"></script>
+<script src="script/splash.js?v=20261225.10"></script>
 
 <!-- ===== AUTH OVERLAY (login / register) ===== -->
 <div id="auth-overlay">
@@ -911,15 +916,17 @@
                 </section>
 
                 <section class="settings-card settings-pane" data-settings-pane="mcp">
-                    <h3>Opale · coffre de notes</h3>
-                    <p class="form-hint">Opale est votre application de notes. Quand elle est présente sur ce PC, elle est reliée automatiquement : l’assistant peut lire, chercher, écrire et réorganiser les notes du coffre ouvert. La connexion est locale : rien ne quitte ce PC.</p>
+                    <h3 class="mcp-builtin-title"><img class="mcp-server-logo" src="image/opale.png" alt="" width="22" height="22">Opale</h3>
+                    <p class="form-hint">Travaillez dans vos notes depuis le chat : l’assistant lit, cherche, écrit et range le coffre ouvert, ses moodboards et ses présentations. La connexion est locale et authentifiée : rien ne quitte ce PC.</p>
                     <div class="opale-link" id="opale-link">
                         <div class="settings-status-row"><span>État</span><strong id="opale-status">Recherche d’Opale…</strong></div>
+                        <div class="dcc-live" id="opale-live" hidden><span class="dcc-live-dot" aria-hidden="true"></span><span class="dcc-live-text" id="opale-vault"></span></div>
                         <div class="opale-actions">
-                            <button class="btn btn-primary" id="opale-connect" type="button">Relier Opale</button>
+                            <button class="btn btn-primary" id="opale-connect" type="button" hidden>Activer</button>
                             <button class="btn btn-ghost" id="opale-open" type="button" hidden>Ouvrir Opale</button>
-                            <button class="btn btn-ghost" id="opale-disconnect" type="button" hidden>Couper le lien</button>
+                            <button class="btn btn-ghost" id="opale-disconnect" type="button" hidden>Désactiver</button>
                         </div>
+                        <label class="dcc-readonly" id="opale-readonly-row" hidden><input type="checkbox" id="opale-readonly"><span>Lecture seule : l’assistant lit les notes sans rien modifier.</span></label>
                         <p class="opale-error" id="opale-error" role="alert" hidden></p>
                     </div>
                     <hr class="settings-separator">
@@ -1264,13 +1271,15 @@
 <div class="modal-overlay" id="project-path-moved-modal">
     <div class="modal modal-sm" role="alertdialog" aria-modal="true" aria-labelledby="project-path-moved-title">
         <div class="modal-header">
-            <h2 id="project-path-moved-title">Chemin du projet modifié</h2>
+            <h2 id="project-path-moved-title">Dossier du projet introuvable</h2>
+            <button class="modal-close" id="close-moved-project-btn" type="button" aria-label="Fermer">&times;</button>
         </div>
         <div class="modal-body">
             <p class="form-hint" id="project-path-moved-message"></p>
         </div>
         <div class="modal-footer">
-            <button class="btn btn-danger" id="delete-moved-project-btn" type="button">Supprimer le projet</button>
+            <button class="btn btn-ghost" id="later-moved-project-btn" type="button">Plus tard</button>
+            <button class="btn btn-danger" id="delete-moved-project-btn" type="button">Retirer de la liste</button>
             <button class="btn btn-primary" id="update-moved-project-btn" type="button">Mettre à jour le chemin</button>
         </div>
     </div>
@@ -1546,40 +1555,42 @@
 
 <script src="help.js?v=1.0.17"></script>
 <script src="script/state.js?v=20261222.2" defer></script>
-<script src="script/translations.js?v=20261223.1" defer></script>
-<script src="script/agent-text.js?v=20261222.2" defer></script>
-<script src="script/locale.js?v=1.0.17" defer></script>
-<script src="script/ui.js?v=20261222.2" defer></script>
+<script src="script/translations.js?v=20261225.10" defer></script>
+<script src="script/agent-text.js?v=20261225.10" defer></script>
+<script src="script/locale.js?v=20261225.10" defer></script>
+<script src="script/ui.js?v=20261225.10" defer></script>
 <script src="script/file-editor.js?v=20261222.2" defer></script>
-<script src="script/profile.js?v=20261222.2" defer></script>
+<script src="script/profile.js?v=20261225.10" defer></script>
 <script src="script/layout-controls.js?v=20261222.2" defer></script>
-<script src="script/commands.js?v=20261218" defer></script>
+<script src="script/commands.js?v=20261225.10" defer></script>
 <script src="script/commands-extra.js?v=20261222.2" defer></script>
-<script src="script/timeline.js?v=20261222.2" defer></script>
+<script src="script/live-view.js?v=20261225.10" defer></script>
+<script src="script/hre.js" defer></script>
+<script src="script/timeline.js?v=20261227.1" defer></script>
 <script src="script/collaboration-ui.js?v=20261015.7" defer></script>
 <script src="script/pending-queue.js?v=1.0.17" defer></script>
 <script src="script/clarification.js?v=20261015.7" defer></script>
 <script src="script/markdown-tables.js?v=20261015.7" defer></script>
-<script src="script/ai.js?v=20261222.2" defer></script>
-<script src="script/ai-chat.js?v=20261222.2" defer></script>
-<script src="script/ai-agents.js?v=20261222.2" defer></script>
-<script src="script/ai-history.js?v=20261222.2" defer></script>
+<script src="script/ai.js?v=20261225.10" defer></script>
+<script src="script/ai-chat.js?v=20261225.10" defer></script>
+<script src="script/ai-agents.js?v=20261227.1" defer></script>
+<script src="script/ai-history.js?v=20261225.10" defer></script>
 <script src="script/ai-attachments.js?v=20261222.2" defer></script>
 <script src="script/ai-voice.js?v=20261222.2" defer></script>
 <script src="script/ai-terminal.js?v=20261222.2" defer></script>
 <script src="script/remote.js?v=20261015.7" defer></script>
 <script src="script/ui-foundation.js?v=20261015.7" defer></script>
-<script src="script/claude-code.js?v=20261225" defer></script>
-<script src="script/antigravity.js?v=20261225" defer></script>
+<script src="script/claude-code.js?v=20261225.10" defer></script>
+<script src="script/antigravity.js?v=20261225.10" defer></script>
 <script src="script/session-resume.js?v=20261224" defer></script>
-<script src="script/settings.js?v=20261222.2" defer></script>
-<script src="script/settings-connections.js?v=20261222.2" defer></script>
-<script src="script/settings-save.js?v=20261222.2" defer></script>
+<script src="script/settings.js?v=20261225.10" defer></script>
+<script src="script/settings-connections.js?v=20261225.10" defer></script>
+<script src="script/settings-save.js?v=20261225.10" defer></script>
 <script src="script/updates.js?v=20261222.2" defer></script>
-<script src="script/main.js?v=20261222.2" defer></script>
+<script src="script/main.js?v=20261225.10" defer></script>
 <script src="script/mcp-directory.js?v=20261219" defer></script>
-<script src="catalog.js?v=20261222.2" defer></script>
-<script src="script/agent-catalog.js?v=20261225" defer></script>
+<script src="catalog.js?v=20261225.10" defer></script>
+<script src="script/agent-catalog.js?v=20261225.10" defer></script>
 <link rel="stylesheet" href="vendor/xterm/xterm.css">
 <link rel="stylesheet" href="vm.css?v=20261112.1">
 <link rel="stylesheet" href="laboratory.css?v=20261110.1">
@@ -1587,12 +1598,12 @@
 <script src="vendor/xterm/xterm.js" defer></script>
 <script src="vendor/xterm/addon-fit.js" defer></script>
 <script src="script/vm.js?v=20261113.1" defer></script>
-<link rel="stylesheet" href="correction-memory.css?v=20261015.7">
-<script src="script/correction-memory.js?v=20261015.7" defer></script>
-<script src="script/ant-icons.js?v=20261216" defer></script>
-<script src="script/agent-activity.js?v=20261216" defer></script>
+<link rel="stylesheet" href="correction-memory.css?v=20261225.10">
+<script src="script/correction-memory.js?v=20261225.10" defer></script>
+<script src="script/ant-icons.js?v=20261225.10" defer></script>
+<script src="script/agent-activity.js?v=20261225.10" defer></script>
 <script src="script/action-menu.js?v=20261119.1" defer></script>
-<script src="script/workspace.js?v=20261217" defer></script>
+<script src="script/workspace.js?v=20261225.10" defer></script>
 <script src="script/conversation-actions.js?v=20261015.7" defer></script>
 <script src="script/task-center.js?v=20261120.1" defer></script>
 <link rel="stylesheet" href="profile-integrations.css?v=20261015.7">
@@ -1601,9 +1612,9 @@
 <script src="script/token-profile.js?v=20261015.7" defer></script>
 <script src="script/welcome.js?v=20261015.7" defer></script>
 <link rel="stylesheet" href="design-system.css?v=20261216">
-<link rel="stylesheet" href="interaction-polish.css?v=20261015.7">
+<link rel="stylesheet" href="interaction-polish.css?v=20261225.10">
 <link rel="stylesheet" href="model-picker.css?v=20261216">
-<link rel="stylesheet" href="ant-icons.css?v=20261216">
+<link rel="stylesheet" href="ant-icons.css?v=20261225.10">
 <script src="script/settings-layout.js?v=20261222.2" defer></script>
 <script src="script/settings-persistence.js?v=20261120.1" defer></script>
 <link rel="stylesheet" href="memory-transfer.css?v=20261120.1">
@@ -1613,7 +1624,7 @@
 <script src="script/command-palette.js?v=20261015.7" defer></script>
 <script src="script/model-picker.js?v=20261217" defer></script>
 <script src="script/project-actions.js?v=20261015.7" defer></script>
-<script src="script/shell-layout.js?v=20261216" defer></script>
+<script src="script/shell-layout.js?v=20261225.10" defer></script>
 <script src="script/ui-accessibility.js?v=20261015.7" defer></script>
 <link rel="stylesheet" href="skills.css?v=20261219">
 <script src="script/skills.js?v=20261222.2" defer></script>
@@ -1623,16 +1634,16 @@
 <script src="script/glyphes-launcher.js?v=20261119.1" defer></script>
 <link rel="stylesheet" href="workspace-polish.css?v=20261216">
 <link rel="stylesheet" href="workbench.css?v=20261218">
-<script src="script/colony.js?v=20261216" defer></script>
-<script src="script/workbench.js?v=20261130" defer></script>
+<script src="script/colony.js?v=20261225.10" defer></script>
+<script src="script/workbench.js?v=20261225.10" defer></script>
 <link rel="stylesheet" href="team-members.css?v=20261217">
 <script src="script/team-members.js?v=20261217" defer></script>
 <link rel="stylesheet" href="editor-composer.css?v=20261218">
 <script src="script/editor-composer.js?v=20261217" defer></script>
 <script src="script/drop-to-chat.js?v=20261222" defer></script>
-<link rel="stylesheet" href="mac-build.css?v=20261222.2">
-<script src="script/mac-build.js?v=20261222.2" defer></script>
-<script src="script/mac-build-settings.js?v=20261222.2" defer></script>
-<script src="script/mac-build-assistant.js?v=20261222.2" defer></script>
+<link rel="stylesheet" href="mac-build.css?v=20261225.10">
+<script src="script/mac-build.js?v=20261225.10" defer></script>
+<script src="script/mac-build-settings.js?v=20261225.10" defer></script>
+<script src="script/mac-build-assistant.js?v=20261225.10" defer></script>
 </body>
 </html>

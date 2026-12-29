@@ -97,6 +97,9 @@ function syncManagedSkills(configDir, skills) {
   }
 }
 
+// How long a stopped turn may take to confirm before its conversation is freed.
+const ABORT_GRACE_MS = 15000;
+
 class AgentdClient {
   constructor({ executable, dataDir, configDir, keys, extensionEnv, runtimeConfig }) {
     const env = { ...process.env, ...(extensionEnv || {}), ZAALIS_AGENTD_DATA_DIR: dataDir, ZAALIS_USER_CONFIG_DIR: configDir };
@@ -110,6 +113,7 @@ class AgentdClient {
     if (runtimeConfig && runtimeConfig.workspaceEndpoint) env.ZAALIS_WORKSPACE_ENDPOINT = String(runtimeConfig.workspaceEndpoint);
     if (runtimeConfig && runtimeConfig.workspaceToken) env.ZAALIS_WORKSPACE_TOKEN = String(runtimeConfig.workspaceToken);
     env.ZAALIS_MAC_BUILD = runtimeConfig?.macBuild ? '1' : '0';
+    env.ZAALIS_IMAGES = runtimeConfig?.images ? '1' : '0';
     env.ZAALIS_GITHUB_READ_ONLY = runtimeConfig?.githubReadOnly ? '1' : '0';
     if (runtimeConfig && runtimeConfig.githubToken) env.ZAALIS_GITHUB_TOKEN = String(runtimeConfig.githubToken);
     else delete env.ZAALIS_GITHUB_TOKEN;
@@ -139,6 +143,9 @@ class AgentdClient {
     this.listeners = new Map();
     this.eventListeners = new Set();
     this.closeListeners = new Set();
+    // Turns being prepared or running: a retired core stops after the last one.
+    this.turns = 0;
+    this.retired = false;
     this.buffer = '';
     this.closed = false;
     this.closeError = null;
@@ -149,6 +156,9 @@ class AgentdClient {
     this.child.stderr.setEncoding('utf8');
     this.child.stderr.on('data', (chunk) => { this.stderr = (this.stderr + chunk).slice(-4000); });
     this.child.on('error', (error) => this._close(error));
+    // Without a listener, a write to a core that just stopped raises an
+    // unhandled 'error' event, which takes the whole server down with it.
+    this.child.stdin.on('error', (error) => this._close(new Error(`agentd ne répond plus (${error.code || error.message})`)));
     this.child.on('exit', (code) => { this._close(new Error(`agentd arrete (${code})${this.stderr ? `: ${this.stderr.trim()}` : ''}`)); this._resolveExit(); });
   }
 
@@ -241,6 +251,17 @@ class AgentdClient {
     return () => { this.closeListeners.delete(listener); };
   }
 
+  hold() { this.turns += 1; }
+  release() {
+    this.turns = Math.max(0, this.turns - 1);
+    if (this.retired && !this.turns) this.stop();
+  }
+  // Replaced by a core with other settings: the answers under way go to their end.
+  retire() {
+    this.retired = true;
+    if (!this.turns) this.stop();
+  }
+
   stop() { try { this.child.kill(); } catch { /* already stopped */ } return this.exitPromise; }
 }
 
@@ -258,6 +279,7 @@ class RustAgentBridge {
     // (builds, dev servers). Remembered so the activity pane can list and stop them.
     this.knownSessions = new Map();
     this.skillRevisions = new Map();
+    this.sessionMemories = new Map();
   }
 
   status() { return { enabled: this.enabled, available: !!this.executable, executable: this.executable ? path.basename(this.executable) : '' }; }
@@ -273,6 +295,7 @@ class RustAgentBridge {
       workspaceEndpoint: rc.workspaceEndpoint || '',
       workspaceToken: rc.workspaceToken || '',
       macBuild: rc.macBuild === true,
+      images: rc.images === true,
       computerEndpoint: rc.computerEndpoint || '',
       computerToken: rc.computerToken || '',
       browserEndpoint: rc.browserEndpoint || '',
@@ -291,15 +314,16 @@ class RustAgentBridge {
     const existing = this.clients.get(userId);
     if (existing && !existing.client.closed) {
       if (existing.fingerprint === fingerprint) return existing.client;
-      const hasActiveTurns = [...this.sessions.values()].some((entry) => entry.client === existing.client);
+      const hasActiveTurns = existing.client.turns > 0 || [...this.sessions.values()].some((entry) => entry.client === existing.client);
       if (hasActiveTurns && existing.criticalFingerprint === criticalFingerprint) return existing.client;
-      existing.client.stop();
+      if (existing.client.retire) existing.client.retire(); else existing.client.stop();
     }
     const userDir = path.join(this.dataDir, 'rust-agentd', crypto.createHash('sha256').update(String(userId)).digest('hex').slice(0, 24));
     fs.mkdirSync(userDir, { recursive: true });
     const configDir = path.join(userDir, 'extensions');
     fs.mkdirSync(configDir, { recursive: true });
     const extensionEnv = {};
+    if (rc.hreCatalog) extensionEnv.ZAALIS_HRE_CATALOG = JSON.stringify(rc.hreCatalog);
     const servers = {};
     const skills = [];
     for (const [index, source] of (mcpServers || []).filter((server) => server && server.enabled !== false).slice(0, 32).entries()) {
@@ -336,17 +360,35 @@ class RustAgentBridge {
     } finally { await client.request('session.close', { session_id: made.session_id }); }
   }
 
+  // The memories already in a session's context. Sending them again with every
+  // message only repeats, at full price, what the model can already read.
+  knownMemories(sessionId) { return new Set(this.sessionMemories.get(sessionId)?.ids); }
+  _rememberSession(options, result, known, before) {
+    const compactions = Number(result.usage?.contextCompactions) || 0;
+    const previous = this.sessionMemories.get(result.sessionId);
+    // A new session only holds this turn's memories; a compacted one may have
+    // lost some: both are allowed to receive the others again.
+    const kept = result.sessionId === options.sessionId && compactions === (previous?.compactions || 0);
+    const ids = kept ? known : new Set([...known].filter(id => !before.has(id)));
+    this.sessionMemories.delete(result.sessionId);
+    this.sessionMemories.set(result.sessionId, { ids, compactions });
+    if (this.sessionMemories.size > 500) this.sessionMemories.delete(this.sessionMemories.keys().next().value);
+  }
+
   async run(options, onEvent) {
-    const problem = options.message;
+    // What the user asked, without the context added around it.
+    const problem = options.request || options.message;
+    const since = Date.now();
     let remembered = '', memoryError = '', incomplete = false;
+    const known = options.knownMemories || this.knownMemories(options.sessionId), before = this.knownMemories(options.sessionId);
     try {
       if (this.memory) {
         if (this.laboratory) this.memory.importLaboratory(options.userId, this.laboratory);
-        remembered = this.memory.recall(options.userId, options.root, problem);
+        remembered = this.memory.recall(options.userId, options.root, problem, known);
       }
     } catch (error) { memoryError = error.message; }
     // Added to this turn, including resumed sessions; never to a provider key.
-    const result = await this._run({ ...options, message: remembered ? remembered + '\nDEMANDE ACTUELLE :\n' + problem : problem }, event => {
+    const result = await this._run({ ...options, message: remembered ? remembered + '\nDEMANDE ACTUELLE :\n' + options.message : options.message }, event => {
       const frame = event.event;
       if (event.type === 'rust_event' && (['provider_error', 'agent_failed'].includes(frame?.type) || (frame?.type === 'agent_completed' && frame.report?.partial_reason) ||
           (frame?.type === 'agent_state_changed' && ['failed', 'cancelled', 'partial'].includes(frame.state?.state || frame.state)))) incomplete = true;
@@ -355,17 +397,49 @@ class RustAgentBridge {
     try {
       if (this.memory) {
         if (this.laboratory) this.memory.importLaboratory(options.userId, this.laboratory);
-        const saved = this.memory.capture(options.userId, options.root, problem, incomplete ? { ...result, error: result.error || 'Tour incomplet' } : result, options.signal?.aborted);
-        if (saved) result.memorySaved = { id: saved.id, status: saved.status };
+        const outcome = incomplete ? { ...result, error: result.error || 'Tour incomplet' } : result;
+        const lesson = options.signal?.aborted || !this.memory.active?.(options.userId, options.root) ? null
+          : this.memory.captureLesson(options.userId, options.root, problem, outcome, { conversation: options.conversationId || '', since });
+        // A lesson says more than the plain record of the same change.
+        const saved = lesson || this.memory.capture(options.userId, options.root, problem, outcome, options.signal?.aborted);
+        // Made from this very turn: the session has the original.
+        if (saved) known.add(`${saved.id}:${saved.updatedAt}`);
+        if (saved) result.memorySaved = { id: saved.id, status: saved.status, kind: saved.kind || 'correction', title: String(saved.problem || '').split('\n')[0].slice(0, 160),
+          ...(lesson ? { attempts: saved.attempts, minutes: saved.minutes, occurrences: saved.occurrences, notify: this.memory.settings(options.userId, null).notify } : {}) };
       }
     } catch (error) { memoryError = error.message; }
     if (memoryError) result.memoryWarning = memoryError;
+    if (result.sessionId) this._rememberSession(options, result, known, before);
     return result;
   }
 
   async _run(options, onEvent) {
-    // Synchronize managed MCP skills before pinning the session revision.
-    const client = this._client(options.userId, options.keys, options.mcpServers, options.runtimeConfig);
+    for (let attempt = 0; ; attempt += 1) {
+      // Synchronize managed MCP skills before pinning the session revision.
+      // Per-turn MCP credentials must never be reused by a concurrent chat.
+      const owner = options.isolatedTurn ? options.userId + ':hre:' + crypto.randomUUID() : options.userId;
+      const runtime = options.isolatedTurn ? { ...options.runtimeConfig, hreCatalog: require('../hre/engine').tools } : options.runtimeConfig;
+      const client = this._client(owner, options.keys, options.mcpServers, runtime);
+      let started = false;
+      client.hold?.();
+      try {
+        return await this._turn(client, options, (event) => { started = true; onEvent(event); });
+      } catch (error) {
+        // The core stopped before the turn began (crash, replaced file…):
+        // nothing was sent to a model yet, so a new one takes the request.
+        if (started || attempt || !client.closed || options.signal?.aborted) throw error;
+      } finally {
+        client.release?.();
+        if (options.isolatedTurn) {
+          this.clients.delete(owner);
+          for (const [id, entry] of this.knownSessions) if (entry.client === client) this.knownSessions.delete(id);
+          client.retire();
+        }
+      }
+    }
+  }
+
+  async _turn(client, options, onEvent) {
     const skills = new SkillsStore(this.dataDir);
     // Hooks are read when a session starts too: a changed hooks.json starts a
     // fresh one, like a changed skill.
@@ -441,7 +515,7 @@ class RustAgentBridge {
     // Exact provider-reported figures only: the session total before this
     // prompt (to isolate the turn) and the lead's last measured context.
     const sum = (agents, key) => (agents || []).reduce((n, agent) => n + Number(agent?.usage?.[key] || 0), 0);
-    const baseline = { input: sum(made.agents, 'input_tokens'), output: sum(made.agents, 'output_tokens') };
+    const baseline = { input: sum(made.agents, 'input_tokens'), output: sum(made.agents, 'output_tokens'), cached: sum(made.agents, 'cached_tokens') };
     let leadUsage = lead.usage || null;
     let failure = '';
     this.sessions.set(sessionId, { client, userId: options.userId });
@@ -475,7 +549,7 @@ class RustAgentBridge {
       if (frame.type === EVENTS.TOOL_COMPLETED) {
         const original = startedTools.get(String(frame.call_id)) || {};
         const outcome = frame.outcome || {};
-        const result = { agentId: agent, tool: original.tool || 'outil', input: original.input || {}, summary: outcome.summary || outcome.status || 'termine', text: outcome.result ? JSON.stringify(outcome.result) : (outcome.message || ''), error: outcome.status === 'error', blocked: outcome.status === 'denied' };
+        const result = { agentId: agent, tool: original.tool || 'outil', input: original.input || {}, summary: outcome.summary || outcome.status || 'termine', text: outcome.result ? JSON.stringify(outcome.result) : (outcome.message || ''), error: outcome.status === 'error', blocked: outcome.status === 'denied', at: Date.now() };
         toolResults.push(result);
         onEvent({ type: 'tool_done', id: frame.call_id, ...result });
       }
@@ -496,9 +570,14 @@ class RustAgentBridge {
       if (frame.type === EVENTS.TURN_COMPLETED) { usage = frame.usage || usage; finish(); }
       onEvent({ type: 'rust_event', event: frame });
     });
-    let abortHandler = null;
+    let abortHandler = null, abortTimer = null;
     if (options.signal) {
-      abortHandler = () => { client.request(METHODS.SESSION_CANCEL, { session_id: sessionId }).catch(() => {}); };
+      abortHandler = () => {
+        client.request(METHODS.SESSION_CANCEL, { session_id: sessionId }).catch(() => {});
+        // A core that never confirms must not keep the conversation locked.
+        abortTimer = setTimeout(() => fail(Object.assign(new Error('Tâche arrêtée.'), { status: 499 })), ABORT_GRACE_MS);
+        abortTimer.unref?.();
+      };
       if (options.signal.aborted) abortHandler(); else options.signal.addEventListener('abort', abortHandler, { once: true });
     }
     try {
@@ -522,6 +601,7 @@ class RustAgentBridge {
           // Lead agent: tokens in its most recent measured provider call.
           context: Number(leadUsage?.context_tokens || 0),
           turnInput: Math.max(0, Number(usage.input_tokens || 0) - baseline.input),
+          turnCached: Math.max(0, Number(usage.cached_tokens || 0) - baseline.cached),
           turnOutput: Math.max(0, Number(usage.output_tokens || 0) - baseline.output),
         } : null,
         toolResults,
@@ -530,10 +610,21 @@ class RustAgentBridge {
       };
     } finally {
       if (options.signal && abortHandler) options.signal.removeEventListener('abort', abortHandler);
+      clearTimeout(abortTimer);
       offClose();
       off();
       this.sessions.delete(sessionId);
     }
+  }
+
+  async compact(userId, sessionId) {
+    const entry = this.knownSessions.get(sessionId);
+    if (!entry || entry.userId !== userId || entry.client.closed) {
+      throw Object.assign(new Error('Rouvrez la session avant de la compacter.'), { status: 404 });
+    }
+    if (this.sessions.has(sessionId)) throw Object.assign(new Error('Tour en cours.'), { status: 409 });
+    this.sessionMemories.delete(sessionId);
+    return entry.client.request(METHODS.SESSION_COMPACT, { session_id: sessionId });
   }
 
   async decide(userId, body) {

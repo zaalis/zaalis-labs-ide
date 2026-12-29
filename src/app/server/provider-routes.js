@@ -3,7 +3,7 @@
 
 // API keys and model lists.
 
-const crypto = require('crypto');
+
 const modelCatalog = require('../../accounts/model-catalog');
 const compatProviders = require('../../accounts/compat-providers');
 const vertexAi = require('../../accounts/vertex-ai');
@@ -15,7 +15,7 @@ const { app } = require('./environment');
 const { KEY_PROVIDERS, apiKeysStatus, encryptSecret, loadUsers, saveUsers, userApiKeys } = require('./accounts');
 const { accountSession, chatgptSession, withAccountToken } = require('./account-sessions');
 const {
-  antigravityGuard, compatBaseUrl, compatKey, compatModelCache, compatStatus, subscriptionCatalog, userOnBeta,
+  antigravityGuard, compatBaseUrl, compatKey, compatModelCache, modelCacheKey, compatStatus, subscriptionCatalog, userOnBeta,
 } = require('./providers');
 
 // ---------------------------------------------------------------------------
@@ -50,15 +50,18 @@ app.put('/api/keys', (req, res) => {
     res.status(500).json({ error: err.message });
   }
 });
-// On the beta channel the first answer waits for Claude Code's state (started with the
-// server), so the list is right at startup and the last model used can be restored.
+// The official programs can take seconds to answer on a cold start: the list goes
+// out with what is known, and `checking` tells the interface to ask again shortly.
+const CLI_WAIT_MS = 1200;
+function cliChecking(user) { return userOnBeta(user) && (claudeCode.checking() || antigravity.checking()); }
 app.get('/api/compat/providers', async (req, res) => {
-  if (userOnBeta(req.user)) await Promise.allSettled([
-    claudeCode.cachedStatus() || claudeCode.status(),
-    antigravity.status(),
-  ]);
-  if (chatgptSession(req.user)) await subscriptionCatalog(req.user, compatProviders.get('chatgpt'));
-  res.json({ providers: compatStatus(req.user) });
+  const waits = [];
+  if (userOnBeta(req.user)) waits.push(claudeCode.cachedStatus() || claudeCode.status(), antigravity.status());
+  if (chatgptSession(req.user)) waits.push(subscriptionCatalog(req.user, compatProviders.get('chatgpt')));
+  let timer, late = false;
+  await Promise.race([Promise.allSettled(waits), new Promise((resolve) => { timer = setTimeout(() => { late = true; resolve(null); }, CLI_WAIT_MS); })]);
+  clearTimeout(timer);
+  res.json({ providers: compatStatus(req.user), checking: late || cliChecking(req.user) });
 });
 
 // PUT /api/compat/keys { keys: { deepseek: 'sk-…' | null }, baseUrls: { lmstudio: 'http://…' | null } }
@@ -130,8 +133,7 @@ app.get('/api/compat/models', async (req, res) => {
   const key = compatKey(req.user, provider);
   // An account has its own catalogue: signing in again must not reuse the last one.
   const session = provider.oauth ? accountSession(req.user, provider.oauth) : null;
-  const cacheKey = crypto.createHash('sha256')
-    .update(`${req.user.id}|${provider.id}|${baseUrl}|${key}|${session ? session.connectedAt : ''}`).digest('hex');
+  const cacheKey = modelCacheKey(req.user, provider, baseUrl, key, session);
   const cached = compatModelCache.get(cacheKey);
   if (cached && Date.now() - cached.at < 10 * 60 * 1000 && !req.query.refresh) return res.json({ models: cached.models, live: true });
   // Vertex AI has no OpenAI-style model list: the curated list is the catalogue.
@@ -167,7 +169,8 @@ app.get('/api/compat/models', async (req, res) => {
     const list = Array.isArray(data && data.data) ? data.data : Array.isArray(data && data.models) ? data.models : [];
     const live = [...new Set(list.map((item) => (typeof item === 'string' ? item : item && (item.id || item.name))).filter(Boolean).map(String))];
     const models = [...provider.models.filter((id) => live.includes(id)), ...live.filter((id) => !provider.models.includes(id)).sort()];
-    compatModelCache.set(cacheKey, { at: Date.now(), models });
+    const windows = new Map(list.filter(item => modelCatalog.publishedWindow(item)).map(item => [item.id || item.name, modelCatalog.publishedWindow(item)]));
+    compatModelCache.set(cacheKey, { at: Date.now(), models, windows });
     res.json({ models: models.length ? models : provider.models, live: models.length > 0 });
   } catch (error) {
     res.json({ models: provider.models, live: false, error: error.name === 'TimeoutError' ? 'délai dépassé' : 'injoignable' });

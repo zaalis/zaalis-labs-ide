@@ -111,3 +111,34 @@ body.has-mac #toast-stack{bottom:52px}
 .mac-code{margin:16px 0!important;font-size:40px;font-weight:600;font-variant-numeric:tabular-nums;letter-spacing:.04em;text-align:center}
 .mac-link{align-self:flex-start;margin-top:16px}
 @media(max-width:520px){.mac-qr{display:none}}
+
+/* Settings: is the Mac there, by which link, and what to do. */
+.mac-hero{display:flex;align-items:flex-start;gap:14px;margin:16px 0;padding:16px;border:1px solid var(--border);border-radius:var(--radius-card);background:var(--bg-2)}
+.mac-hero-icon{display:grid;place-items:center;width:48px;height:48px;flex:none;border-radius:50%;background:var(--bg-3);color:var(--text-2)}
+.mac-hero[data-state=ready] .mac-hero-icon{background:color-mix(in srgb,var(--green) 18%,transparent);color:var(--green)}
+.mac-hero[data-state=found] .mac-hero-icon{background:color-mix(in srgb,var(--accent) 18%,transparent);color:var(--accent-hover)}
+.mac-hero[data-state=away] .mac-hero-icon{color:var(--yellow)}
+.mac-hero[data-state=blocked] .mac-hero-icon{color:var(--red)}
+.mac-hero-words{flex:1;min-width:0}
+.mac-hero-words strong{display:block;font-size:16px;font-weight:600;overflow-wrap:anywhere}
+.mac-hero-words p{margin:4px 0 0;color:var(--text-2);font-size:13px;line-height:1.5}
+.mac-paths h4{margin:0 0 4px;font-size:13px;font-weight:600}
+.mac-ways{display:flex;flex-direction:column;gap:6px;margin:10px 0 0;padding:0;list-style:none;counter-reset:way}
+.mac-ways li{display:flex;align-items:center;gap:10px;padding:10px 12px;border:1px solid var(--border);border-radius:var(--radius-field)}
+.mac-ways li::before{counter-increment:way;content:counter(way);width:14px;color:var(--text-3);font-size:12px;font-weight:600}
+.mac-ways li>div{flex:1;min-width:0}
+.mac-ways strong{display:block;font-size:13px;font-weight:600}
+.mac-ways small{display:block;color:var(--text-2);font-size:12px}
+.mac-way-icon{display:flex;color:var(--text-2)}
+.mac-ways li[data-state=used]{border-color:var(--green)}
+.mac-ways li[data-state=used] .mac-way-icon{color:var(--green)}
+.mac-ways li[data-state=off]{opacity:.55}
+.mac-badge{padding:3px 9px;border-radius:999px;background:var(--bg-3);color:var(--text-1);font-size:11px;font-weight:600;white-space:nowrap}
+.mac-ways li[data-state=used] .mac-badge{background:color-mix(in srgb,var(--green) 20%,transparent);color:var(--green)}
+.mac-card header strong{flex:1;min-width:0;overflow-wrap:anywhere}
+.mac-card .mac-tools{display:flex;flex-direction:row;flex-wrap:wrap;gap:6px;margin:4px 0;padding:0;list-style:none}
+.mac-tools li{padding:3px 9px;border:1px solid var(--border);border-radius:999px;font-size:12px}
+.mac-tools li[data-state=ok]::before{content:"✓ ";color:var(--green)}
+.mac-tools li[data-state=off]{color:var(--text-2)}
+.mac-tools li[data-state=off]::before{content:"– "}
+.mac-add{align-self:flex-start}

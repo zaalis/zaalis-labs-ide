@@ -12,6 +12,7 @@ const METHODS = Object.freeze({
   SESSION_CANCEL: 'session.cancel',
   SESSION_CLOSE: 'session.close',
   SESSION_USAGE: 'session.usage',
+  SESSION_COMPACT: 'session.compact',
   SESSION_INSPECT: 'session.inspect',
   SESSION_PERMISSION_MODE: 'session.permission_mode',
   AGENT_ADD: 'agent.add',

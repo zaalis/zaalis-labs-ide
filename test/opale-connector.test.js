@@ -113,6 +113,16 @@ test('connecting exposes the vault tools and a Skill describing them', async () 
   await assert.rejects(mcpRegistry.call({ ...entry, token: 'f'.repeat(64) }, 'vault_info', {}), /Jeton Opale invalide|MCP HTTP 401/);
 });
 
+test('read-only mode offers the reading tools only, to the core and to the server', async () => {
+  const entry = await connector.mcpServer({ readOnly: true });
+  assert.ok(entry.allow.includes('read_note') && entry.allow.includes('search'));
+  for (const tool of ['write_note', 'delete', 'move', 'edit_design', 'daily_note', 'transfer_content']) assert.ok(!entry.allow.includes(tool), tool);
+  assert.doesNotMatch(entry.skill.instructions, /`write_note` \(/);
+  assert.match(entry.skill.instructions, /lecture seule/);
+  await assert.rejects(mcpRegistry.call(entry, 'write_note', { path: 'Interdit.md', content: 'x' }), /refusé/);
+  assert.equal(fs.existsSync(path.join(vaultRoot, 'Interdit.md')), false);
+});
+
 test('Zaalis discovers the extended Opale tools and edits a deck through HTTP', async () => {
   const entry = await connector.mcpServer();
   for (const name of ['read_presentation', 'edit_design', 'transfer_content', 'read_shared_project', 'read_note_chunk', 'search_note_page']) {

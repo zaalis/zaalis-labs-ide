@@ -1,0 +1,154 @@
+/* zaalis IDE - formatted answers, panels and token meter. Loaded in the order of index.html. */
+/* ===== MARKDOWN RENDERING (AI responses) ===== */
+.md{white-space:normal;line-height:1.5;}
+.md>*:first-child{margin-top:0;}
+.md>*:last-child{margin-bottom:0;}
+.md p{margin:6px 0;}
+.md h1,.md h2,.md h3,.md h4{margin:12px 0 6px;line-height:1.3;font-weight:700;color:var(--text-0);}
+.md h1{font-size:17px;}
+.md h2{font-size:15px;}
+.md h3{font-size:13px;}
+.md h4{font-size:13px;}
+.md ul,.md ol{margin:6px 0;padding-left:16px;}
+.md li{margin:3px 0;}
+.md strong{color:var(--text-0);font-weight:700;}
+.md em{font-style:normal;}
+.md a{color:var(--accent);text-decoration:none;}
+.md a:hover{text-decoration:underline;}
+.md code{background:var(--bg-3);border:1px solid var(--border);border-radius:var(--radius-sm);padding:4px 4px;font-family:var(--font-mono);font-size:12px;}
+.md pre.code-block{background:var(--bg-0);border:1px solid var(--border);border-radius:var(--radius-sm);padding:8px 12px;overflow-x:auto;margin:8px 0;max-width:100%;}
+.md{max-width:100%;}
+.md table{display:block;max-width:100%;overflow-x:auto;}
+.md pre.code-block code{background:none;border:none;padding:0;font-size:12px;display:block;white-space:pre;}
+.code-snippet{margin:8px 0;border:1px solid var(--border);border-radius:var(--radius-sm);overflow:hidden;background:var(--bg-0)}
+.code-snippet-bar{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:4px 8px;background:var(--bg-1);color:var(--text-2);font:11px var(--font-mono)}
+.code-copy-btn{border:0;background:transparent;color:var(--text-1);font:inherit;cursor:pointer;padding:4px 8px;border-radius:var(--radius-sm)}
+.code-copy-btn:hover,.code-copy-btn:focus-visible{background:var(--bg-hover);color:var(--text-0)}
+.code-copy-btn:focus-visible{outline:2px solid var(--accent)}
+.md .code-snippet pre.code-block{margin:0;border:0;border-radius:0}
+#plan-feedback-label{display:block;margin:12px 0 5px;color:var(--text-1);font-size:12px}
+#plan-feedback{box-sizing:border-box;width:100%;resize:vertical;border:1px solid var(--border);border-radius:var(--radius-sm);background:var(--bg-0);color:var(--text-0);padding:8px;font:13px/1.5 var(--font-sans)}
+#plan-feedback:focus-visible{outline:2px solid var(--accent)}
+#plan-feedback.hidden,#plan-feedback-label.hidden,#approve-session-action.hidden{display:none}
+#approval-modal .modal-footer{flex-wrap:wrap}
+.md blockquote{border-left:3px solid var(--border);padding-left:8px;margin:6px 0;color:var(--text-2);}
+.md hr{border:none;border-top:1px solid var(--border);margin:10px 0;}
+
+/* ===================== RESIZE / COLLAPSE / ANIMATIONS ===================== */
+
+/* Draggable resizers between panels */
+.resizer{width:12px;margin:0 -3.5px;flex-shrink:0;cursor:col-resize;background:transparent;z-index:6;position:relative;}
+.resizer::before{content:'';position:absolute;top:0;bottom:0;left:50%;width:1px;transform:translateX(-50%);background:var(--accent);opacity:0;transition:opacity .15s,width .15s;}
+.resizer:hover::before,.resizer.dragging::before{opacity:.9;width:2px;}
+.resizing-panel{transition:none!important;}
+
+/* Collapsible left sidebar — only the WIDTH animates, down to a rail that keeps
+   the toggle and the profile avatar. Every block keeps its place in the flex
+   column (hidden blocks fade, they are not removed), so the profile row stays
+   anchored at the bottom with the avatar at the same x as when open.
+   Only #sidebar.collapsed drives this; #app.sidebar-collapsed just hides the
+   resizer. The rail exists on desktop widths only: at <=900px the sidebar is
+   the mobile drawer (workspace.css) and always shows its full content. */
+#sidebar{--sidebar-rail-w:52px;--sidebar-ease:cubic-bezier(.4,0,.2,1);transition:width .28s var(--sidebar-ease),min-width .28s var(--sidebar-ease);}
+.sidebar-project{display:flex;align-items:center;gap:4px;overflow:visible;}
+.sidebar-project .project-btn{flex:1;min-width:0;overflow:hidden;transform:translateX(0);transition:opacity .2s ease,transform .28s var(--sidebar-ease),max-width .28s var(--sidebar-ease),padding .28s var(--sidebar-ease),visibility 0s;}
+#sidebar .sidebar-stack{transition:opacity .22s ease,transform .28s var(--sidebar-ease),visibility 0s;}
+/* Clip the profile row itself (not the whole sidebar) so the popup, a sibling,
+   can still open over the editor while the sidebar is a rail. */
+.sidebar-profile{overflow:hidden;}
+.sidebar-profile:focus-visible{outline:2px solid var(--accent-hover);outline-offset:-2px;}
+#sidebar .profile-name{display:inline-block;min-width:0;max-width:150px;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;transition:opacity .2s ease,transform .28s var(--sidebar-ease),max-width .28s var(--sidebar-ease);}
+.sidebar-toggle{flex-shrink:0;width:30px;height:30px;display:flex;align-items:center;justify-content:center;border-radius:var(--radius);color:var(--text-2);transition:background-color .18s,color .18s,border-color .18s,opacity .18s;}
+.sidebar-toggle:hover{background:var(--bg-hover);color:var(--text-0);}
+.sidebar-toggle:focus-visible{outline:2px solid var(--accent-hover);outline-offset:2px;}
+@media (min-width:901px){
+    #sidebar.collapsed{width:var(--sidebar-rail-w)!important;min-width:var(--sidebar-rail-w)!important;}
+    #app.sidebar-collapsed #resizer-left{display:none;}
+    #sidebar.collapsed .project-dropdown{display:none;}
+    /* Hidden content fades/slides out; visibility flips after the fade so it
+       also leaves the tab order, and comes back instantly on expand. */
+    #sidebar.collapsed .sidebar-project .project-btn{flex:0 0 0;max-width:0;padding-left:0;padding-right:0;opacity:0;transform:translateX(-14px);pointer-events:none;visibility:hidden;transition-delay:0s,0s,0s,0s,.28s;}
+    #sidebar.collapsed .sidebar-stack{opacity:0;transform:translateX(-18px);pointer-events:none;visibility:hidden;transition-delay:0s,0s,.28s;}
+    #sidebar.collapsed .profile-name{max-width:0;opacity:0;transform:translateX(-12px);}
+}
+@media (prefers-reduced-motion:reduce){
+    #sidebar,#sidebar *{transition-duration:0s!important;transition-delay:0s!important;}
+}
+
+/* Sidebar split view: files stay open, project conversations stay visible below. */
+.sidebar-stack{flex:1;min-height:0;display:flex;flex-direction:column;overflow:hidden;}
+.sidebar-section{min-height:0;display:flex;flex-direction:column;}
+.sidebar-conversations{flex:0 0 34%;min-height:112px;border-bottom:1px solid var(--border-subtle);background:linear-gradient(180deg,rgba(255,255,255,.018),transparent);}
+.sidebar-files{flex:1 1 auto;min-height:130px;}
+.sidebar-stack.no-project .sidebar-conversations{flex:1 1 auto;}
+.sidebar-stack.no-project .sidebar-splitter,
+.sidebar-stack.no-project .sidebar-files{display:none;}
+.sidebar-stack.project-open .sidebar-conversations,
+.sidebar-stack.project-open .sidebar-splitter{display:none;}
+.sidebar-stack.project-open .sidebar-files{flex:1 1 auto;min-height:0;}
+.sidebar-splitter{height:9px;flex:0 0 9px;position:relative;cursor:row-resize;background:var(--bg-1);}
+.sidebar-splitter::before{content:'';position:absolute;left:34px;right:34px;top:4px;height:1px;background:var(--border);transition:background .15s,box-shadow .15s;}
+.sidebar-splitter:hover::before,.sidebar-splitter.dragging::before{background:var(--accent);box-shadow:0 0 0 1px rgba(99,102,241,.2);}
+.sidebar-section-head{height:34px;flex-shrink:0;display:flex;align-items:center;justify-content:space-between;width:100%;padding:0 12px 0 16px;color:var(--text-3);font-size:10px;font-weight:700;letter-spacing:normal;text-transform:none;}
+.sidebar-section-head:hover{color:var(--text-1);background:rgba(255,255,255,.025);}
+.sidebar-section-head svg{transition:transform .18s ease;}
+.sidebar-conversations.collapsed{flex:0 0 34px!important;min-height:34px;}
+.sidebar-conversations.collapsed .sidebar-conversations-body{display:none;}
+.sidebar-conversations.collapsed .sidebar-section-head svg{transform:rotate(-90deg);}
+.sidebar-conversations-body{flex:1;min-height:0;overflow-y:auto;padding:4px 0 8px;}
+.sidebar-conversations-list{display:flex;flex-direction:column;gap:4px;}
+
+/* Collapsible agents model list (chevron = house-roof) */
+.agents-header{display:flex;align-items:center;gap:8px;}
+.agents-header .agents-desc{flex:1;}
+.agents-collapse{flex-shrink:0;width:24px;height:24px;display:flex;align-items:center;justify-content:center;border-radius:var(--radius);color:var(--text-2);transition:background-color .18s,color .18s,border-color .18s,opacity .18s;}
+.agents-collapse:hover{background:var(--bg-hover);color:var(--text-0);}
+.agents-collapse svg{transition:transform .28s cubic-bezier(.4,0,.2,1);}
+.agents-collapse.collapsed svg{transform:rotate(180deg);}
+.agents-list{transition:max-height .28s cubic-bezier(.4,0,.2,1),opacity .2s ease,padding .28s ease;}
+.agents-list.collapsed{max-height:0!important;opacity:0;padding-top:0;padding-bottom:0;border-bottom:none;}
+
+/* Discreet, soft bounce when a button is clicked */
+@keyframes btn-bounce{0%{transform:scale(1);}45%{transform:scale(.97);}75%{transform:scale(1.01);}100%{transform:scale(1);}}
+button.bounce{animation:none;}
+
+/* ===================== TOKEN METER + REASONING ===================== */
+.token-meter{display:flex;align-items:center;gap:8px;padding:4px 8px 4px;flex-shrink:0;}
+.token-bar{flex:1;height:4px;background:var(--bg-3);border-radius:var(--radius-sm);overflow:hidden;}
+.token-fill{height:100%;width:0;background:var(--accent);border-radius:var(--radius-sm);transition:width .3s ease,background .3s ease;}
+.token-fill.warn{background:var(--yellow);}
+.token-fill.full{background:var(--red);}
+.token-text{font-size:10px;color:var(--text-3);font-family:var(--font-mono);white-space:nowrap;}
+
+/* Reasoning ("thinking") collapsible block, like Codex */
+details.reasoning{margin-bottom:8px;border-left:2px solid var(--border);padding-left:8px;}
+details.reasoning>summary{display:flex;align-items:center;gap:8px;cursor:pointer;list-style:none;color:var(--text-2);font-size:12px;user-select:none;outline:none;}
+details.reasoning>summary::-webkit-details-marker{display:none;}
+details.reasoning .reasoning-spark{display:none;}
+details.reasoning .reasoning-chevron{transition:transform .2s ease;color:var(--text-3);}
+details.reasoning[open] .reasoning-chevron{transform:rotate(180deg);}
+details.reasoning .reasoning-body{margin-top:6px;padding:4px 0 4px;color:var(--text-2);font-size:12px;line-height:1.5;border-top:1px solid var(--border-subtle);}
+
+/* Collapsed "file card" — a written/modified file, folded one per file */
+details.file-card{margin:8px 0;border:1px solid var(--border);border-radius:var(--radius-sm);background:var(--bg-0);overflow:hidden;}
+details.file-card>summary{display:flex;align-items:center;gap:8px;cursor:pointer;list-style:none;padding:8px 12px;color:var(--text-1);font-size:12px;font-family:var(--font-mono);user-select:none;outline:none;}
+details.file-card>summary::-webkit-details-marker{display:none;}
+details.file-card>summary:hover{background:var(--bg-1);}
+details.file-card .file-card-icon{color:var(--text-3);flex-shrink:0;}
+details.file-card .file-card-name{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
+details.file-card .file-card-chevron{transition:transform .2s ease;color:var(--text-3);flex-shrink:0;}
+details.file-card[open] .file-card-chevron{transform:rotate(180deg);}
+details.file-card .file-card-body{border-top:1px solid var(--border);}
+details.file-card .file-card-body pre.code-block{margin:0;border:none;border-radius:0;background:var(--bg-0);}
+
+/* ---- Diff card (```edit blocks rendered as red/green changes) ---- */
+details.file-card.diff-card .diff-badge{font-size:10px;font-weight:700;letter-spacing:normal;color:var(--text-0);background:var(--accent);border-radius:var(--radius-sm);padding:4px 4px;margin-left:auto;flex-shrink:0;}
+details.file-card.diff-card .file-card-name{flex:0 1 auto;}
+.diff-body{font-family:var(--font-mono);font-size:12px;line-height:1.5;padding:4px 0;overflow-x:auto;}
+.diff-line{padding:0 12px;white-space:pre;}
+.diff-line.add{background:rgba(34,197,94,.14);color:#86efac;}
+.diff-line.del{background:rgba(239,68,68,.14);color:#fca5a5;}
+body.theme-light .diff-line.add{color:#15803d;}
+body.theme-light .diff-line.del{color:#b91c1c;}
+.diff-sep{height:6px;}
+

@@ -5,6 +5,7 @@
 #include <windows.h>
 #include <functional>
 #include <string>
+struct IStream;
 
 // Native half of the integrated zaalis Browser.
 //
@@ -22,5 +23,10 @@ bool PrepareChannel();
 bool Initialize(HWND parent, StateCallback stateCallback);
 void Dispatch(const std::wstring& json);
 void UpdateDpi();
+// JPEG of the page shown in the integrated browser (the largest view on screen),
+// for the chat's live picture. False when there is nothing to capture.
+bool CapturePage(std::function<void(IStream*)> done);
+// Lets hidden pages stop drawing again once the live picture ends.
+void EndCapturePage();
 void Shutdown();
 }

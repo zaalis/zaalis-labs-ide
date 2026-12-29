@@ -55,6 +55,12 @@
         if (cancel) call('DELETE', 'action').catch(() => {});
         job = null;
     }
+    function updateMessage(before, providers) {
+        const now = (providers || []).find(item => item.antigravity)?.antigravity?.version || '';
+        return before && now && before !== now
+            ? t(`Antigravity CLI est passé de la version ${before} à ${now}.`, `Antigravity CLI was updated from version ${before} to ${now}.`)
+            : t(`Antigravity CLI est déjà à jour${now ? ` (${now})` : ''}.`, `Antigravity CLI is already up to date${now ? ` (${now})` : ''}.`);
+    }
     async function pollJob() {
         if (!job) return;
         const current = job;
@@ -74,7 +80,7 @@
             if (state === 'done') {
                 const message = {
                     install: t('Antigravity CLI est installé : connectez-vous pour terminer.', 'Antigravity CLI is installed: sign in to finish.'),
-                    update: t('Antigravity CLI est à jour.', 'Antigravity CLI is up to date.'),
+                    update: updateMessage(current.version, fresh.providers),
                     login: t('Abonnement connecté : choisissez un modèle Gemini dans la liste.', 'Subscription connected: pick a Gemini model in the list.'),
                     logout: t('Compte Google déconnecté.', 'Google account signed out.'),
                 }[current.action];
@@ -92,7 +98,7 @@
         busy = true; lastError = ''; diag = null; rerender();
         try {
             const data = await call('POST', 'action', { action });
-            if (data.job?.state === 'running') job = { action, timer: setTimeout(pollJob, 1500) };
+            if (data.job?.state === 'running') job = { action, version: window.compatProviders?.find(item => item.antigravity)?.antigravity?.version || '', timer: setTimeout(pollJob, 1500) };
         } catch (error) { lastError = error.message; }
         busy = false; rerender();
     }
@@ -202,6 +208,7 @@
         stateLabel.className = 'account-sub-status';
         let text;
         if (job) text = { install: t('Installation en cours…', 'Installing…'), update: t('Mise à jour en cours…', 'Updating…'), login: t('Connexion en cours…', 'Signing in…'), logout: t('Déconnexion en cours…', 'Signing out…') }[job.action];
+        else if (!info.installed && info.checking) text = t('Vérification…', 'Checking…');
         else if (!info.installed) text = t('Antigravity CLI absent', 'Antigravity CLI missing');
         else if (info.reason === 'update') text = t('Mise à jour nécessaire', 'Update required');
         else if (!info.loggedIn) text = t('Non connecté', 'Not connected');
@@ -224,6 +231,8 @@
                 ? t('La page Google s’ouvre dans votre navigateur : connectez-vous, puis revenez ici. La suite est automatique.', 'The Google page opens in your browser: sign in, then come back here. The rest is automatic.')
                 : t('Cela peut prendre quelques minutes.', 'This can take a few minutes.'), 'chatgpt-sub-wait'));
             actions.appendChild(button(t('Annuler', 'Cancel'), 'btn-ghost', () => { stopJob(true); rerender(); }));
+        } else if (!info.installed && info.checking) {
+            card.appendChild(paragraph(t('Zaalis cherche Antigravity CLI et votre abonnement sur ce PC…', 'Zaalis is looking for Antigravity CLI and your subscription on this PC…'), 'chatgpt-sub-wait'));
         } else if (!info.installed) {
             const command = document.createElement('code');
             command.className = 'cc-command';

@@ -296,8 +296,12 @@ fn slash(client: &mut Client, session: &SessionId, line: &str) -> Result<bool, S
     match parts.next().unwrap_or_default() {
         "/q" | "/quit" | "/exit" => return Ok(false),
         "/aide" | "/help" => println!(
-            "/usage · /outils · /agents · /stop <agent> · /checkpoint <id> · /annuler · /quit"
+            "/usage · /compact · /outils · /agents · /stop <agent> · /checkpoint <id> · /annuler · /quit"
         ),
+        "/compact" => {
+            let result = client.request(method::SESSION_COMPACT, json!({"session_id":session}))?;
+            println!("Historique estimé : {} → {} tokens", result["before"], result["after"]);
+        }
         "/usage" => {
             let value = client.request(method::SESSION_USAGE, json!({"session_id":session}))?;
             println!("{DIM}{}{RESET}", value["usage"]);

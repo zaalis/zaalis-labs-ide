@@ -202,10 +202,12 @@ POST /api/internal/blender-mcp
 POST /api/internal/chatgpt/v1/chat/completions
 POST /api/internal/claude-code/v1/chat/completions
 POST /api/internal/houdini-mcp
+POST /api/internal/hre-mcp
 POST /api/internal/maya-mcp
 POST /api/internal/openai/v1/chat/completions
 POST /api/internal/rust-browser
 POST /api/internal/rust-computer
+POST /api/internal/rust-image
 POST /api/internal/rust-lab
 POST /api/internal/rust-mac-build
 POST /api/internal/rust-vm
@@ -238,6 +240,7 @@ POST /api/memory
 POST /api/ollama-delete
 POST /api/opale/connect
 POST /api/opale/open
+POST /api/opale/readonly
 POST /api/pick-folder
 POST /api/profile
 POST /api/projects/clone
@@ -245,6 +248,7 @@ POST /api/remote/start
 POST /api/remote/stop
 POST /api/rust-agent-team
 POST /api/rust-core/cancel
+POST /api/rust-core/compact
 POST /api/rust-core/decision
 POST /api/rust-core/processes/kill
 POST /api/skills

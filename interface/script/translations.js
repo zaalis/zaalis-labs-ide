@@ -56,7 +56,7 @@ const TRANSLATIONS = {
         'attach-file': 'Fichier',
         'agents-desc': 'Configurez et lancez vos agents IA. Minimum 2 actifs pour le mode collaboratif.',
         'agents-log-default': 'Activez le Mode Agents et envoyez une tâche.',
-        'agents-input-placeholder': 'Donnez une tâche aux agents...',
+        'agents-input-placeholder': 'Donnez une tâche aux agents… /hre pour l’hydrogène',
         'settings-header': 'Configuration',
         'settings-general-title': 'Général',
         'settings-api-category': 'API',
@@ -195,7 +195,10 @@ const TRANSLATIONS = {
         // Statuses
         'status-idle': 'Inactif',
         'status-working': 'En cours',
-        'status-done': 'Termine',
+        'status-done': 'Terminé',
+        'status-waiting': 'En attente',
+        'status-failed': 'Échec',
+        'status-cancelled': 'Arrêté',
 
         // Editor state
         'unsaved-indicator': '(non enregistre)',
@@ -287,7 +290,7 @@ const TRANSLATIONS = {
         'attach-file': 'File',
         'agents-desc': 'Configure and launch your AI agents. Minimum 2 active for collaborative mode.',
         'agents-log-default': 'Activate Agent Mode and send a task.',
-        'agents-input-placeholder': 'Give a task to the agents...',
+        'agents-input-placeholder': 'Give a task to the agents… /hre for hydrogen',
         'settings-header': 'Settings',
         'settings-general-title': 'General',
         'settings-api-category': 'API',
@@ -427,6 +430,9 @@ const TRANSLATIONS = {
         'status-idle': 'Inactive',
         'status-working': 'Running',
         'status-done': 'Done',
+        'status-waiting': 'Waiting',
+        'status-failed': 'Failed',
+        'status-cancelled': 'Stopped',
 
         // Editor state
         'unsaved-indicator': '(unsaved)',

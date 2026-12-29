@@ -28,7 +28,7 @@ function createMacCommands({ get, post, projectRoot, question, out, color, pause
       if (!run) throw new Error('Aucune compilation pour l’instant.');
       out((await get(`/api/mac-build/builds/${run.id}/log`)).text || dim('Journal vide.')); return;
     }
-    out('\n' + bold([mac.name, mac.chip, mac.via].filter(Boolean).join(' · ')) + '  ' + (mac.presence.status === 'ready' ? green : mac.presence.status === 'blocked' ? brand : dim)(STATES[mac.presence.status]));
+    out('\n' + bold([mac.name, mac.chip, { cable: 'Câble', ethernet: 'Ethernet', wifi: 'Wi-Fi' }[mac.via]].filter(Boolean).join(' · ')) + '  ' + (mac.presence.status === 'ready' ? green : mac.presence.status === 'blocked' ? brand : dim)(STATES[mac.presence.status]));
     if (mac.presence.message) out(`  ${mac.presence.message} ${mac.presence.fix || ''}`);
     out(dim(`  macOS ${mac.macos || '?'} · Xcode ${mac.xcode || 'absent'} · Node ${mac.node || 'absent'} · Rust ${mac.rust || 'absent'}`));
     for (const choice of state.project?.choices || []) out(`  ${choice.id === state.project.choice ? green('›') : ' '} ${choice.id.padEnd(22)} ${choice.label}${choice.available ? '' : dim(` — impossible : ${choice.reason} ${choice.fix}`)}`);

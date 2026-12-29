@@ -12,7 +12,7 @@ const { decryptSecret, encryptSecret, loadUsers, saveUsers, userApiKeys } = requ
 const { openInExternalBrowser } = require('./web-tools');
 const { compatBaseUrl, compatKey } = require('./providers');
 const { DCC_LABELS, dccLinked, dccReadOnly, dccServers, setDccSettings } = require('./connectors');
-const { opaleLinked } = require('./mcp-routes');
+const { opaleLinked, opaleReadOnly } = require('./mcp-routes');
 
 // zaalis Glyphes: the IDE shows the Glyphes app and relays it to the Glyphes
 // server with the account linked once in the browser (see glyphes-link.js).
@@ -74,42 +74,55 @@ for (const [id, server] of Object.entries(dccServers)) {
 // POST   /api/opale/connect  start it if needed and (re)enable the link
 // DELETE /api/opale/connect  stop giving the agent access to the vault
 // POST   /api/opale/open     bring the Opale window up
-function setOpaleConnected(userId, connected) {
+// POST   /api/opale/readonly { readOnly } reading tools only
+function setOpale(userId, patch) {
   const users = loadUsers();
   const user = users.find((entry) => entry.id === userId);
   if (!user) throw Object.assign(new Error('Utilisateur introuvable.'), { status: 404 });
-  user.opale = connected ? { connected: true, connectedAt: new Date().toISOString() } : { connected: false };
+  user.opale = { ...user.opale, ...patch };
   saveUsers(users);
+  return user;
 }
-const opaleReply = (user, status, extra = {}) => ({ ...status, connected: opaleLinked(user), ...extra });
+async function opaleReply(user) {
+  const status = await opale.status(APP_DIR), readOnly = opaleReadOnly(user);
+  // The tools are a detail of the card: never worth an error.
+  const inst = status.running ? opale.instance() : null;
+  const tools = inst ? opale.offered(await opale.tools(inst).catch(() => []), readOnly).map((tool) => tool.name) : [];
+  return { ...status, connected: opaleLinked(user), readOnly, tools };
+}
 app.get('/api/opale/status', async (req, res) => {
   try {
-    const status = await opale.status(APP_DIR);
+    const status = await opaleReply(req.user);
     // Linked by default: let the running Opale show who is there.
     if (status.running && opaleLinked(req.user)) opale.greet().catch(() => {});
-    res.json(opaleReply(req.user, status));
+    res.json(status);
   } catch (error) { res.status(500).json({ error: error.message || String(error) }); }
 });
 app.post('/api/opale/connect', async (req, res) => {
   try {
     const inst = await opale.launch(APP_DIR);
-    const greeting = await opale.hello(inst);
-    const tools = await opale.tools(inst);
-    setOpaleConnected(req.user.id, true);
-    res.json({ ...(await opale.status(APP_DIR)), connected: true, vault: greeting.vault || inst.vault, tools: tools.map((tool) => tool.name) });
+    await opale.hello(inst);
+    await opale.tools(inst);
+    res.json(await opaleReply(setOpale(req.user.id, { connected: true, connectedAt: new Date().toISOString() })));
   } catch (error) {
     res.status(error.status || 502).json({ error: error.message || String(error) });
   }
 });
 app.delete('/api/opale/connect', async (req, res) => {
   try {
-    setOpaleConnected(req.user.id, false);
+    const user = setOpale(req.user.id, { connected: false });
     const inst = await opale.running();
     if (inst) await opale.bye(inst);
-    res.json({ ...(await opale.status(APP_DIR)), connected: false });
+    res.json(await opaleReply(user));
+  } catch (error) { res.status(error.status || 500).json({ error: error.message || String(error) }); }
+});
+app.post('/api/opale/readonly', async (req, res) => {
+  try {
+    if (typeof req.body?.readOnly !== 'boolean') return res.status(400).json({ error: 'readOnly booléen requis.' });
+    res.json(await opaleReply(setOpale(req.user.id, { readOnly: req.body.readOnly })));
   } catch (error) { res.status(error.status || 500).json({ error: error.message || String(error) }); }
 });
 app.post('/api/opale/open', async (req, res) => {
-  try { await opale.show(APP_DIR); res.json(opaleReply(req.user, await opale.status(APP_DIR))); }
+  try { await opale.show(APP_DIR); res.json(await opaleReply(req.user)); }
   catch (error) { res.status(error.status || 502).json({ error: error.message || String(error) }); }
 });

@@ -10,7 +10,9 @@ mod skills;
 mod web;
 mod workspace;
 mod vm;
+mod image;
 mod laboratory;
+mod lsp;
 mod mac_build;
 
 pub use hooks::{HookAction, HookEvent, HookInvocation, HookRegistry};
@@ -26,6 +28,7 @@ pub struct ExtensionRuntime {
     pub mcp: Arc<McpRegistry>,
     pub skills: Arc<SkillRegistry>,
     pub hooks: Arc<HookRegistry>,
+    user_root: Option<std::path::PathBuf>,
 }
 
 impl ExtensionRuntime {
@@ -37,6 +40,7 @@ impl ExtensionRuntime {
             mcp: Arc::new(McpRegistry::load(workspace, user_root)?),
             skills: Arc::new(SkillRegistry::load(workspace, user_root)?),
             hooks: Arc::new(HookRegistry::load(workspace, user_root)?),
+            user_root: user_root.map(std::path::Path::to_path_buf),
         })
     }
 
@@ -56,6 +60,8 @@ impl ExtensionRuntime {
         if let Some(tool) = computer::ComputerTool::from_env()? {
             runtime.register(tool)?;
         }
+        if let Some(tool) = image::ImageTool::from_env()? { runtime.register(tool)?; }
+        runtime.register(lsp::LspTool::new(self.user_root.as_deref()))?;
         web::register_web_tools(runtime)?;
         Ok(())
     }

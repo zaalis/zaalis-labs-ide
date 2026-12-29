@@ -65,6 +65,7 @@
         const sorted = [...processes].sort((a, b) => (b.running - a.running) || String(b.process_id).localeCompare(String(a.process_id)));
         for (const item of sorted.slice(0, 30)) {
             const row = el('div', `ws-process-row ${item.running ? 'is-running' : 'is-finished'}`);
+            row.setAttribute('data-process', String(item.process_id));
             const dot = el('span', 'ws-process-dot'); dot.setAttribute('aria-hidden', 'true');
             const body = el('div', 'ws-process-body');
             const name = item.label || String(item.command || '').split(/\s+/).slice(0, 3).join(' ') || item.process_id;
@@ -87,8 +88,8 @@
         }
         pane.append(section);
     }
-    function render(pane, agents, { el, text, stop, processes = [], kill }) {
-        const expanded = new Set([...pane.querySelectorAll('details')].filter(item => item.open).map(item => item.getAttribute('data-agent-key')));
+    function render(pane, agents, { el, text, stop, processes = [], kill, open = [] }) {
+        const expanded = new Set([...open, ...pane.querySelectorAll('details')].filter(item => item.open).map(item => item.getAttribute('data-agent-key')));
         pane.replaceChildren();
         const grouped = groups(agents);
         if (processes.length) renderProcesses(pane, processes, { el, text, kill });

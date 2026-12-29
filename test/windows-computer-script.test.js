@@ -31,6 +31,14 @@ foreach ($t in $tokens) { if (@('QuestionQuestion','QuestionQuestionEquals','Que
   }
 });
 
+test('only the user\u2019s own Escape stops the work, and the pointer stays out of captures', () => {
+  // 0x10 is LLKHF_INJECTED: what the assistant types must reach the application.
+  assert.match(OVERLAY_SCRIPT, /== 0x1B && \(Marshal\.ReadInt32\(data, 8\) & 0x10\) == 0/);
+  assert.equal(OVERLAY_SCRIPT.match(/::HideFromCapture\(/g).length, 3);
+  // Passed on the command line: Windows allows 32 767 characters.
+  assert.ok(OVERLAY_SCRIPT.length < 31000);
+});
+
 test('the C# of both scripts compiles', { skip }, async () => {
   // System.Drawing exists on Windows only: elsewhere its shape is enough.
   const drawing = process.platform === 'win32' ? '' : `namespace System.Drawing { public struct Color { public byte R, G, B; }

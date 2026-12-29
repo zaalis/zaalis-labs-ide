@@ -22,6 +22,21 @@ const joined = (parts, key) => parts.map((p) => p.choices[0].delta[key] || '').j
 test.afterEach(() => { delete process.env.FAKE_AUTH; delete process.env.FAKE_STATE; delete process.env.FAKE_ARGS_FILE; delete process.env.FAKE_PID_FILE; });
 test.after(() => claudeCode.killAll());
 
+test('compact signatures preserve requirements and leave complex schemas verbatim', () => {
+  const parameters = {
+    type: 'object', additionalProperties: false, required: ['path'],
+    properties: { path: { type: 'string' }, limit: { type: 'integer', minimum: 1 }, paths: { type: 'array', items: { type: 'string' } } },
+  };
+  const complex = { ...parameters, oneOf: [{ required: ['paths'] }, { required: ['path'] }] };
+  const tools = [{ name: 'read', description: 'Lire', parameters }, { name: 'mcp', description: 'MCP', parameters: complex }];
+  const before = JSON.stringify(tools);
+  const prompt = claudeCode.buildPrompt({ tools });
+  assert.ok(prompt.includes('"signature":"{path:string,limit?:integer>=1,paths?:string[]}"'));
+  assert.ok(prompt.includes(JSON.stringify(tools[1])));
+  assert.equal(JSON.stringify(tools), before);
+  assert.equal(claudeCode.buildPrompt({ tools }), prompt);
+});
+
 test('the prompt carries the system text, the tools and the tool results by name', () => {
   const prompt = claudeCode.buildPrompt({
     messages: [
@@ -108,10 +123,13 @@ test('an answer streams as OpenAI chunks, with the real arguments and no API key
   assert.equal(joined(parts, 'reasoning_content'), 'je réfléchis');
   const last = parts[parts.length - 1];
   assert.equal(last.choices[0].finish_reason, 'stop');
-  assert.deepEqual(last.usage, { prompt_tokens: 9, completion_tokens: 3, total_tokens: 12 });
+  assert.deepEqual(last.usage, { prompt_tokens: 9, completion_tokens: 3, total_tokens: 12, prompt_tokens_details: { cached_tokens: 2 } });
   const seen = JSON.parse(fs.readFileSync(process.env.FAKE_ARGS_FILE, 'utf8'));
   assert.ok(seen.args.includes('--tools') && seen.args[seen.args.indexOf('--tools') + 1] === '');
   assert.equal(seen.args[seen.args.indexOf('--model') + 1], 'claude-sonnet-5-5');
+  await drain({ ...body('Dis bonjour'), model: 'claude-opus-4-6' });
+  const opus = JSON.parse(fs.readFileSync(process.env.FAKE_ARGS_FILE, 'utf8'));
+  assert.equal(opus.args[opus.args.indexOf('--model') + 1], 'claude-opus-4-6[1m]');
   assert.ok(seen.args.includes('--no-session-persistence'));
   assert.equal(seen.env.key, null);
   assert.match(seen.prompt, /Tu es zaalis\./);
@@ -131,15 +149,75 @@ test('a tool call split across the stream becomes a tool_calls chunk', async () 
   assert.equal(whole.choices[0].finish_reason, 'tool_calls');
 });
 
+test('each round is a block, unchanged in the next request, and the marker follows the last one', () => {
+  const tools = ['read', 'tool_describe', 'tree'].map((name) => ({ function: { name, parameters: { type: 'object' } } }));
+  const call = (id, name, args) => ({ role: 'assistant', content: 'je regarde', tool_calls: [{ id, function: { name, arguments: JSON.stringify(args) } }] });
+  const messages = [{ role: 'system', content: 'Consigne' }, { role: 'user', content: 'lis' }];
+  const steps = [
+    [call('1', 'read', { path: 'a' }), { role: 'tool', tool_call_id: '1', content: 'contenu' }],
+    // The described schema enters the conversation: the list must not change.
+    [call('2', 'tool_describe', { name: 'tree' }), { role: 'tool', tool_call_id: '2', content: '[T4] {"status":"ok","result":{"name":"tree"}}' }],
+    [{ role: 'assistant', content: 'fini' }, { role: 'user', content: 'suite' }],
+  ];
+  let before = claudeCode.promptParts({ messages, tools: tools.slice(0, 2) });
+  for (const step of steps) {
+    messages.push(...step);
+    const seen = messages.some((m) => m.tool_calls?.[0].function.name === 'tool_describe');
+    const after = claudeCode.promptParts({ messages, tools: seen ? tools : tools.slice(0, 2) });
+    assert.equal(after.system, before.system);
+    assert.deepEqual(after.rounds.slice(0, -1), before.rounds);
+    before = after;
+  }
+  const content = claudeCode.promptContent(before, '1h');
+  assert.deepEqual(content.flatMap((part, i) => (part.cache_control ? [i] : [])), [content.length - 2]);
+  const sent = content.map((part) => part.text).join('');
+  assert.ok(sent.startsWith(before.rounds.join('') + before.tail));
+  assert.match(sent, /pas le projet : ignore-le/);
+  // A failed description gives no schema: the tool must stay listed.
+  const failed = claudeCode.promptParts({ tools, messages: [call('3', 'tool_describe', { name: 'tree' }), { role: 'tool', tool_call_id: '3', content: '{"status":"error"}' }] });
+  assert.match(failed.system, /"name":"tree"/);
+});
+
+test('one request is one model call, even when the model uses its native tool syntax', async () => {
+  process.env.FAKE_ARGS_FILE = path.join(tmp(), 'args.json');
+  const parts = await drain(body('NATIVE-TOOL', { tools: [{ function: { name: 'read', parameters: { type: 'object' } } }] }));
+  const calls = parts.flatMap((p) => p.choices[0].delta.tool_calls || []);
+  assert.deepEqual(calls.map((c) => [c.function.name, c.function.arguments]), [['read', '{"path":"a.txt"}']]);
+  assert.equal(parts.at(-1).choices[0].finish_reason, 'tool_calls');
+  const { args } = JSON.parse(fs.readFileSync(process.env.FAKE_ARGS_FILE, 'utf8'));
+  assert.equal(args[args.indexOf('--max-turns') + 1], '1');
+  assert.ok(args.includes('--strict-mcp-config'));
+  assert.ok(!fs.existsSync(args[args.indexOf('--system-prompt-file') + 1]), 'the instructions file is removed');
+  const cut = await drain(body('NATIVE-TOOL-CUT'));
+  assert.equal(cut.flatMap((p) => p.choices[0].delta.tool_calls || []).length, 0);
+  assert.equal(cut.at(-1).choices[0].finish_reason, 'length');
+});
+
+test('the cache marker follows the duration Claude Code uses, or is left out', async () => {
+  process.env.FAKE_ARGS_FILE = path.join(tmp(), 'args.json');
+  const marker = () => JSON.parse(fs.readFileSync(process.env.FAKE_ARGS_FILE, 'utf8')).content.map((part) => part.cache_control?.ttl).filter(Boolean);
+  try {
+    for (const [ttl, expected] of [['1h', ['1h']], ['5m', ['5m']], ['1h', ['1h']], ['none', []]]) {
+      process.env.FAKE_TTL = ttl;
+      const parts = await drain(body('Dis bonjour'));
+      assert.equal(parts.filter((p) => p.choices[0].delta.role).length, 1, 'a single opening chunk');
+      assert.match(joined(parts, 'content'), /^Bonjour/);
+      assert.deepEqual(marker(), expected);
+    }
+  } finally { delete process.env.FAKE_TTL; }
+});
+
 test('versions that only send the whole message still answer', async () => {
   assert.equal(joined(await drain(body('WHOLE-ONLY')), 'content'), 'Réponse entière');
 });
 
 test('errors, sign-out and bad input are reported before or instead of an answer', async () => {
   await assert.rejects(() => drain(body('FAIL-CREDIT')), (error) => error.code === 'no_credit' && error.status === 402);
+  // The core recognises these words and shortens the conversation.
+  await assert.rejects(() => drain(body('FAIL-LONG')), (error) => error.status === 400 && /prompt is too long/.test(error.message));
   await assert.rejects(() => drain(body('FAIL-LIMIT')), (error) => error.code === 'rate_limited');
   await assert.rejects(() => drain({ ...body('x'), model: '--evil' }), (error) => error.code === 'bad_model');
-  await assert.rejects(() => drain(body('x'.repeat(3.2 * 1024 * 1024))), (error) => error.code === 'too_long');
+  await assert.rejects(() => drain(body('x'.repeat(16.2 * 1024 * 1024))), (error) => error.code === 'too_long');
   process.env.FAKE_AUTH = 'out';
   await claudeCode.status({ force: true });
   await assert.rejects(() => drain(body('x')), (error) => error.code === 'not_logged_in');

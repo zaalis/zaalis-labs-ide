@@ -75,7 +75,18 @@ function run(file, args, options = {}) {
 // Finding Blender
 // ---------------------------------------------------------------------------
 // The version a blender executable reports, asked once per file on disk.
+// Starting Blender for that takes several seconds: the answer is kept from one
+// launch of the IDE to the next.
 const reportedVersions = new Map();
+let versionsFile = '';
+function rememberVersionsIn(file) {
+  versionsFile = file || '';
+  try {
+    for (const [exe, entry] of Object.entries(JSON.parse(fs.readFileSync(versionsFile, 'utf8')))) {
+      if (entry && typeof entry.stamp === 'string' && Array.isArray(entry.version)) reportedVersions.set(exe, { stamp: entry.stamp, version: entry.version });
+    }
+  } catch { /* first start */ }
+}
 async function reportedVersion(exe) {
   let stamp = '';
   try { const stat = fs.statSync(exe); stamp = `${stat.mtimeMs}:${stat.size}`; } catch { return null; }
@@ -84,6 +95,9 @@ async function reportedVersion(exe) {
   let version = null;
   try { version = parseVersion(/Blender\s+(\S+)/.exec(await run(exe, ['--version'], { timeout: 20_000 }))?.[1]); } catch { /* unavailable: the previous state is kept */ }
   reportedVersions.set(exe, { stamp, version });
+  if (versionsFile && version) {
+    try { fs.writeFileSync(versionsFile, JSON.stringify(Object.fromEntries([...reportedVersions].filter(([, entry]) => entry.version)))); } catch { /* read-only folder: asked again next time */ }
+  }
   return version;
 }
 
@@ -631,4 +645,4 @@ function skill(current, readOnly = false) {
   return { name: SERVER_ID, description: description.slice(0, 236), instructions: lines.join('\n') };
 }
 
-module.exports = { otherPlaces, SERVER_ID, ADDON, MIN_VERSION, TOOLS, READ_TOOLS, validateInput, create, send, installations, addonOnDisk, profileDir, compareVersions, parseVersion, skill, IMAGE_FILE };
+module.exports = { otherPlaces, SERVER_ID, ADDON, MIN_VERSION, TOOLS, READ_TOOLS, validateInput, create, send, installations, rememberVersionsIn, addonOnDisk, profileDir, compareVersions, parseVersion, skill, IMAGE_FILE };

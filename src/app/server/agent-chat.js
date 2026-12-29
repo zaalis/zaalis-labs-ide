@@ -6,21 +6,21 @@
 const path = require('path');
 const crypto = require('crypto');
 const modelCatalog = require('../../accounts/model-catalog');
-const accountSubscriptions = require('../../accounts/account-subscriptions');
 const workspaceContext = require('../../agent/workspace-context');
 const { bindingCapabilities } = require('../../accounts/model-capabilities');
 
-const { DATA_DIR, app, errorJournal } = require('./environment');
+const { DATA_DIR, PORT, app, errorJournal } = require('./environment');
+const science = require('../../hre/session');
 const { userApiKeys } = require('./accounts');
 const {
   automationManager, commandsStore, computerRuns, continuation, conversationEvents, conversationStore, fileCheckpoints,
   generalMemory, githubIntegration, rustAgentBridge, skillsStore, terminalManager, workspaceTokens,
 } = require('./services');
 const { sharedConfigForUser } = require('./shared-config');
-const { withAccountToken } = require('./account-sessions');
 const { compatEndpointsFor, providerBinding } = require('./providers');
 const { extraDirsPrompt } = require('./skills-routes');
 const { agentMcpServersFor, resolveMcpPrompt } = require('./mcp-routes');
+const { generateGrokImage, isGrokImageRequest } = require('./image-generation');
 const gguf = require('./gguf-engine'); // read live: the port is chosen at each start
 const { browserToolConfig, mirrorWebTools, stableComputerConfig, stableWorkspaceConfig } = require('./agent-tools');
 const { capabilitiesForUser, validEffort } = require('./rust-core-routes');
@@ -85,6 +85,7 @@ async function rustAgentHttp(req, res, next) {
   let workspaceEntry = null;
   let workspaceRun = null;
   let conversationLock;
+  let laboratory;
   /** @type {any} */ let recordedTurn;
   req.once('aborted', () => controller.abort());
   res.once('close', () => { if (!res.writableEnded) controller.abort(); });
@@ -96,6 +97,8 @@ async function rustAgentHttp(req, res, next) {
         projectPath: body.root || body.projectRoot, model: body.model, submodel: body.submodel });
       conversationLock = continuation.key(req.user.id, kind, body.conversationId);
       if (!req.messengerContinuation) {
+        // Just stopped, then sent again: the previous turn needs a moment to end.
+        for (let waited = 0; waited < 4000 && continuation.active.has(conversationLock) && !controller.signal.aborted; waited += 100) await new Promise((resolve) => { setTimeout(resolve, 100); });
         if (continuation.active.has(conversationLock)) { conversationLock = null; throw Object.assign(Error('Cette conversation travaille déjà dans une messagerie ou dans l’IDE.'), { status: 409 }); }
         continuation.active.add(conversationLock);
       }
@@ -117,11 +120,17 @@ async function rustAgentHttp(req, res, next) {
     const computerConfig = stableComputerConfig(req);
     const model = String(body.model || '');
     let message = String(body.message || '');
-    const skillCommand = /^\/(revers|skill|pentest)(?:\s+([\s\S]*))?$/.exec(message.trim());
+    const hre = /^\/hre(?:\s+([\s\S]*))?$/i.exec(message.trim());
+    if (hre) {
+      message = hre[1] || 'Vérifie l’ionisation de H avec atom et radial et compare les résultats aux références NIST.';
+      body.systemPrompt = [science.qeComparison(message) ? science.qePrompt : science.prompt(Array.isArray(body.team)), body.systemPrompt].filter(Boolean).join('\n\n');
+    }
+    const qeStudy = hre && science.qeComparison(message);
+    const skillCommand = !hre && /^\/(revers|skill|pentest)(?:\s+([\s\S]*))?$/.exec(message.trim());
     // `/name args`: a custom command (Markdown file) or an MCP prompt
     // (`/mcp__server__prompt`) becomes the prompt it stands for, the same way
     // in the IDE, the editor and the terminal.
-    const slash = !skillCommand && /^\/([A-Za-z0-9][A-Za-z0-9_.:-]{0,127})(?:\s+([\s\S]*))?$/.exec(message.trim());
+    const slash = !hre && !skillCommand && /^\/([A-Za-z0-9][A-Za-z0-9_.:-]{0,127})(?:\s+([\s\S]*))?$/.exec(message.trim());
     if (slash) {
       const mcpPrompt = /^mcp__([a-z0-9._-]+)__(.+)$/i.exec(slash[1]);
       if (mcpPrompt) {
@@ -196,7 +205,8 @@ async function rustAgentHttp(req, res, next) {
       recordedTurn = /** @type {any} */ ({ user: req.user.id, id: conversation.id, kind, body, turnId: crypto.randomUUID() });
       conversationStore.beginTurn(req.user.id, conversation.id, kind, body, recordedTurn.turnId);
     }
-    const remembered = generalMemory.recall(req.user.id, root, message);
+    const knownMemories = rustAgentBridge.knownMemories(hre ? undefined : body.sessionId);
+    const remembered = generalMemory.recall(req.user.id, root, message, knownMemories);
     // A restore point before the agent touches anything (/rewind). It never
     // delays a turn by more than a few seconds.
     const checkpoint = await Promise.race([
@@ -208,6 +218,15 @@ async function rustAgentHttp(req, res, next) {
     const finalReport = body.language === 'en'
       ? 'FINAL REPORT (mandatory): always end your final answer with a short section titled "**Mini report**": 2 to 5 bullets saying what you did (files created or changed, commands run, results, checks performed) and what is left or not verified. When you only answered a question without acting, one line is enough. Never invent an action you did not take.'
       : 'RAPPORT FINAL (obligatoire) : termine toujours ta réponse finale par une courte section intitulée « **Mini rapport** » : 2 à 5 puces qui disent ce que tu as fait (fichiers créés ou modifiés, commandes lancées, résultats, vérifications) et ce qui reste à faire ou n’a pas été vérifié. Si tu as seulement répondu à une question sans agir, une ligne suffit. N’invente jamais une action que tu n’as pas faite.';
+    const servers = await agentMcpServersFor(req.user);
+    if (hre) {
+      laboratory = science.open({ user: req.user.id, root, port: PORT, dataDir: DATA_DIR,
+        pdf: /^pdf\s+"([^"]+)"/i.exec(message)?.[1], signal: controller.signal,
+        emit: event => {
+          if (recordedTurn) conversationEvents.append(recordedTurn.user, kind, conversation.id, recordedTurn.turnId, event);
+          emit(event);
+        } });
+    }
     const result = /** @type {any} */ (await rustAgentBridge.run({
       userId: req.user.id,
       keys: userApiKeys(req.user),
@@ -215,18 +234,24 @@ async function rustAgentHttp(req, res, next) {
       model: lead.provider,
       submodel: lead.model,
       modelCapabilities: modelFacts && bindingCapabilities(modelFacts),
-      message: remembered ? `${remembered}\n\nDEMANDE ACTUELLE :\n${message}` : message,
+      message: qeStudy ? (team?.length >= 2
+        ? 'Quantum ESPRESSO H2. Execute only the MCP qe job specified in your role. Follow the assigned cutoff even if a colleague already returned an energy. No file or web access.'
+        : 'Use mcp server hre tool qe twice with distance_pm=74, cell_bohr=20, cutoff_ry=50 and then cutoff_ry=60. No file or web access.')
+        : remembered ? `${remembered}\n\nDEMANDE ACTUELLE :\n${message}` : message,
+      request: message,
+      knownMemories,
       systemPrompt: [body.systemPrompt, body.rolePrompt, extraDirsPrompt(body), `ÉTAT DE L'IDE : dossier des outils = ${root}. ${workspaceRun?.projectRoot ? 'Projet actif = ' + workspaceRun.projectRoot : 'Aucun projet sélectionné. Ce dossier est un espace de chat sans projet, pas le dossier d’installation de Zaalis.'} ${workspaceRun ? 'Utilise workspace list pour connaître les projets récents et le terminal avant de conclure qu’un projet est introuvable. Pour ouvrir un projet dans l’IDE et le terminal, utilise workspace open.' : ''}`,
-        workspaceRun ? 'MÉMOIRE ET SKILLS AUTOMATIQUES : quand l’utilisateur exprime une préférence durable ou une convention, ou que tu établis un fait stable utile plus tard (commande de build, piège, configuration), enregistre-le sans demander avec workspace memory save (titre court, tags), après une recherche memory search pour éviter les doublons ; jamais de secret ni de donnée personnelle sensible. Après une tâche réussie de plusieurs étapes que l’utilisateur pourrait redemander, propose une procédure réutilisable avec workspace skills propose (name, description, instructions : étapes vérifiées, pièges, vérifications) ; consulte skills list pour ne pas créer de doublon.' : '', finalReport].filter(Boolean).join('\n\n'),
+        workspaceRun ? 'MÉMOIRE ET SKILLS AUTOMATIQUES : quand l’utilisateur exprime une préférence durable ou une convention, ou que tu établis un fait stable utile plus tard (commande de build, piège, configuration), enregistre-le sans demander avec workspace memory save (titre court, tags), après une recherche memory search pour éviter les doublons ; jamais de secret ni de donnée personnelle sensible. MÉMOIRE DES ERREURS, commune à tout l’IDE : devant une erreur qui résiste ou que tu ne comprends pas, cherche d’abord son message avec workspace memory search (réponse : solvedErrors) ; quand tu as enfin corrigé une erreur qui t’a demandé plusieurs essais ou beaucoup de temps, enregistre-la sans demander avec workspace memory save et input {action:"save", kind:"lesson", error: message exact, cause: cause réelle, solution: ce qui l’a corrigée et comment le vérifier, files}. Après une tâche réussie de plusieurs étapes que l’utilisateur pourrait redemander, propose une procédure réutilisable avec workspace skills propose (name, description, instructions : étapes vérifiées, pièges, vérifications) ; consulte skills list pour ne pas créer de doublon.' : '', finalReport].filter(Boolean).join('\n\n'),
       permissionMode: githubReadOnly ? 'read-only' : body.permissionMode || 'supervised',
       language: body.language || 'fr',
       reasoningLevel: validEffort(modelFacts, body.reasoningLevel),
       images: Array.isArray(body.images) ? body.images : [],
       history: Array.isArray(body.history) ? body.history : [],
-      team,
-      sessionId: body.sessionId,
+      team: hre && team ? science.scienceTeam(team, message) : team,
+      isolatedTurn: !!hre,
+      sessionId: hre ? undefined : body.sessionId,
       conversationId: body.conversationId,
-      mcpServers: await agentMcpServersFor(req.user),
+      mcpServers: laboratory ? [laboratory.server, ...servers.filter(s => s.id !== 'hre')] : servers,
       runtimeConfig: {
         githubReadOnly,
         // git push / gh in the agent's shell use the connected account, like
@@ -251,6 +276,33 @@ async function rustAgentHttp(req, res, next) {
       }
       emit(event);
     })));
+    if (laboratory) {
+      result.hre = laboratory.receipts;
+      const verified = laboratory.receipts.flatMap(r => Object.entries(r.checks || {}).map(([key, c]) =>
+        '- ' + r.name + ' · ' + key + ' = ' + c.value + ' ' + c.unit + ' · Δ NIST ' + c.error_ppm.toFixed(2) + ' ppm · ' + r.id));
+      const en = body.language === 'en';
+      for (const {qe, id} of laboratory.receipts) {
+        if (qe) verified.push('- H₂ · ' + qe.distance + ' pm · ' + qe.cell + ' bohr · ' + qe.cutoff + ' Ry → E = ' + qe.energy + ' Ry · ' + id);
+      }
+      const missing = ['atom', 'radial'].filter(name => new RegExp('\\b' + name + '\\b', 'i').test(message) && !laboratory.receipts.some(r => r.name === name));
+      if (missing.length) {
+        const warning = (en ? 'No calculation recorded for ' : 'Aucun calcul enregistré pour ') + missing.join(', ');
+        emit({ type: 'hre_preview', id: crypto.randomUUID(), name: 'HRE', phase: 'error', error: warning });
+        verified.push('- ' + warning);
+      }
+      const note = verified.length ? [(en ? '**HRE tool results**' : '**Résultats des outils HRE**'), ...verified].join('\n')
+        : !laboratory.receipts.length ? (en ? 'HRE · No new result recorded.' : 'HRE · Aucun nouveau résultat enregistré.') : '';
+      if (note) {
+        const comparison = science.comparison(laboratory.receipts, en, message);
+        result.hreSummary = [comparison, note].filter(Boolean).join('\n\n');
+        if (comparison) {
+          result.hreInterpretation = result.response;
+          result.response = result.hreSummary;
+        } else {
+          result.response = [note, result.response && (en ? '**Model interpretation · unverified**' : '**Interprétation du modèle · à vérifier**'), result.response].filter(Boolean).join('\n\n');
+        }
+      }
+    }
     if (recordedTurn) {
       conversationStore.finishTurn(req.user.id, conversation.id, kind, body, result, result.error || null);
       recordedTurn.finished = true;
@@ -276,6 +328,7 @@ async function rustAgentHttp(req, res, next) {
     }
     return res.status(error.status || 500).json({ error: error.message || String(error) });
   } finally {
+    laboratory?.close();
     if (conversationLock && !req.messengerContinuation) continuation.active.delete(conversationLock);
     if (workspaceEntry && workspaceRun) for (const [id, context] of workspaceEntry.agents) if (context === workspaceRun || context.run === workspaceRun) workspaceEntry.agents.delete(id);
     if (computerToken && computerRuns.get(computerToken)?.session === computerSession) computerRuns.delete(computerToken);
@@ -287,62 +340,6 @@ async function rustAgentHttp(req, res, next) {
 
 app.post('/api/agent-chat', rustAgentHttp);
 app.post('/api/rust-agent-team', rustAgentHttp);
-
-// xAI image models (grok-imagine-image, grok-imagine-image-2.0, grok-2-image…)
-// only exist on /images/generations: the chat endpoints reject them outright.
-function isGrokImageRequest(model, submodel) {
-  const provider = String(model || '');
-  if (provider !== 'grok' && provider !== 'compat:xai-sub') return false;
-  return /grok-imagine-image|grok-[\w.]*-image(?:$|[-.])/i.test(String(submodel || ''));
-}
-
-async function generateGrokImage(user, body) {
-  // The composer appends chat-only hints (/fast, /deep) that mean nothing to an image model.
-  const prompt = String(body.message || '').replace(/\n+\[STYLE\][^\n]*/g, '').trim();
-  const payload = JSON.stringify({ prompt, model: String(body.submodel), n: 1, response_format: 'b64_json' });
-  const call = async (url, headers) => {
-    const answer = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json', ...headers }, body: payload, signal: AbortSignal.timeout(180000) });
-    const raw = await answer.text().catch(() => '');
-    if (!answer.ok) throw Object.assign(new Error(accountSubscriptions.xaiDetail(raw) || `xAI : HTTP ${answer.status}`), { status: answer.status });
-    try { return JSON.parse(raw); } catch { throw Object.assign(new Error('Réponse image xAI invalide.'), { status: 502 }); }
-  };
-  let data;
-  if (body.model === 'grok') {
-    const key = userApiKeys(user).grok;
-    if (!key) throw Object.assign(new Error('[Grok] Aucune clé API xAI configurée (Paramètres › Clés API).'), { status: 400 });
-    data = await call(`${accountSubscriptions.XAI_API}/images/generations`, { Authorization: `Bearer ${key}` });
-  } else {
-    data = await withAccountToken(user.id, 'xai', async (token) => {
-      try {
-        return await call(`${accountSubscriptions.XAI_API}/images/generations`, { Authorization: `Bearer ${token}` });
-      } catch (error) {
-        // Some subscription tokens are only honoured by the CLI proxy.
-        if (![400, 401, 403, 404].includes(error.status)) throw error;
-        try {
-          return await call(`${accountSubscriptions.XAI_PROXY}/images/generations`, {
-            Authorization: `Bearer ${token}`, 'X-XAI-Token-Auth': 'xai-grok-cli', 'x-grok-model-override': String(body.submodel),
-          });
-        } catch (proxyError) {
-          if (proxyError.status === 401) throw proxyError;
-          throw error;
-        }
-      }
-    });
-  }
-  const item = data && Array.isArray(data.data) ? data.data[0] : null;
-  let b64 = item && item.b64_json;
-  let mime = 'image/png';
-  if (!b64 && item && item.url) {
-    const image = await fetch(item.url, { signal: AbortSignal.timeout(60000) });
-    if (!image.ok) throw Object.assign(new Error(`Téléchargement de l'image impossible (HTTP ${image.status}).`), { status: 502 });
-    mime = (image.headers.get('content-type') || mime).split(';')[0];
-    b64 = Buffer.from(await image.arrayBuffer()).toString('base64');
-  }
-  if (!b64) throw Object.assign(new Error("Aucune image n'a été générée par l'API xAI."), { status: 502 });
-  if (/^\/9j\//.test(b64)) mime = 'image/jpeg';
-  const title = prompt.replace(/[[\]()\r\n]+/g, ' ').trim().slice(0, 120);
-  return `![${title}](data:${mime};base64,${b64})`;
-}
 
 // POST /api/chat  { model, submodel, message, systemPrompt, config, reasoningLevel, images }
 // images: [{ mime, data(base64) }]  — sent to vision-capable models only.

@@ -18,10 +18,11 @@ const { workspaceServiceAction } = require('../../services/workspace-services');
 const { DATA_DIR, app, errorJournal } = require('./environment');
 const { safeEqual, userApiKeys } = require('./accounts');
 const {
-  COMPUTER_STOP_SECRET, automationManager, computerRuns, conversationStore, generalMemory, githubIntegration, laboratory, macBuilds,
+  COMPUTER_STOP_SECRET, automationManager, computerRuns, conversationStore, correctionMemory, generalMemory, githubIntegration, laboratory, macBuilds,
   mcpOAuth, pentestStore, pentestTools, skillsStore, taskService, terminalManager, vmManager, workspaceTokens,
 } = require('./services');
 const { sharedConfigForUser } = require('./shared-config');
+const { imageToolAction } = require('./image-generation');
 const { BROWSER_TOOL_TOKEN, backgroundWebSearch, browserHost, openInExternalBrowser } = require('./web-tools');
 const { chatgptProxyUser, chatgptSession, rememberXaiRateLimits, withAccountToken, withChatgptToken } = require('./account-sessions');
 const {
@@ -29,6 +30,13 @@ const {
   vertexCredentials,
 } = require('./providers');
 const { DCC_TOKENS, dccServers } = require('./connectors');
+
+app.post('/api/internal/hre-mcp', async (req, res) => {
+  const token = /^Bearer ([a-f0-9]{64})$/i.exec(req.headers.authorization || '')?.[1];
+  const reply = token && !req.isTunnel && await require('../../hre/session').rpc(token, req.body);
+  if (!reply) return res.sendStatus(401);
+  res.json(reply);
+});
 
 // Private loopback bridge used only by the Rust `computer` tool. Tokens are
 // random, per-run, memory-only, and never enter MCP or persisted config.
@@ -51,7 +59,7 @@ app.post('/api/internal/rust-workspace', async (req, res) => {
   const context = entry?.agents.get(String(req.body?.agent_id || ''));
   if (!context) return res.status(401).json({ error: 'Contexte workspace invalide.' });
   try {
-    const serviceResult = await workspaceServiceAction(context, req.body, { memory: generalMemory, conversations: conversationStore, tasks: taskService, skills: skillsStore, pentest: { tools: pentestTools, store: pentestStore }, githubToken: githubIntegration.token(context.user.id) || undefined });
+    const serviceResult = await workspaceServiceAction(context, req.body, { memory: generalMemory, corrections: correctionMemory, conversations: conversationStore, tasks: taskService, skills: skillsStore, pentest: { tools: pentestTools, store: pentestStore }, githubToken: githubIntegration.token(context.user.id) || undefined });
     if (serviceResult) return res.json(serviceResult);
     if (req.body.action === 'github') return res.json(await githubIntegration.action(context.user.id, context.root, req.body.input || {}));
     if (req.body.action === 'create_artifact') {
@@ -98,6 +106,16 @@ app.post('/api/internal/rust-mac-build', async (req, res) => {
   if (!context) return res.status(401).json({ error: 'Contexte Mac invalide.' });
   try { res.json(await agentAction(macBuilds.user(context.user.id), context.run?.projectRoot || context.projectRoot, req.body || {})); }
   catch (error) { const { message, fix } = describe(error); res.status(400).json({ error: [message, fix].filter(Boolean).join(' ') }); }
+});
+
+// The `image_generate` tool: a picture from the user's xAI account or key.
+app.post('/api/internal/rust-image', async (req, res) => {
+  const raw = String(req.headers.authorization || '').replace(/^Bearer\s+/i, '');
+  const entry = [...workspaceTokens.values()].find(item => safeEqual(raw, item.token));
+  const context = entry?.agents.get(String(req.body?.agent_id || ''));
+  if (!context) return res.status(401).json({ error: 'Contexte image invalide.' });
+  try { res.json(await imageToolAction(context.user, req.body || {})); }
+  catch (error) { res.status(400).json({ error: error.message }); }
 });
 
 // The MCP servers of Blender, Maya and Houdini, served by this process for the
@@ -260,6 +278,7 @@ app.post('/api/internal/vertex/v1/chat/completions', async (req, res) => {
 // Private loopback adapter for the Claude subscription (beta channel): the Rust
 // core speaks chat-completions; the official Claude Code program answers.
 claudeCode.configure({ file: path.join(DATA_DIR, 'claude-code-state.json') });
+antigravity.configure({ file: path.join(DATA_DIR, 'antigravity-state.json') });
 async function claudeFallbackResponse(user, body, res, signal, error, sourceId = 'claude-code') {
   const source = FALLBACK_SOURCES[sourceId];
   const setting = claudeFallback.normalize(user[source.key] && user[source.key].fallback);

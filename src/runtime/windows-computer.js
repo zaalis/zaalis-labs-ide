@@ -24,9 +24,10 @@ let overlayProcess = null;
 // processus WPF séparé et traversant (WS_EX_TRANSPARENT), donc il ne modifie
 // jamais le chemin d'entrée réel utilisé par le pont de contrôle.
 //
-// La barre du bas porte le bouton « Arrêter le travail » : elle est, elle,
-// cliquable, et appelle /api/automation/stop-bridge avec le secret tiré au
-// lancement du serveur — jamais avec la session de l'utilisateur.
+// Un rectangle en haut de l'écran dit « Échap pour arrêter le travail » : la
+// touche Échap de l'utilisateur (jamais celle que l'IA envoie) appelle
+// /api/automation/stop-bridge avec le secret tiré au lancement du serveur —
+// jamais avec la session de l'utilisateur. Le pointeur est entouré de violet.
 function startOverlay({ port, secret }) {
   if (overlayProcess && overlayProcess.exitCode == null) return { ok: true, pid: overlayProcess.pid };
   overlayProcess = spawn('powershell.exe', ['-NoProfile', '-Sta', '-ExecutionPolicy', 'Bypass', '-Command', OVERLAY_SCRIPT], {

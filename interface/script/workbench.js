@@ -175,6 +175,7 @@
     view.querySelector('.chat-input-bottom-right').prepend(configure);
     view.querySelector('.chat-input-bottom-left').append(colony);
     list.addEventListener('change', updateTeam);
+    window.addEventListener('zaalis-team-changed', updateTeam);
     window.addEventListener('zaalis:ready', () => setTimeout(updateTeam));
     team.addEventListener('toggle', () => { if (team.matches(':popover-open')) place(configure, team); });
     updateTeam();

@@ -2,6 +2,7 @@
 
 const crypto = require('crypto');
 const os = require('os');
+const view = require('./computer-view');
 
 const STATES = new Set(['running', 'waiting_user', 'stopping', 'stopped', 'failed', 'completed']);
 const ACTIONS = new Set(['observe', 'inspect', 'zoom', 'menus', 'cursor_position', 'move', 'click', 'double_click', 'triple_click', 'drag', 'mouse_down', 'mouse_up', 'scroll', 'type', 'key', 'hold_key', 'clipboard_read', 'clipboard_write', 'wait', 'open_terminal', 'activate_app', 'batch', 'ask']);
@@ -10,11 +11,15 @@ const ALWAYS_CONFIRM = new Set(['open_terminal']);
 // the last image the model received.
 const POINTING = new Set(['move', 'click', 'double_click', 'triple_click', 'drag', 'scroll', 'mouse_down', 'mouse_up']);
 const CHANGING = new Set(['click', 'double_click', 'triple_click', 'drag', 'scroll', 'mouse_down', 'mouse_up', 'type', 'key', 'hold_key', 'clipboard_write', 'activate_app', 'open_terminal', 'batch']);
-// What a batch may chain: gestures, not captures (one inspect after the batch
-// shows the result) nor another batch.
+// What a batch may chain: gestures, not captures (the window is inspected once
+// after the batch) nor another batch.
 const BATCHABLE = new Set(['move', 'click', 'double_click', 'triple_click', 'drag', 'mouse_down', 'mouse_up', 'scroll', 'type', 'key', 'hold_key', 'clipboard_read', 'clipboard_write', 'cursor_position', 'wait', 'activate_app']);
-const MAX_BATCH_STEPS = 20;
+const MAX_BATCH_STEPS = 40;
 const MAX_BATCH_SECONDS = 30;
+// Gestures answered with the resulting window unless `look` is false: the model
+// would otherwise spend a whole round just asking to see it.
+const LOOKED_AFTER = new Set(['batch', 'activate_app']);
+const POINTED_BY_NAME = new Set(['move', 'click', 'double_click', 'triple_click']);
 // The permission modes in which the user handed over full control.
 const AUTONOMOUS = new Set(['auto', 'bypass']);
 // Clicks and keys whose target the bridge names before acting.
@@ -58,7 +63,7 @@ function modifierList(value) {
 // The reason a batch could not be read, for the model: which step, and why.
 function batchProblem(input) {
   const steps = input && Array.isArray(input.actions) ? input.actions : null;
-  if (!steps || !steps.length) return 'batch : `actions` doit être une liste de 1 à 20 gestes';
+  if (!steps || !steps.length) return 'batch : `actions` doit être une liste de 1 à ${MAX_BATCH_STEPS} gestes';
   if (steps.length > MAX_BATCH_STEPS) return `batch : ${steps.length} gestes, ${MAX_BATCH_STEPS} au plus par appel`;
   for (let i = 0; i < steps.length; i++) {
     const name = text(steps[i] && steps[i].action, 40).toLowerCase();
@@ -73,6 +78,7 @@ function normalizeAction(input) {
   if (!ACTIONS.has(action)) return null;
   const out = { action };
   if (input.confirm === true) out.confirm = true;
+  if (CHANGING.has(action) && typeof input.look === 'boolean') out.look = input.look;
   if (action === 'batch') {
     const steps = Array.isArray(input.actions) ? input.actions : [];
     if (!steps.length || steps.length > MAX_BATCH_STEPS) return null;
@@ -82,6 +88,7 @@ function normalizeAction(input) {
       const name = text(step && step.action, 40).toLowerCase();
       const normalized = BATCHABLE.has(name) ? normalizeAction(step) : null;
       if (!normalized) return null;
+      delete normalized.look;
       if (['wait', 'hold_key'].includes(normalized.action)) seconds += normalized.seconds;
       out.actions.push(normalized);
     }
@@ -90,8 +97,10 @@ function normalizeAction(input) {
   }
   if (['move', 'click', 'double_click', 'triple_click', 'drag'].includes(action)) {
     const x = finite(input.x, 0, 20000), y = finite(input.y, 0, 20000);
-    if (x == null || y == null) return null;
-    out.x = x; out.y = y;
+    const element = POINTED_BY_NAME.has(action) ? text(input.element, 240).trim().replace(/^#/, '') : '';
+    if (element) out.element = element;
+    else if (x == null || y == null) return null;
+    else { out.x = x; out.y = y; }
     if (action === 'drag') {
       const toX = finite(input.to_x, 0, 20000), toY = finite(input.to_y, 0, 20000);
       if (toX == null || toY == null) return null;
@@ -142,7 +151,7 @@ function normalizeAction(input) {
     // see the image, too.
     out.include_ocr = input.include_ocr !== false;
     out.max_elements = integer(input.max_elements, 25, 400, 220);
-    out.max_dimension = integer(input.max_dimension, 800, 4096, 2560);
+    out.max_dimension = integer(input.max_dimension, 800, 4096, 1920);
     if (target === 'region') {
       const x = finite(input.x, 0, 20000), y = finite(input.y, 0, 20000);
       const width = finite(input.width, 20, 20000), height = finite(input.height, 20, 20000);
@@ -234,7 +243,10 @@ function needsApproval(action, mode) {
 }
 
 class AutomationManager {
-  constructor({ bridgeUrl = '', bridgeSecret = '', actionHandler = null } = {}) {
+  // `findsElements`: the bridge itself looks a control up by name and inspects
+  // after a gesture (Windows). Elsewhere both are done from here.
+  constructor({ bridgeUrl = '', bridgeSecret = '', actionHandler = null, findsElements = false } = {}) {
+    this.findsElements = findsElements;
     this.bridgeUrl = bridgeUrl.replace(/\/$/, '');
     this.bridgeSecret = bridgeSecret;
     this.actionHandler = typeof actionHandler === 'function' ? actionHandler : null;
@@ -253,10 +265,28 @@ class AutomationManager {
       catch (error) { return { ok: false, error: error.message || 'computer-bridge-unavailable' }; }
     }
     if (!this.bridgeUrl || !this.bridgeSecret) return { ok: false, error: 'computer-bridge-unavailable' };
+    if (body.action === 'batch') return this.steps(body.actions, signal);
     try {
       const response = await fetch(`${this.bridgeUrl}/action`, { method: 'POST', headers: { 'Content-Type': 'application/json', 'x-zaalis-computer': this.bridgeSecret }, body: JSON.stringify(body), signal });
       return await response.json();
     } catch (error) { return { ok: false, error: error.message || 'computer-bridge-unavailable' }; }
+  }
+
+  // The macOS bridge takes one gesture at a time: a batch is played from here,
+  // stopping at the first failure like the other platforms.
+  async steps(actions, signal) {
+    const steps = [];
+    const pause = (ms) => new Promise((resolve) => { setTimeout(resolve, ms); });
+    for (const step of actions) {
+      if (step.action === 'wait') {
+        for (let left = step.seconds * 1000; left > 0 && !signal?.aborted; left -= 100) await pause(Math.min(100, left));
+        steps.push({ ok: true });
+      } else steps.push(await this.bridge(step, signal));
+      if (signal?.aborted) return { ok: false, steps, error: 'stopped', interrupted: true };
+      if (!steps[steps.length - 1].ok) return { ok: false, steps };
+      await pause(60);
+    }
+    return { ok: true, steps };
   }
 
   async status() { return this.bridge({ action: 'status' }); }
@@ -390,7 +420,9 @@ class AutomationManager {
     if (!previous) return null;
     const moved = JSON.stringify(previous.capture) !== JSON.stringify(current.capture);
     const visual = visualChange(previous.signature, current.signature);
-    const content = fingerprint != null && previous.fingerprint != null && previous.fingerprint !== fingerprint;
+    // The text read in the picture counts only when both captures read it.
+    const differs = (part) => fingerprint?.[part] != null && previous.fingerprint?.[part] != null && previous.fingerprint[part] !== fingerprint[part];
+    const content = differs('ui') || differs('ocr');
     return { changed: moved || content || (visual != null && visual > 0), visualPercent: visual == null ? null : Math.round(visual * 1000) / 10, moved };
   }
 
@@ -420,6 +452,10 @@ class AutomationManager {
     if (result.error === 'application-not-found') {
       const suggestions = Array.isArray(result.suggestions) ? result.suggestions.slice(0, 8).map((name) => text(name, 80)) : [];
       return { name: 'computer', error: true, summary: 'computer application introuvable', text: `computer: aucune application « ${text(step.path, 80)} » dans le menu Démarrer.${suggestions.length ? ` Noms proches : ${suggestions.join(', ')}.` : ''}` };
+    }
+    if (['element-not-found', 'element-ambiguous'].includes(result.error)) {
+      const why = result.error === 'element-ambiguous' ? `plusieurs contrôles ou textes s’appellent « ${text(step.element, 120)} »` : `aucun contrôle ni texte visible « ${text(step.element, 120)} » dans la fenêtre active`;
+      return { name: 'computer', error: true, summary: 'computer contrôle introuvable', text: `computer: ${why}. Rien n’a été cliqué : utilise l’identifiant exact après # ou les coordonnées @x,y.` };
     }
     const known = Object.keys(FAILURES).find((code) => String(result.error || '').startsWith(code));
     if (known) {
@@ -477,6 +513,14 @@ class AutomationManager {
       if (over()) return stopped;
       return { name: 'computer', summary: 'computer wait', text: `Attente de ${action.seconds} s terminée. Observe ou inspecte pour voir le nouvel état.` };
     }
+    if (!this.findsElements) {
+      for (const step of action.action === 'batch' ? action.actions : [action]) {
+        if (!step.element) continue;
+        const at = this.elementPoint(session, step.element);
+        if (typeof at === 'string') return this.failure(session, step, { error: at });
+        delete step.element; [step.x, step.y] = at;
+      }
+    }
     const outside = this.outsideImage(session, action);
     if (outside) return { name: 'computer', blocked: true, summary: 'computer coordonnées hors de l’image', text: `computer: ${outside}` };
     // Screenshots are downscaled to keep them affordable, so the model points at
@@ -485,7 +529,7 @@ class AutomationManager {
     const prepare = (step) => {
       let sent = POINTING.has(step.action) ? this.toScreenCoordinates(session, step) : step;
       if (!autonomous && unconfirmed(step) && GUARDED.has(step.action)) sent = { ...sent, guard: SENSITIVE_TARGET };
-      if (sent.confirm) { sent = { ...sent }; delete sent.confirm; }
+      if (sent.confirm || 'look' in sent) { sent = { ...sent }; delete sent.confirm; delete sent.look; }
       return sent;
     };
     let request;
@@ -496,6 +540,10 @@ class AutomationManager {
     } else if (action.action === 'inspect' && action.target === 'region') request = this.toScreenCoordinates(session, action);
     else request = prepare(action);
     const changes = CHANGING.has(action.action);
+    // The window as the gesture leaves it, seen in the same call.
+    const look = changes && (action.look ?? LOOKED_AFTER.has(action.action))
+      ? normalizeAction({ action: 'inspect', include_ocr: !session.richUi }) : null;
+    if (look && this.findsElements) request = { ...request, look };
     session.busy = changes;
     const result = await this.bridge(request, session.halt.signal);
     session.busy = false;
@@ -504,6 +552,23 @@ class AutomationManager {
     // Killed in the middle of a gesture: nothing may stay pressed.
     if (changes && result.interrupted) { await this.bridge({ action: 'release' }); session.held = false; }
     const looked = ['observe', 'inspect', 'zoom'].includes(action.action);
+    const done = await this.outcome(session, action, result, looked);
+    if (!look || result.interrupted) return done;
+    let seen = result.look;
+    if (!this.findsElements) {
+      await new Promise((resolve) => { setTimeout(resolve, 300); });
+      if (over()) return stopped;
+      seen = await this.bridge(look, session.halt.signal);
+    }
+    if (over()) return stopped;
+    if (!seen?.ok || !seen.capture) return { ...done, text: `${done.text} La fenêtre n’a pas pu être relue : fais inspect pour vérifier.` };
+    const after = await this.outcome(session, look, seen, true, true);
+    return { ...done, text: `${done.text}\n${after.text}`, images: after.images };
+  }
+
+  // What a finished action tells the model. `partial`: only what changed since
+  // the last inspection of the same window.
+  async outcome(session, action, result, looked, partial = false) {
     if (looked && result.ok && result.capture && result.image_width) {
       const scaleX = Number(result.capture.width) / Number(result.image_width);
       const scaleY = Number(result.capture.height) / Number(result.image_height || result.image_width);
@@ -535,68 +600,18 @@ class AutomationManager {
       if (!comparison.changed) return `Vérification après ${pending.action} : AUCUN changement visible depuis la capture précédente — l’action n’a probablement pas eu d’effet (mauvaise cible, fenêtre non active, chargement en cours ?). `;
       return `Vérification après ${pending.action} : l’écran a changé${comparison.moved ? ' (fenêtre déplacée, redimensionnée ou différente)' : comparison.visualPercent != null ? ` (≈ ${comparison.visualPercent} % de l’image)` : ''}. `;
     };
-    let inspectionText = null;
-    if (action.action === 'inspect' || action.action === 'zoom') {
-      const structured = {
-        target: result.target || action.target,
-        capture: result.capture || null,
-        image: result.image_width ? { width: result.image_width, height: result.image_height } : null,
-        application: result.application || result.ui?.application || null,
-        displays: displays.length > 1 ? displays : undefined,
-        open_windows: Array.isArray(result.open_windows) ? result.open_windows.slice(0, 25).map((w) => ({ title: text(w?.title, 160), app: text(w?.app, 60) })) : undefined,
-        errors: { capture: result.captureError || null, ocr: result.ocrError || null, ui: result.uiError || null },
-        ocr: Array.isArray(result.ocr) ? result.ocr.slice(0, 100).map((line) => ({ ...line, text: text(line?.text, 400) })) : [],
-        ui: result.ui && typeof result.ui === 'object' ? {
-          application: result.ui.application || null,
-          bundleId: result.ui.bundleId || null,
-          focusedWindow: result.ui.focusedWindow || null,
-          truncated: !!result.ui.truncated,
-          elements: Array.isArray(result.ui.elements) ? result.ui.elements.slice(0, 180).map((element) => ({
-            ...element,
-            title: element.title == null ? undefined : text(element.title, 240),
-            label: element.label == null ? undefined : text(element.label, 240),
-            help: element.help == null ? undefined : text(element.help, 240),
-            value: element.value == null ? undefined : text(element.value, 500),
-          })) : [],
-        } : null,
-      };
-      if (action.action === 'zoom') delete structured.ui;
-      let encoded = JSON.stringify(structured);
-      while (encoded.length > 36_000 && structured.ui?.elements?.length > 10) {
-        structured.ui.elements = structured.ui.elements.slice(0, Math.max(10, Math.floor(structured.ui.elements.length * 0.65)));
-        structured.ui.truncated = true;
-        encoded = JSON.stringify(structured);
-      }
-      while (encoded.length > 36_000 && structured.ocr.length > 10) {
-        structured.ocr = structured.ocr.slice(0, Math.max(10, Math.floor(structured.ocr.length * 0.65)));
-        encoded = JSON.stringify(structured);
-      }
-      if (action.action === 'zoom') {
-        // A zoom only looks closer: it neither proves nor consumes the
-        // verification of the last action.
-        inspectionText = `Zoom ×${result.image_width && result.capture ? Math.round((result.image_width / result.capture.width) * 10) / 10 : '?'} sur la zone demandée, ${structured.ocr.length} lignes de texte OCR. Les coordonnées de tes prochaines actions sont désormais en pixels de CETTE image zoomée (refais observe ou inspect pour revenir à l’écran entier). Données : ${encoded}`;
-      } else {
-        const fingerprintSource = JSON.stringify({
-          application: structured.application,
-          ocr: structured.ocr.map((line) => line.text),
-          elements: (structured.ui?.elements || []).map((element) => [element.role, element.title, element.label, element.value, element.frame]),
-        });
-        const fingerprint = crypto.createHash('sha256').update(fingerprintSource).digest('hex');
-        const found = `${structured.ui?.elements?.length || 0} éléments d’interface, ${structured.ocr.length} lignes de texte OCR${result.ocrError ? ' (OCR indisponible)' : ''}${result.uiError ? ' (arbre d’interface indisponible)' : ''}`;
-        inspectionText = `Inspection : ${images ? 'capture, ' : ''}${found}.${displayText} Les frame [x, y, largeur, hauteur] et center [x, y] sont en pixels de l’image : pour cliquer un élément, utilise son center. ${verificationText(fingerprint)}Données structurées : ${encoded}`;
-      }
-    }
+    const inspectionText = action.action === 'zoom' ? this.zoomText(result) : action.action === 'inspect' ? this.inspectionText(session, action, result, { displayText, verificationText, partial }) : null;
     const activated = result.activated
       ? `Fenêtre « ${text(result.application, 160)} » mise au premier plan.`
       : `Application ${result.resolved ? `« ${text(result.resolved, 120)} » ` : ''}lancée${result.application ? ` ; fenêtre active : « ${text(result.application, 160)} »` : ''}.`;
     let actionText;
-    if (action.action === 'activate_app') actionText = `${activated} Ne rappelle pas activate_app pour cette application : utilise inspect une fois pour comprendre la fenêtre, puis continue avec key, type, click ou scroll.`;
+    if (action.action === 'activate_app') actionText = `${activated} Ne rappelle pas activate_app pour cette application.`;
     else if (action.action === 'observe') actionText = `Capture d’écran actuelle fournie au modèle.${displayText} ${verificationText(null)}Continue maintenant la tâche demandée ; ne rappelle pas observe sans interaction intermédiaire.`;
     else if (action.action === 'cursor_position') actionText = this.cursorText(session, result);
     else if (action.action === 'clipboard_read') actionText = `Presse-papiers : ${clipboardText(result)}`;
     else if (action.action === 'clipboard_write') actionText = `Texte placé dans le presse-papiers (${action.text.length} caractères). Colle-le avec key « v » + modifiers ["ctrl"] dans le champ voulu.`;
     else if (action.action === 'hold_key') actionText = `Touche ${action.key}${action.modifiers.length ? ` (+ ${action.modifiers.join('+')})` : ''} maintenue ${action.seconds} s puis relâchée.`;
-    else actionText = inspectionText || menuText || `Action ${action.action} effectuée. Utilise inspect après une étape significative si le résultat doit être vérifié.`;
+    else actionText = inspectionText || menuText || `Action ${action.action} effectuée.${result.by_text ? ` ${this.byText(session, action, result)}` : ''}${action.look ? '' : ' Utilise inspect après une étape significative si le résultat doit être vérifié.'}`;
     return { name: 'computer', summary: `computer ${action.action}`, text: actionText, images };
   }
 
@@ -611,6 +626,7 @@ class AutomationManager {
     steps.forEach((outcome, index) => {
       const step = action.actions[index];
       if (!step || !outcome || !outcome.ok) return;
+      if (outcome.by_text) notes.push(`Étape ${index + 1} : ${this.byText(session, step, outcome)}`);
       if (step.action === 'clipboard_read') notes.push(`Étape ${index + 1}, presse-papiers : ${clipboardText(outcome)}`);
       if (step.action === 'cursor_position') notes.push(`Étape ${index + 1} : ${this.cursorText(session, outcome)}`);
     });
@@ -623,7 +639,92 @@ class AutomationManager {
       const failed = this.failure(session, action.actions[index] || action, steps[index] || result);
       return { ...failed, summary: `computer batch arrêté à l’étape ${index + 1}`, text: `computer batch : ${done}/${total} gestes effectués (${names}) ; arrêt à l’étape ${index + 1} (${action.actions[index]?.action}) — ${failed.text.replace(/^computer: /, '')}${notes.length ? ` ${notes.join(' ')}` : ''}` };
     }
-    return { name: 'computer', summary: `computer batch (${total})`, text: `Batch : ${done}/${total} gestes effectués (${names}).${notes.length ? ` ${notes.join(' ')}` : ''} Fais inspect pour vérifier le résultat.` };
+    return { name: 'computer', summary: `computer batch (${total})`, text: `Batch : ${done}/${total} gestes effectués (${names}).${notes.length ? ` ${notes.join(' ')}` : ''}` };
+  }
+
+  // Where a target known only by its text was found: the model checks that it
+  // is the one it meant.
+  byText(session, step, { by_text: found }) {
+    const capture = session.lastCapture || { x: 0, y: 0, scaleX: 1, scaleY: 1 };
+    return `« ${text(step.element, 80)} » visé par son texte, lu dans « ${text(found.line, 120)} » @${Math.round((found.x - capture.x) / capture.scaleX)},${Math.round((found.y - capture.y) / capture.scaleY)}.`;
+  }
+
+  // The middle of a control of the last inspection, by identifier or name.
+  elementPoint(session, name) {
+    const elements = session.elements || [], wanted = name.toLowerCase();
+    let found = elements.filter((element) => element.id === name);
+    if (!found.length) found = elements.filter((element) => view.labelOf(element).toLowerCase() === wanted);
+    // A button and the caption drawn on it share a name: the button counts.
+    const active = found.filter((element) => !/^(AX)?(Static)?(Text|Group|Pane|Window|Image|Custom)$/i.test(element.role || ''));
+    if (active.length) found = active;
+    if (!found.length) found = (session.ocr || []).filter((line) => String(line.text || '').trim().toLowerCase() === wanted);
+    const points = new Map(found.map(view.middle).filter(Boolean).map((at) => [at.join(), at]));
+    if (points.size !== 1) return points.size ? 'element-ambiguous' : 'element-not-found';
+    return [...points.values()][0];
+  }
+
+  zoomText(result) {
+    const lines = view.ocrLines(Array.isArray(result.ocr) ? result.ocr.slice(0, 100) : [], []);
+    // A zoom only looks closer: it neither proves nor consumes the
+    // verification of the last action.
+    return `Zoom ×${result.image_width && result.capture ? Math.round((result.image_width / result.capture.width) * 10) / 10 : '?'} sur la zone demandée, image ${result.image_width}×${result.image_height}, ${lines.length} lignes de texte OCR${result.ocrError ? ' (OCR indisponible)' : ''}. Les coordonnées de tes prochaines actions sont désormais en pixels de CETTE image zoomée (refais observe ou inspect pour revenir à l’écran entier).${lines.length ? `\n${view.fit(lines, view.MAX_CHARS).lines.join('\n')}` : ''}`;
+  }
+
+  inspectionText(session, action, result, { displayText, verificationText, partial }) {
+    const elements = Array.isArray(result.ui?.elements) ? result.ui.elements.slice(0, 220) : [];
+    const ocr = Array.isArray(result.ocr) ? result.ocr.slice(0, 100) : [];
+    const readsText = action.include_ocr !== false && !result.ocrError;
+    const lines = view.elementLines(elements), fresh = view.ocrLines(ocr, elements);
+    const application = text(result.application || result.ui?.application || '', 160);
+    const hash = (value) => crypto.createHash('sha256').update(JSON.stringify(value)).digest('hex');
+    const verdict = verificationText({
+      ui: result.uiError || action.include_ui === false ? null : hash([application, elements.map((element) => [element.role, element.title, element.label, element.value, element.frame])]),
+      ocr: readsText ? hash(ocr.map((line) => line.text)) : null,
+    });
+    const place = JSON.stringify([result.target || action.target, result.capture, result.image_width]);
+    const before = session.shown;
+    const delta = partial && before && before.place === place ? view.changes(before.lines, lines) : null;
+    const read = view.settle(before?.place === place ? before.read : null, fresh);
+    const reread = partial && before?.place === place && before.read ? view.changes(before.read, read) : null;
+    const windows = view.windowsLine(result.open_windows);
+    session.elements = elements; session.ocr = ocr;
+    if ((result.target || action.target) === 'active_window' && action.include_ui !== false) session.richUi = lines.length >= 8;
+
+    const errors = [['capture', result.captureError], ['OCR', result.ocrError], ['arbre d’interface', result.uiError]].filter(([, error]) => error).map(([name, error]) => `${name} indisponible : ${text(error, 200)}`);
+    const head = `${partial ? 'Fenêtre après ces gestes' : 'Inspection'} : « ${application} », ${result.target || action.target}, image ${result.image_width || '?'}×${result.image_height || '?'}.${displayText} ${verdict}${errors.length ? `${errors.join(' ; ')}. ` : ''}`;
+    const parts = [head.trimEnd()];
+    let room = view.MAX_CHARS;
+    const block = (title, list) => {
+      if (!list.length) return true;
+      const kept = view.fit(list, room);
+      room -= kept.lines.reduce((sum, line) => sum + line.length + 1, 0);
+      parts.push(`${title}\n${kept.lines.join('\n')}${kept.left ? `\n(+${kept.left} non montrés : fais inspect ou zoom sur une region)` : ''}`);
+      return !kept.left;
+    };
+    let whole = true;
+    if (delta) {
+      if (!delta.added.length && !delta.removed.length) parts.push('Contrôles : identiques à la dernière inspection.');
+      else {
+        parts.push('Contrôles : comme à la dernière inspection, sauf :');
+        whole = block('Nouveaux ou modifiés :', delta.added) && whole;
+        whole = block('Disparus ou remplacés :', delta.removed) && whole;
+      }
+    } else if (lines.length) whole = block(`${lines.length} contrôles — nom (rôle) @x,y #identifiant ; clique avec element = identifiant ou nom, ou avec x,y :`, lines);
+    if (result.ui?.truncated) parts.push('(liste de contrôles incomplète)');
+    let allRead = readsText;
+    if (reread) {
+      if (!reread.added.length && !reread.removed.length) parts.push('Texte OCR : identique à la dernière inspection.');
+      else {
+        parts.push('Texte OCR : comme à la dernière inspection, sauf :');
+        allRead = block('Texte apparu :', reread.added) && allRead;
+        allRead = block('Texte disparu :', reread.removed) && allRead;
+      }
+    } else allRead = block(`${read.length} lignes de texte OCR en plus (cliquables aussi avec element = le texte) :`, read) && allRead;
+    if (windows && windows !== session.windowsShown) { parts.push(`Fenêtres ouvertes : ${windows}`); session.windowsShown = windows; }
+    // A later partial view may refer only to lines the model really received.
+    if (whole) session.shown = { place, lines, read: allRead ? read : null };
+    else session.shown = null;
+    return parts.join('\n');
   }
 
   async complete(session) {

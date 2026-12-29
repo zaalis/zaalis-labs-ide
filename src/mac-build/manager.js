@@ -19,7 +19,8 @@ const { MacError, MESSAGES, describe } = require('./errors');
 const { report, chip } = require('./toolchain');
 const { ProjectFiles, git } = require('./project-files');
 const { Project, detect, choices, preferred, plan: makePlan } = require('./recipes');
-const { Presence, road } = require('./presence');
+const { Presence, road, knock } = require('./presence');
+const links = require('./links');
 const { Build, OUTPUT } = require('./builder');
 
 const CALM = 30000;
@@ -56,6 +57,7 @@ class Workshop {
     this.closed = false; this.last = this.now(); this.changed = null;
     for (const mac of this.data.macs) this.watch(mac);
     this.restore();
+    this.cards = options.cards || links.cards;
   }
 
   // ---- state -------------------------------------------------------------
@@ -76,7 +78,7 @@ class Workshop {
   presence(mac) { return this.presences.get(mac.id); }
   watch(mac) {
     const presence = new Presence({
-      link: this.link, mac, now: this.now, ...this.options.presence,
+      link: this.link, mac, now: this.now, cards: () => this.cards?.() || [], ...this.options.presence,
       onMoved: () => this.keep(),
       onTools: (tools) => { mac.tools = tools; mac.name = tools.name || mac.name; mac.checked = this.now(); this.keep(); },
       onChange: (state) => { this.announce(); if (state.status === 'ready') this.returned(mac); if (state.code === 'fingerprint_changed') this.events.emit('alert', { ...state, mac: mac.name }); },
@@ -86,7 +88,26 @@ class Workshop {
   }
 
   // ---- association -------------------------------------------------------
-  scan() { return (this.options.browse || require('./mdns').browse)({ wait: 2500 }); }
+  // Each Mac found, with the link that leads to it: its addresses are put in
+  // the order of preference, so the first one is the one to use.
+  async scan() {
+    await this.survey();
+    const found = await (this.options.browse || require('./mdns').browse)({ wait: 2500 });
+    const tryPort = this.options.presence?.knock || knock, roadOf = this.options.presence?.road || road;
+    const machines = await Promise.all((found.machines || []).map(async (item) => {
+      const ways = new Map();
+      if (item.sshPort || item.assistantPort) await Promise.all(item.addresses.map(async (address) => {
+        if (await tryPort(address, item.sshPort || item.assistantPort) === 'open') ways.set(address, roadOf(address));
+      }));
+      const score = (address) => (ways.has(address) ? links.rank(ways.get(address)?.kind) : 9);
+      const addresses = [...item.addresses].sort((a, b) => score(a) - score(b));
+      const best = ways.get(addresses[0]);
+      return { ...item, addresses, link: best?.kind || '', speed: /** @type {any} */ (best)?.speed || '' };
+    }));
+    machines.sort((a, b) => links.rank(a.link || 'other') - links.rank(b.link || 'other'));
+    return { ...found, machines };
+  }
+  async survey() { if (!this.options.cards) await links.refresh(); }
   // What the machine presents, for the user to compare with their Mac.
   async inspect({ address, port = 22 }) {
     if (!HOST.test(String(address || '')) || !(Number(port) > 0 && Number(port) < 65536)) throw new MacError('name_unknown', { message: 'Adresse du Mac invalide.' });
@@ -483,6 +504,7 @@ class Workshop {
     this.last = now;
     // Nobody looks and nothing runs: the network is left alone.
     if (!this.open.size && !this.events.listenerCount('change') && !this.active().length && !this.data.stops.length) return;
+    await this.survey();
     await Promise.all([...this.presences.values()].map((presence) => (presence.mac.id === this.data.selected || this.active().some((run) => run.mac === presence.mac.id) || this.data.stops.some((stop) => stop.mac === presence.mac.id) ? presence.tick({ woke }) : undefined)));
     if (this.data.settings.trigger === 'manual' || !this.data.selected || !this.presences.get(this.data.selected)?.ready) return;
     for (const key of this.open.keys()) {
@@ -523,11 +545,13 @@ class Workshop {
   // ---- for the interface -------------------------------------------------
   describeMac(mac) {
     const presence = this.presence(mac)?.state || { status: 'unknown' };
-    return { id: mac.id, name: mac.name, host: mac.host, address: mac.address, via: presence.status === 'ready' ? road(mac.address) : '', user: mac.user, selected: mac.id === this.data.selected, chip: chip(mac.tools?.arch), arch: mac.tools?.arch || '', macos: mac.tools?.macos || '', xcode: mac.tools?.xcode || '', node: mac.tools?.node || '', rust: mac.tools?.cargo || '', freeBytes: mac.tools?.freeBytes || 0, identities: mac.tools?.identities || [], rosetta: !!mac.tools?.rosettaSession, missing: mac.tools ? report(mac.tools) : [], presence };
+    const used = presence.status === 'ready' ? (this.options.presence?.road || road)(mac.address) : null;
+    return { id: mac.id, name: mac.name, host: mac.host, address: mac.address, via: used?.kind || '', speed: /** @type {any} */ (used)?.speed || '', user: mac.user, selected: mac.id === this.data.selected, chip: chip(mac.tools?.arch), arch: mac.tools?.arch || '', macos: mac.tools?.macos || '', xcode: mac.tools?.xcode || '', node: mac.tools?.node || '', rust: mac.tools?.cargo || '', freeBytes: mac.tools?.freeBytes || 0, identities: mac.tools?.identities || [], rosetta: !!mac.tools?.rosettaSession, missing: mac.tools ? report(mac.tools) : [], presence };
   }
   describeRun(run) { const { excerpt, agreed, resume, restart, ...rest } = run; return { ...rest, canFix: run.state === 'failed' && !!(excerpt || run.error) }; }
   async view(root = '') {
     const mac = this.data.macs.find((item) => item.id === this.data.selected);
+    await this.survey();
     let project = null;
     if (root && mac) {
       try {
@@ -539,7 +563,7 @@ class Workshop {
       } catch (error) { project = { root, name: path.basename(root), choice: '', choices: [], command: '', problem: describe(error) }; }
     }
     return {
-      macs: this.data.macs.map((item) => this.describeMac(item)), selected: this.data.selected, settings: { ...this.data.settings }, project,
+      links: this.cards().map(({ kind, speed }) => ({ kind, speed })), macs: this.data.macs.map((item) => this.describeMac(item)), selected: this.data.selected, settings: { ...this.data.settings }, project,
       runs: [...this.data.runs].reverse().map((run) => this.describeRun(run)), questions: [...this.waiting.values()].map((item) => item.question), now: this.now(),
     };
   }

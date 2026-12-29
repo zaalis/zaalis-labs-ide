@@ -206,7 +206,7 @@ async function refreshSession(session, { fetchImpl = fetch } = {}) {
 async function listModels(accessToken, { fetchImpl = fetch, publicApi = false, onCatalog = undefined } = {}) {
   function catalog(rows) {
     onCatalog?.(rows.map(row => ({
-      slug: row.slug.trim(), displayName: row.display_name,
+      slug: row.slug.trim(), ...(row.context_window ? { contextWindow: row.context_window } : {}), displayName: row.display_name,
       efforts: (Array.isArray(row.supported_reasoning_levels) ? row.supported_reasoning_levels : [])
         .map(level => level?.effort ?? level).filter(level => EFFORTS.has(level)),
     })));

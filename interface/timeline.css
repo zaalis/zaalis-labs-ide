@@ -6,8 +6,8 @@
 .tl-running .tl-pulse{background:var(--accent);animation:tl-pulse 1.4s ease-in-out infinite}
 @keyframes tl-pulse{0%,100%{opacity:1;transform:scale(1)}50%{opacity:.35;transform:scale(.75)}}
 .tl-flow{display:flex;flex-direction:column;gap:8px;min-width:0}
-.tl-running .tl-flow:empty::before{content:"";display:block;width:34px;height:8px;background:radial-gradient(circle,var(--text-2) 2.5px,transparent 3px) 0 50%/11px 8px repeat-x;animation:tl-dots 1.1s steps(3,end) infinite;opacity:.7}
-@keyframes tl-dots{0%{width:12px}100%{width:34px}}
+.tl-running .tl-flow:empty::before{content:"";display:block;width:11px;height:8px;background:radial-gradient(circle,var(--text-2) 2.5px,transparent 3px) 0 50%/11px 8px repeat-x;animation:tl-dots 1.2s steps(1,end) infinite;opacity:.7}
+@keyframes tl-dots{0%{width:11px}33%{width:22px}66%,100%{width:33px}}
 .tl-text{min-width:0;overflow-wrap:anywhere}
 .tl-text>:first-child{margin-top:0}.tl-text>:last-child{margin-bottom:0}
 .tl-icon{flex:none;width:15px;height:15px;color:var(--text-2)}
@@ -79,6 +79,15 @@ body.theme-light .tl-diff-line.del,body.theme-light .tl-del{color:#b91c1c}
 .tl-note-divider{justify-content:center;color:var(--text-2);font-size:12px;margin:4px 0}
 .tl-note-divider::before,.tl-note-divider::after{content:"";flex:1;height:1px;background:var(--border)}
 .tl-error{padding:8px 12px;border:1px solid color-mix(in srgb,var(--red) 30%,transparent);border-radius:var(--radius-field);background:color-mix(in srgb,var(--red) 7%,transparent);color:var(--red);font-size:13px;overflow-wrap:anywhere}
+.tl-team{display:flex;flex-wrap:wrap;gap:6px}
+.tl-team>div{display:flex;align-items:center;gap:8px;min-width:0;max-width:100%;padding:4px 10px 4px 4px;border:1px solid var(--border-subtle);border-radius:var(--radius-field);font-size:12px;color:var(--text-1)}
+.tl-team .zant{--zant-size:22px}
+.tl-team span:not(.zant){min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.tl-team small{flex:none;font-size:11px;color:var(--text-2)}
+.tl-team [data-state=running] small,.tl-team [data-state=done] small{color:var(--green)}.tl-team [data-state=failed] small{color:var(--red)}
+.tl-memory{display:flex;align-items:center;gap:12px;padding:8px 12px;border:1px solid color-mix(in srgb,var(--green) 28%,transparent);border-radius:var(--radius-field);background:color-mix(in srgb,var(--green) 7%,transparent);font-size:12px;color:var(--text-1)}
+.tl-memory>span{flex:1;min-width:0;display:grid;gap:2px}.tl-memory strong{font-weight:600}.tl-memory small{color:var(--text-2);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.tl-memory-open{flex:none;border:1px solid var(--border);border-radius:var(--radius-field);background:transparent;color:var(--text-0);font:inherit;padding:4px 10px;cursor:pointer}.tl-memory-open:hover{background:var(--bg-hover)}
 .tl-foot{font-size:11px;color:var(--text-3);font-variant-numeric:tabular-nums}
 
 /* Web search: the three most relevant pages, opened in the integrated browser. */
@@ -134,3 +143,34 @@ body.theme-light .tl-diff-line.del,body.theme-light .tl-del{color:#b91c1c}
     92%,100%{transform:rotate(360deg)}
 }
 @media(prefers-reduced-motion:reduce){.tl-plan [aria-current] .tl-plan-mark,.tl-plan .tl-plan-mark i{animation:none}}
+
+/* Live picture of the agent's work: the lowest block above the composer. The
+   block takes the shape of the filmed window: never a band around it. */
+.tl-live{
+    position:relative;flex:0 0 auto;box-sizing:border-box;
+    width:fit-content;max-width:min(calc(100% - 32px),var(--ws-column,820px));margin:0 auto 10px;overflow:hidden;
+    border-radius:12px;
+}
+.tl-live img{display:block;width:auto;height:auto;max-width:100%;max-height:min(42vh,480px)}
+.tl-live button{
+    position:absolute;top:6px;right:6px;display:grid;place-items:center;width:24px;height:24px;padding:0;
+    border:0;border-radius:6px;background:rgba(0,0,0,.55);color:#fff;cursor:pointer;
+}
+.tl-live.folded{width:24px;height:24px}
+.tl-live.folded img{display:none}
+.tl-live.folded button{top:0;right:0;background:none;color:var(--text-2)}
+.tl-live.folded button svg{transform:rotate(180deg)}
+
+.hre-preview {
+    margin: 10px 0;
+    border: 1px solid color-mix(in srgb, currentColor 16%, transparent);
+    border-radius: 12px;
+    padding: 10px 12px;
+    font-size: 12px;
+    font-variant-numeric: tabular-nums;
+    overflow-wrap: anywhere;
+}
+.hre-preview summary { cursor: pointer; font-weight: 600; }
+.hre-preview svg { display: block; width: 100%; max-width: 580px; margin: 8px auto; }
+.hre-preview svg text { fill: currentColor; font: 11px system-ui; }
+.hre-preview div { margin-top: 5px; user-select: text; }
