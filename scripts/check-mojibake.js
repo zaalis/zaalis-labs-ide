@@ -11,6 +11,7 @@ const TARGETS = [
   'src/accounts/model-catalog.js',
   'README.md',
   'interface',
+  path.join('glyphes', 'server'),
   path.join('scripts', 'stage-rust-binaries.ps1'),
   path.join('scripts', 'stage-rust-binaries.sh'),
   path.join('native', 'README.md'),

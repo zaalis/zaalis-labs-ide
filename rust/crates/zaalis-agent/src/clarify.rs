@@ -80,32 +80,47 @@ impl Tool for ClarifyTool {
             _=cancel.cancelled()=>{session.interactions.cancel_clarification(&id); return Err(ZaalisError::cancelled());},
             answer=receiver=>answer.map_err(|_|ZaalisError::cancelled())?,
         };
-        if answers.len() != args.questions.len()
-            || args.questions.iter().any(|question| {
-                answers.get(&question.id).is_none_or(|answer| {
-                    answer.trim().is_empty()
-                        || answer.len() > 8000
-                        || (!question.allow_free_text
-                            && !question
-                                .options
-                                .iter()
-                                .any(|option| option.label == *answer))
-                })
-            })
-        {
-            return Err(ZaalisError::invalid(
-                "réponses manquantes ou incompatibles avec les questions",
-            ));
-        }
         session.events.emit(Event::ClarificationResolved {
             request_id: id,
             answers: answers.clone(),
         });
+        let unanswered: Vec<&str> = args
+            .questions
+            .iter()
+            .filter(|question| !answers.contains_key(&question.id))
+            .map(|question| question.id.as_str())
+            .collect();
+        if unanswered.is_empty() {
+            return Ok(ToolResult {
+                summary: "Précisions reçues".into(),
+                value: json!({"answers":answers}),
+            });
+        }
         Ok(ToolResult {
-            summary: "Précisions reçues".into(),
-            value: json!({"answers":answers}),
+            summary: "Questions laissées sans réponse".into(),
+            value: json!({
+                "answers": answers,
+                "unanswered": unanswered,
+                "note": "L'utilisateur n'a pas répondu à ces questions. Ne les repose pas : prends le choix le plus sûr et réversible et dis-le, ou, si l'action est destructive ou impossible sans réponse, arrête-toi et explique ce qui manque.",
+            }),
         })
     }
+}
+
+/// Every answer given belongs to a question and fits it; some may be missing.
+pub(crate) fn answers_fit(
+    questions: &[ClarificationQuestion],
+    answers: &zaalis_protocol::ClarificationAnswers,
+) -> bool {
+    answers.iter().all(|(id, answer)| {
+        questions.iter().any(|question| {
+            question.id == *id
+                && !answer.trim().is_empty()
+                && answer.len() <= 8000
+                && (question.allow_free_text
+                    || question.options.iter().any(|option| option.label == *answer))
+        })
+    })
 }
 
 #[cfg(test)]
@@ -123,5 +138,23 @@ mod tests {
         )
         .is_err());
         assert!(parse(json!({"questions":[{"id":"a","prompt":"Choix ?"}]})).is_ok());
+    }
+    #[test]
+    fn a_question_may_stay_unanswered_but_a_wrong_answer_is_refused() {
+        let args = parse(json!({"questions":[
+            {"id":"a","prompt":"Choix ?","allow_free_text":false,"options":[{"label":"Oui","description":"o"},{"label":"Non","description":"n"}]},
+            {"id":"b","prompt":"Texte ?"}
+        ]}))
+        .unwrap();
+        let fits = |pairs: &[(&str, &str)]| {
+            let answers = pairs.iter().map(|(k, v)| ((*k).to_owned(), (*v).to_owned())).collect();
+            answers_fit(&args.questions, &answers)
+        };
+        assert!(fits(&[]));
+        assert!(fits(&[("b", "ok")]));
+        assert!(fits(&[("a", "Oui"), ("b", "ok")]));
+        assert!(!fits(&[("a", "Peut-être")]));
+        assert!(!fits(&[("b", " ")]));
+        assert!(!fits(&[("inconnue", "ok")]));
     }
 }

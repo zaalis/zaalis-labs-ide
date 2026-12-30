@@ -204,17 +204,17 @@ svg { width: 22px; height: 22px; fill: none; stroke: currentColor; stroke-width:
 .chip button svg { width: 12px; height: 12px; }
 .chip.loading { opacity: .6; }
 .composer { display: flex; align-items: flex-end; gap: 8px; }
-.plus-btn { width: 36px; height: 36px; border-radius: 50%; background: var(--bg-3); flex: none; margin-right: 6px; transition: transform .35s var(--spring), background .2s; }
+.plus-btn { width: 44px; height: 44px; border-radius: 50%; background: var(--bg-3); flex: none; margin-right: 6px; transition: transform .35s var(--spring), background .2s; }
 .plus-btn[aria-expanded="true"] { --pre: rotate(45deg); }
 .field { flex: 1; min-width: 0; display: flex; align-items: flex-end; min-height: 44px; border-radius: 24px; background: var(--bg-2); border: 1px solid var(--line-2); padding: 3px 4px; transition: border-color .2s; }
 .field textarea:focus, .field textarea:focus-visible { outline: none; }
-textarea { flex: 1; min-width: 0; resize: none; border: 0; outline: 0; background: transparent; color: var(--text); font: inherit; font-size: 16.5px; line-height: 1.4; padding: 8px 0; max-height: clamp(36px, 20vh, 150px); }
+textarea { flex: 1; min-width: 0; resize: none; border: 0; outline: 0; background: transparent; color: var(--text); font: inherit; font-size: 16.5px; line-height: 1.4; padding: 10.5px 0; max-height: clamp(44px, 20vh, 150px); }
 textarea::placeholder { color: var(--text-3); }
-.mic-btn { width: 36px; height: 36px; border-radius: 50%; flex: none; }
+.mic-btn { width: 44px; height: 44px; border-radius: 50%; flex: none; }
 .mic-btn.rec { background: var(--danger); color: #fff; animation: pulse 1.2s ease-in-out infinite; }
 .mic-btn.busy { opacity: .5; pointer-events: none; }
 @keyframes pulse { 50% { box-shadow: 0 0 0 7px color-mix(in srgb, var(--danger) 25%, transparent); } }
-.send-btn { width: 36px; height: 36px; border-radius: 50%; background: var(--accent); color: #fff; display: grid; place-items: center; flex: none; animation: pop .35s var(--spring) both; }
+.send-btn { width: 44px; height: 44px; border-radius: 50%; background: var(--accent); color: #fff; display: grid; place-items: center; flex: none; animation: pop .35s var(--spring) both; }
 .send-btn svg { width: 19px; height: 19px; stroke-width: 2.4; }
 .plus-menu { position: absolute; left: 22px; bottom: calc(100% - 4px); width: 220px; margin: 0; padding: 6px; border-radius: 20px; background: color-mix(in srgb, var(--bg-2) 55%, transparent); backdrop-filter: blur(30px) saturate(180%); -webkit-backdrop-filter: blur(30px) saturate(180%); border: 1px solid var(--line-2); box-shadow: var(--shadow); transform-origin: 20px 100%; animation: menu-in .38s var(--spring) both; }
 @keyframes menu-in { from { opacity: 0; transform: scale(.85) translateY(8px); } }
@@ -352,11 +352,11 @@ button.item:active { background: var(--line); }
 .app .link-card { overflow: hidden; }
 .app .topbar .icon-btn { width: 44px; height: 44px; border-radius: 50%; }
 .app .top-glyph { padding: 5px 16px 5px 7px; border-radius: 99px; }
-.app .field { border-radius: 26px; min-height: 48px; padding: 4px 5px; align-items: flex-end; }
+.app .field { border-radius: 27px; min-height: 52px; padding: 3px 4px; align-items: flex-end; }
 .app .confirm { border-radius: 26px; }
 .app .plus-menu, .app .pop { border: 0; }
 /* Buttons sitting inside a glass bar get only a light rim (no second blur). */
-.app .plus-btn { background: rgba(255, 255, 255, .08); box-shadow: inset 0 0 0 1px rgba(255, 255, 255, .10); width: 38px; height: 38px; margin-right: 6px; }
+.app .plus-btn { background: rgba(255, 255, 255, .08); box-shadow: inset 0 0 0 1px rgba(255, 255, 255, .10); width: 44px; height: 44px; margin-right: 6px; }
 .app .send-btn { box-shadow: 0 4px 14px color-mix(in srgb, var(--accent) 35%, transparent); }
 
 /* Elastic buttons (see glass.js: while stretched, the transform is set inline and follows the finger). */

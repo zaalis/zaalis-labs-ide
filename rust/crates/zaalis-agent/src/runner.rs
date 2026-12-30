@@ -63,9 +63,50 @@ enum ToolCategory {
 fn tool_category(name: &str) -> ToolCategory {
     match name {
         "write" | "apply_patch" | "edit" => ToolCategory::Mutate,
-        "read" | "grep" | "code_search" | "list" | "tree" | "glob" | "lsp" => ToolCategory::Verify,
+        // Seeing that a file exists says nothing about what it holds: list,
+        // tree and glob are not verifications. `run` is judged on its result.
+        "read" | "grep" | "code_search" | "lsp" | "git_diff" => ToolCategory::Verify,
         _ => ToolCategory::Other,
     }
+}
+
+/// A test, build or lint that ended well: the best verification there is.
+fn is_passed_check(name: &str, command: Option<&str>, outcome: &ToolOutcome) -> bool {
+    let ToolOutcome::Ok { result, .. } = outcome else {
+        return false;
+    };
+    let passed = |value: &serde_json::Value| value.get("exit_code").and_then(serde_json::Value::as_i64) == Some(0);
+    match name {
+        "run" => command.is_some_and(is_check_command) && passed(result),
+        // A long suite started in the background and followed to its end.
+        "process" => {
+            let ended = result.get("processes").and_then(serde_json::Value::as_array).cloned().unwrap_or_else(|| vec![result.clone()]);
+            ended.iter().all(passed)
+                && ended.iter().any(|process| process.get("command").and_then(serde_json::Value::as_str).is_some_and(is_check_command))
+        }
+        _ => false,
+    }
+}
+
+fn is_check_command(command: &str) -> bool {
+    const PLAIN: &[&str] = &["cd", "mkdir", "md", "echo", "git", "rm", "del", "rmdir", "rd", "copy", "cp", "move", "mv", "type", "cat", "dir", "ls", "set"];
+    const CHECKS: &[&str] = &[
+        "test", "tests", "check", "build", "lint", "typecheck", "verify", "compile", "tsc", "clippy", "eslint", "ruff",
+        "mypy", "pytest", "unittest", "jest", "vitest", "mocha", "playwright", "make", "msbuild", "javac", "gcc", "g++", "clang",
+    ];
+    command.to_lowercase().split(['&', '|', ';', '\n']).any(|part| {
+        let mut words = part.split(|c: char| !(c.is_alphanumeric() || c == '+')).filter(|word| !word.is_empty());
+        let Some(first) = words.next() else {
+            return false;
+        };
+        !PLAIN.contains(&first) && (CHECKS.contains(&first) || words.any(|word| CHECKS.contains(&word)))
+    })
+}
+
+/// The command of a `run` call, also when it goes through `tool_call`.
+fn run_command(call: &ProviderToolInvocation) -> Option<String> {
+    let input = if call.name == "tool_call" { call.arguments.get("arguments")? } else { &call.arguments };
+    input.get("command").and_then(serde_json::Value::as_str).map(str::to_owned)
 }
 
 fn is_parallel_safe_tool(name: &str) -> bool {
@@ -674,7 +715,11 @@ pub(crate) async fn run_agent(
                                 verified_since_mutation = false;
                             }
                             ToolCategory::Verify => verified_since_mutation = true,
-                            ToolCategory::Other => {}
+                            ToolCategory::Other => {
+                                if is_passed_check(&effective_name, run_command(&call).as_deref(), &outcome) {
+                                    verified_since_mutation = true;
+                                }
+                            }
                         }
                     }
                     history.push(Message::Tool {
@@ -791,7 +836,11 @@ pub(crate) async fn run_agent(
                                 verified_since_mutation = false;
                             }
                             ToolCategory::Verify => verified_since_mutation = true,
-                            ToolCategory::Other => {}
+                            ToolCategory::Other => {
+                                if is_passed_check(&effective_name, run_command(&call).as_deref(), &outcome) {
+                                    verified_since_mutation = true;
+                                }
+                            }
                         }
                     }
                     let call_name = effective_name;
@@ -890,7 +939,7 @@ pub(crate) async fn run_agent(
         {
             completion_nudged = true;
             history.push(Message::user(
-                "Avant de conclure : relis les fichiers que tu as créés ou modifiés et vérifie que le résultat correspond réellement à la demande. Corrige si nécessaire, puis fais un court bilan au passé de ce qui a été réellement fait.",
+                "Avant de conclure : lance le test, la compilation ou le contrôle du projet s'il en existe un, sinon relis les fichiers que tu as créés ou modifiés, et vérifie que le résultat correspond réellement à la demande. Corrige si nécessaire, puis fais un court bilan au passé de ce qui a été réellement fait.",
             ));
             continue;
         }
@@ -1501,6 +1550,23 @@ fn workspace_for_node(session: &SessionInner, node: &AgentNode) -> Result<zaalis
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_check_that_passed_counts_as_a_verification() {
+        for command in ["npm test", "npm run build", "cargo clippy --workspace", "cd app && npx tsc -p .", "py -m pytest -q", "make"] {
+            assert!(is_check_command(command), "{command}");
+        }
+        for command in ["dir", "mkdir build", "git add tests", "type test.txt", "node serveur.js", "echo test", ""] {
+            assert!(!is_check_command(command), "{command}");
+        }
+        let ok = |result: serde_json::Value| ToolOutcome::Ok { summary: String::new(), result, duration_ms: 0 };
+        assert!(is_passed_check("run", Some("npm test"), &ok(serde_json::json!({"exit_code":0}))));
+        assert!(!is_passed_check("run", Some("npm test"), &ok(serde_json::json!({"exit_code":1}))));
+        assert!(!is_passed_check("run", Some("dir"), &ok(serde_json::json!({"exit_code":0}))));
+        assert!(is_passed_check("process", None, &ok(serde_json::json!({"processes":[{"command":"cargo test","exit_code":0}]}))));
+        assert!(!is_passed_check("process", None, &ok(serde_json::json!({"command":"cargo test","running":true,"exit_code":null}))));
+        assert!(matches!(tool_category("list"), ToolCategory::Other));
+    }
     use serde_json::json;
 
     #[test]

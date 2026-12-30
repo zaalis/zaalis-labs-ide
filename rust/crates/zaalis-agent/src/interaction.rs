@@ -33,9 +33,10 @@ impl InteractionHub {
     pub fn decide_clarification(&self, id: &RequestId, answer: zaalis_protocol::ClarificationAnswers) -> Result<()> {
         let mut questions=self.questions.lock().expect("questions lock poisoned");
         let pending=questions.get(id).ok_or_else(||ZaalisError::not_found("question inconnue"))?;
-        if answer.len()!=pending.len() || pending.iter().any(|question|answer.get(&question.id).is_none_or(|text|
-            text.trim().is_empty() || text.len()>8000 || (!question.allow_free_text && !question.options.iter().any(|option|option.label==*text)))) {
-            return Err(ZaalisError::invalid("réponses manquantes ou incompatibles avec les questions"));
+        // A question may be left without an answer (dialog closed, empty line):
+        // refusing that would leave the turn waiting for ever.
+        if !crate::clarify::answers_fit(pending, &answer) {
+            return Err(ZaalisError::invalid("réponses incompatibles avec les questions"));
         }
         questions.remove(id);
         resolve_waiter(&self.clarifications, id, answer)

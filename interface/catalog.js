@@ -282,7 +282,7 @@
                     upsert(key, { state: 'error', error: T('Téléchargement interrompu.', 'Download interrupted.') });
                 }
             }
-        } catch {
+        } catch { /* server busy: next poll */
         } finally {
             polling = false;
         }
@@ -647,7 +647,7 @@
                         const best = quants.find((q) => q.recommended);
                         sizes.set(id, best ? bytes(best.size) : '');
                         label.textContent = sizes.get(id);
-                    } catch {}
+                    } catch { /* size unknown: the row stays without it */ }
                 }
                 sizeWorkers--;
             })();

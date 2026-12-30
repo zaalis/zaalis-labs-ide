@@ -40,7 +40,7 @@
     // Haptics: Android vibrates; iOS 18 Safari ticks when a switch input toggles.
     function haptic() {
         if (S.me && S.me.settings.haptics === false) return;
-        try { if (navigator.vibrate) { navigator.vibrate(8); return; } $('haptic').click(); } catch {}
+        try { if (navigator.vibrate) { navigator.vibrate(8); return; } $('haptic').click(); } catch { /* no vibration here */ }
     }
     addEventListener('glyphes:haptic', haptic);
     const fmtTime = (t) => new Date(t).toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' });
@@ -135,7 +135,7 @@
         loadModels().catch(() => {});
     }
     function safeGet(k) { try { return localStorage.getItem(k); } catch { return null; } }
-    function safeSet(k, v) { try { localStorage.setItem(k, v); } catch {} }
+    function safeSet(k, v) { try { localStorage.setItem(k, v); } catch { /* private browsing: not kept */ } }
 
     let loginGlyph;
     function showLogin(data, hint) {
@@ -621,7 +621,7 @@
         renderConfirm(); renderList(); renderTop();
     }
     async function refreshActions() {
-        try { S.actions = (await api('GET', '/api/actions')).actions; renderConfirm(); } catch {}
+        try { S.actions = (await api('GET', '/api/actions')).actions; renderConfirm(); } catch { /* offline: refreshed on the next connection */ }
     }
 
     // ------------------------------------------------------------------ live events
@@ -1114,7 +1114,7 @@
                 if (glyphId !== S.current) return;
                 taskData = { ...tasks, pins: pinned.pins };
                 paintTasks();
-            } catch {}
+            } catch { /* offline: the next event refreshes the list */ }
         }, 250);
     }
     function buildTasks(body) { fillTasks(body); refreshTasks(); }
@@ -1164,7 +1164,7 @@
         varRow.append(grid); body.append(varRow);
         const modeRow = el('div', 'form-row mode-row'); modeRow.append(el('div', 'label', 'Mode'));
         const modeHint = el('p', 'hint');
-        const syncHint = () => { modeHint.textContent = draft.mode === 'autonomous' ? 'Il agit seul, sans te demander. Une suppression définitive attend toujours ta confirmation explicite.' : 'Il prépare tout et te demande Confirmer / Refuser avant chaque action (envoi, création, modification).'; };
+        const syncHint = () => { modeHint.textContent = draft.mode === 'autonomous' ? 'Il agit seul, sans te demander. Une suppression définitive attend toujours ta confirmation, comme un destinataire ou un site inconnu après la lecture d’un mail ou d’une page.' : 'Il prépare tout et te demande Confirmer / Refuser avant chaque action (envoi, création, modification).'; };
         modeRow.append(seg([['supervised', 'Supervisé'], ['autonomous', 'Autonome']], draft.mode, (v) => { draft.mode = v; syncHint(); }), modeHint); syncHint();
         body.append(modeRow);
         const modelRow = el('div', 'form-row'); modelRow.append(el('label', '', 'Modèle IA'));
@@ -1210,8 +1210,22 @@
                 return row;
             })));
         }).catch(() => {});
+        const memoryWrap = el('div'); memoryWrap.style.marginTop = '22px'; body.append(memoryWrap);
+        api('GET', `/api/glyphs/${g.id}/memory`).then(({ memory }) => {
+            if (!memory.length) return;
+            memoryWrap.append(group('Ce qu’il a retenu', ...memory.map(fact => {
+                const x = el('button', 'pill', 'Oublier'); x.type = 'button'; x.style.background = 'var(--bg-2)'; x.style.color = 'var(--danger)';
+                const row = item({ icon: ICON.clock, color: '#8e8e93', label: fact.text, sub: fmtDay(fact.createdAt), control: x });
+                x.addEventListener('click', async () => {
+                    haptic(); x.disabled = true;
+                    try { const left = (await api('DELETE', `/api/glyphs/${g.id}/memory/${fact.id}`)).memory; if (left.length) row.remove(); else memoryWrap.replaceChildren(); }
+                    catch (error) { toast(error.message, true); x.disabled = false; }
+                });
+                return row;
+            })));
+        }).catch(() => {});
         const tools = group('',
-            item({ icon: g.status === 'paused' ? ICON.play : ICON.pause, color: '#8e8e93', label: g.status === 'paused' ? 'Reprendre' : 'Mettre en pause', sub: g.status === 'paused' ? '' : 'Plus aucune mission tant qu’il est en pause', onClick: async () => {
+            item({ icon: g.status === 'paused' ? ICON.play : ICON.pause, color: '#8e8e93', label: g.status === 'paused' ? 'Reprendre' : 'Mettre en pause', sub: g.status === 'paused' ? '' : 'Les rappels uniques partiront à la reprise', onClick: async () => {
                 await api('POST', `/api/glyphs/${g.id}/${g.status === 'paused' ? 'resume' : 'pause'}`); closeSheet(); } }),
             item({ icon: ICON.erase, color: '#8e8e93', label: 'Effacer la conversation', onClick: async () => {
                 if (!confirm(`Effacer toute la conversation avec ${g.name} ?`)) return;
@@ -1405,7 +1419,7 @@
             pushEnabled = !!sub && Notification.permission === 'granted';
             if (sub) api('POST', '/api/push/subscribe', { subscription: sub.toJSON() }).catch(() => {});
             navigator.serviceWorker.addEventListener('message', (e) => { if (e.data && e.data.glyphId) select(e.data.glyphId); });
-        } catch {}
+        } catch { /* the app works without a service worker */ }
     }
     function b64(s) { const pad = '='.repeat((4 - s.length % 4) % 4); const raw = atob((s + pad).replace(/-/g, '+').replace(/_/g, '/')); return Uint8Array.from(raw, c => c.charCodeAt(0)); }
     async function enablePush() {

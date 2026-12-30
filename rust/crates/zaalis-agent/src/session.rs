@@ -43,6 +43,13 @@ pub struct AgentSessionSnapshot {
     pub plan_mode: bool,
     #[serde(default)]
     pub event_seq: u64,
+    #[serde(default = "default_language")]
+    pub language: String,
+}
+
+/// Sessions saved before the language was kept were French.
+fn default_language() -> String {
+    "fr".into()
 }
 
 #[derive(Debug, Clone)]
@@ -51,7 +58,10 @@ pub struct SessionConfig {
     pub workspace: Workspace,
     pub mode: SessionRunMode,
     pub system_prompt: String,
-    /// Bounded conventions from AGENTS.md and ZAALIS.md at the workspace root.
+    /// `fr` or `en`: the interface language, used when the user's is unclear.
+    pub language: String,
+    /// Bounded conventions from AGENTS.md, ZAALIS.md and CLAUDE.md at the
+    /// workspace root, and where the ones of sub-folders are.
     /// They are rendered as lower-priority project guidance by the prompt composer.
     pub project_guidance: String,
     pub max_concurrency: usize,
@@ -71,6 +81,7 @@ impl SessionConfig {
             system_prompt:
                 "Tu es un agent Zaalis. Utilise les outils typés, vérifie ton travail, et rapporte au passé ce que tu as réellement fait."
                     .into(),
+            language: "fr".into(),
             project_guidance,
             max_concurrency: 8,
             usage_store: None,
@@ -210,6 +221,7 @@ impl AgentSession {
             reports: self.inner.reports.lock().await.clone(),
             plan_mode: self.inner.plan_mode.load(Ordering::SeqCst),
             event_seq: self.inner.events.current_sequence(),
+            language: self.inner.config.language.clone(),
         }
     }
 

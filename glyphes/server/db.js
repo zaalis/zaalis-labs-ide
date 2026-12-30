@@ -79,6 +79,15 @@ CREATE TABLE IF NOT EXISTS pins (
   glyph_id TEXT NOT NULL REFERENCES glyphs(id) ON DELETE CASCADE, kind TEXT NOT NULL,
   name TEXT NOT NULL, files TEXT NOT NULL, created_at INTEGER NOT NULL);
 CREATE INDEX IF NOT EXISTS pins_glyph ON pins(glyph_id, created_at);
+CREATE TABLE IF NOT EXISTS memories (
+  id TEXT PRIMARY KEY, user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  glyph_id TEXT NOT NULL REFERENCES glyphs(id) ON DELETE CASCADE, text TEXT NOT NULL,
+  external INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL);
+CREATE INDEX IF NOT EXISTS memories_glyph ON memories(glyph_id, created_at);
+CREATE TABLE IF NOT EXISTS summaries (
+  glyph_id TEXT PRIMARY KEY REFERENCES glyphs(id) ON DELETE CASCADE,
+  user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE, text TEXT NOT NULL,
+  upto INTEGER NOT NULL, updated_at INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS link_codes (
   code TEXT PRIMARY KEY, label TEXT, status TEXT NOT NULL, user_id TEXT, token TEXT,
   created_at INTEGER NOT NULL);

@@ -322,7 +322,6 @@ async function sendAgentTask(input) {
     showMemberState(leadCard, 'running');
     let leadState = 'done';
 
-    const leadIsLocal = leadAgent.agent === 'local' || leadAgent.agent === 'gguf';
     // The lead runs the full engine (same tools as Chat and the CLI), so its
     // role prompt must NOT carry the old 4-block text protocol: the engine
     // supplies its own tool protocol and applies the changes server-side.

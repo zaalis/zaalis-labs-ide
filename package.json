@@ -8,7 +8,9 @@
   "scripts": {
     "start": "node src/app/server.js",
     "test": "node --test \"test/*.test.js\"",
-    "lint": "eslint src eslint.config.js test/fixtures",
+    "test:glyphes": "node --test \"glyphes/server/test/*.test.js\"",
+    "evaluate": "node scripts/evaluate-agent.cjs",
+    "lint": "eslint src eslint.config.js test/fixtures glyphes/server interface",
     "typecheck": "tsc -p .",
     "check:large-files": "node scripts/check-large-files.js",
     "check:mojibake": "node scripts/check-mojibake.js",
@@ -55,6 +57,7 @@
     "@yao-pkg/pkg": "^6.22.0",
     "electron": "^42.5.0",
     "eslint": "^9.39.5",
+    "espree": "^10.4.0",
     "globals": "^17.15.1",
     "node-pty": "^1.1.0",
     "png2icons": "^2.0.1",

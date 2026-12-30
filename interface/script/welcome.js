@@ -12,15 +12,14 @@
  const greeting=hour=>hour>=5&&hour<18?uiText('Bonjour'):hour>=18&&hour<23?uiText('Bonsoir'):uiText('Bonne nuit');
  const random=new Uint32Array(1);crypto.getRandomValues(random);const choice=random[0];
  function message(date=new Date(),project){const group=project&&choice%3===0?'project':band(date.getHours());return {title:[greeting(date.getHours()),String(state.profile?.pseudo||'').trim().split(/[\s_.@-]+/)[0]].filter(Boolean).join(' '),text:uiText(phrases[group][choice%10]).replaceAll('{project}',project||'Votre projet')};}
- function logo(){const svg=document.querySelector('#topbar .logo svg')?.cloneNode(true);if(svg){svg.classList.add('launch-logo');svg.setAttribute('aria-hidden','true');}return svg;}
  function render(){
   const project=(state.projectRoot||state.lastProjectRoot||getRecentProjects()?.[0]||'').replace(/[\\/]+$/,'').split(/[\\/]/).pop();
   const m=message(new Date(),project),editor=document.getElementById('welcome-screen');
-  if(editor){editor.replaceChildren();const icon=logo(),title=document.createElement('h1'),sub=document.createElement('p');title.textContent=m.title;sub.textContent=m.text;sub.className='welcome-sub';editor.append(title,sub);}
+  if(editor){editor.replaceChildren();const title=document.createElement('h1'),sub=document.createElement('p');title.textContent=m.title;sub.textContent=m.text;sub.className='welcome-sub';editor.append(title,sub);}
   const chat=document.getElementById('chat-messages');
   // Only the initial placeholder is replaced. New chats and history keep their own state.
   const placeholder=chat?.querySelector('[data-i18n="chat-default-msg"]');
-  if(placeholder&&chat.children.length===1){const welcome=document.createElement('div');welcome.className='launch-welcome';welcome.dataset.launchWelcome='true';const icon=logo(),title=document.createElement('h2'),sub=document.createElement('p');title.textContent=m.title;sub.textContent=m.text;welcome.append(title,sub);chat.replaceChildren(welcome);}
+  if(placeholder&&chat.children.length===1){const welcome=document.createElement('div');welcome.className='launch-welcome';welcome.dataset.launchWelcome='true';const title=document.createElement('h2'),sub=document.createElement('p');title.textContent=m.title;sub.textContent=m.text;welcome.append(title,sub);chat.replaceChildren(welcome);}
   const visible=chat?.querySelector('[data-launch-welcome]');if(visible){visible.querySelector('h2').textContent=m.title;visible.querySelector('p').textContent=m.text;}
  }
  window.ZaalisWelcome={render,message,phrases,band};

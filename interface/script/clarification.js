@@ -1,5 +1,6 @@
 /* Structured questions are serialized so parallel agents cannot overwrite an
- * unanswered question. Escape submits no answers, allowing a safe cancellation. */
+ * unanswered question. Escape sends no answer: the engine
+ * then tells the agent that the questions were left open. */
 (() => {
     'use strict';
     const { node, button, field, dialog } = window.ZaalisCollabUI;

@@ -1,3 +1,6 @@
+/* Fonts served by the IDE itself: same look offline, and no request to Google. */
+@font-face{font-family:'Inter';src:url('fonts/inter.woff2') format('woff2');font-weight:100 900;font-display:swap;}
+@font-face{font-family:'JetBrains Mono';src:url('fonts/jetbrains-mono.woff2') format('woff2');font-weight:100 800;font-display:swap;}
 /* =============================================
    zaalis IDE - Dark Theme
    ============================================= */

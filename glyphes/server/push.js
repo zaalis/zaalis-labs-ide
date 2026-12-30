@@ -3,7 +3,7 @@
 // (iOS 16.4+). Keys are generated once and kept in the database.
 const db = require('./db');
 let webpush = null;
-try { webpush = require('web-push'); } catch {}
+try { webpush = require('web-push'); } catch { /* not installed (development): no notifications */ }
 
 function init() {
   if (!webpush) return;

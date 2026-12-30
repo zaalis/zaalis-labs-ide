@@ -25,8 +25,8 @@ const events = require('./events');
 const push = require('./push');
 const agent = require('./agent');
 const scheduler = require('./scheduler');
-const tools = require('./tools');
 const attachments = require('./attachments');
+const memory = require('./memory');
 const tasks = require('./tasks');
 push.init();
 agent.init(DATA_DIR);
@@ -277,7 +277,7 @@ async function api(req, res, url) {
     const allowed = { theme: ['system', 'dark', 'black', 'light'], font: ['system', 'rounded', 'serif', 'mono'] };
     for (const [k, list] of Object.entries(allowed)) if (body[k] !== undefined && list.includes(body[k])) s[k] = body[k];
     for (const k of ['haptics', 'notifications', 'location']) if (typeof body[k] === 'boolean') s[k] = body[k];
-    if (typeof body.timezone === 'string' && body.timezone.length < 60) { try { new Intl.DateTimeFormat('fr', { timeZone: body.timezone }); s.timezone = body.timezone; } catch {} }
+    if (typeof body.timezone === 'string' && body.timezone.length < 60) { try { new Intl.DateTimeFormat('fr', { timeZone: body.timezone }); s.timezone = body.timezone; } catch { /* unknown time zone: the current one stays */ } }
     if (body.defaultModel !== undefined) s.defaultModel = body.defaultModel ? String(body.defaultModel).slice(0, 160) : null;
     if (body.location === false) db.run('DELETE FROM locations WHERE user_id = ?', uid);
     db.run('UPDATE users SET settings = ? WHERE id = ?', JSON.stringify(s), uid);
@@ -329,7 +329,9 @@ async function api(req, res, url) {
       return send(res, 200, { glyph: agent.publicGlyph(db.get('SELECT * FROM glyphs WHERE id = ?', gid)) });
     }
     if (!sub && m === 'DELETE') {
+      const files = attachments.filesOf(uid, gid);
       db.run('DELETE FROM glyphs WHERE id = ? AND user_id = ?', gid, uid);
+      attachments.release(uid, files);
       events.emit(uid, 'glyph-deleted', { id: gid });
       return send(res, 200, { ok: true });
     }
@@ -337,12 +339,16 @@ async function api(req, res, url) {
     if (sub === 'messages' && m === 'POST') { const b = await readJson(req); return send(res, 201, { message: agent.userMessage(uid, gid, b.text, b.files, b.reply) }); }
     if (sub === 'pins' && m === 'GET') return send(res, 200, { pins: attachments.pins(uid, gid) });
     if (sub === 'pins' && m === 'POST') return send(res, 201, { pins: attachments.pin(uid, gid, await readJson(req)) });
+    if (sub === 'memory' && m === 'GET') return send(res, 200, { memory: memory.facts(uid, gid) });
     if (sub === 'read' && m === 'POST') { if (g.unread) agent.setGlyph(uid, gid, { unread: 0 }); return send(res, 200, { ok: true }); }
     if (sub === 'pause' && m === 'POST') { agent.setGlyph(uid, gid, { status: 'paused' }); return send(res, 200, { ok: true }); }
     if (sub === 'resume' && m === 'POST') { agent.setGlyph(uid, gid, { status: 'idle' }); agent.wake(uid, gid); return send(res, 200, { ok: true }); }
     if (sub === 'clear' && m === 'POST') {
       agent.cancelPending(uid, gid);
+      const files = attachments.filesOf(uid, gid, false);
       db.run('DELETE FROM messages WHERE glyph_id = ? AND user_id = ?', gid, uid);
+      memory.clearSummary(uid, gid);
+      attachments.release(uid, files);
       agent.setGlyph(uid, gid, { status: 'idle', task_label: '', unread: 0 });
       return send(res, 200, { ok: true });
     }
@@ -356,6 +362,11 @@ async function api(req, res, url) {
   if ((match = p.match(/^\/api\/glyphs\/(g_[\w-]+)\/pins\/(p_[\w-]+)$/)) && m === 'DELETE') {
     agent.glyphRow(uid, match[1]);
     return send(res, 200, { pins: attachments.unpin(uid, match[1], match[2]) });
+  }
+  if ((match = p.match(/^\/api\/glyphs\/(g_[\w-]+)\/memory\/(mem_[\w-]+)$/)) && m === 'DELETE') {
+    agent.glyphRow(uid, match[1]);
+    if (!memory.forget(uid, match[1], match[2])) throw fail(404, 'Élément introuvable.');
+    return send(res, 200, { memory: memory.facts(uid, match[1]) });
   }
   if ((match = p.match(/^\/api\/jobs\/(j_[\w-]+)$/)) && m === 'DELETE') { db.run("UPDATE jobs SET status = 'cancelled' WHERE id = ? AND user_id = ?", match[1], uid); return send(res, 200, { ok: true }); }
   if ((match = p.match(/^\/api\/jobs\/(inbox_[\w-]+)$/)) && m === 'DELETE') {
@@ -457,7 +468,7 @@ if (require.main === module) {
   server.listen(PORT, HOST, () => console.log(`[glyphes] ${process.env.PUBLIC_URL} (écoute ${HOST}:${PORT}, web ${WEB_DIR})`));
   db.run("UPDATE glyphs SET status = 'idle' WHERE status = 'working'");
   agent.recover();
-  scheduler.start();
+  scheduler.start(DATA_DIR);
   for (const sig of ['SIGTERM', 'SIGINT']) process.on(sig, () => { scheduler.stop(); server.close(() => process.exit(0)); setTimeout(() => process.exit(0), 3000).unref(); });
 }
 module.exports = { server, createSession, upsertUser, createGlyph };

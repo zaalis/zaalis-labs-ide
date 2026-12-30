@@ -135,7 +135,7 @@
         if (!drag.on) {
             if (dist < 4) return;
             drag.on = true; drag.el.classList.add('stretching');
-            try { drag.el.setPointerCapture(e.pointerId); } catch {}
+            try { drag.el.setPointerCapture(e.pointerId); } catch { /* pointer already released */ }
         }
         // Direction follows the finger smoothly (no jumps when it crosses an axis).
         const a = Math.atan2(dy, dx);

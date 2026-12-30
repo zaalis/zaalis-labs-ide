@@ -214,10 +214,10 @@ async function rustAgentHttp(req, res, next) {
       new Promise((resolve) => { const timer = setTimeout(() => resolve(null), 8000); timer.unref?.(); }),
     ]).catch(() => null);
     if (checkpoint) emit({ type: 'checkpoint', id: checkpoint.id, root });
-    // Every finished turn closes with a short report the user can scan.
+    // A turn that did real work closes with a short report; a simple answer does not.
     const finalReport = body.language === 'en'
-      ? 'FINAL REPORT (mandatory): always end your final answer with a short section titled "**Mini report**": 2 to 5 bullets saying what you did (files created or changed, commands run, results, checks performed) and what is left or not verified. When you only answered a question without acting, one line is enough. Never invent an action you did not take.'
-      : 'RAPPORT FINAL (obligatoire) : termine toujours ta réponse finale par une courte section intitulée « **Mini rapport** » : 2 à 5 puces qui disent ce que tu as fait (fichiers créés ou modifiés, commandes lancées, résultats, vérifications) et ce qui reste à faire ou n’a pas été vérifié. Si tu as seulement répondu à une question sans agir, une ligne suffit. N’invente jamais une action que tu n’as pas faite.';
+      ? 'FINAL REPORT: when this turn created or changed files, or ran significant work, end your final answer to the user with a short section titled "**Mini report**": 2 to 5 bullets saying what you did (files, commands, results, checks) and what is left or not verified. For a question, an explanation or a small talk, answer directly, without this section. Never invent an action you did not take.'
+      : 'RAPPORT FINAL : si ce tour a créé ou modifié des fichiers, ou demandé un travail conséquent, termine ta réponse finale à l’utilisateur par une courte section intitulée « **Mini rapport** » : 2 à 5 puces qui disent ce que tu as fait (fichiers, commandes, résultats, vérifications) et ce qui reste à faire ou n’a pas été vérifié. Pour une question, une explication ou un simple échange, réponds directement, sans cette section. N’invente jamais une action que tu n’as pas faite.';
     const servers = await agentMcpServersFor(req.user);
     if (hre) {
       laboratory = science.open({ user: req.user.id, root, port: PORT, dataDir: DATA_DIR,

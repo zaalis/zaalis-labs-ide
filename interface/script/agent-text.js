@@ -268,7 +268,7 @@ function extractEditBlocks(response) {
         if (!filePath) {
             for (const tok of info.split(/[\s:]+/).filter(Boolean)) {
                 if (tok.toLowerCase() === 'edit') continue;
-                if (/[\/\\]/.test(tok) || /\.[A-Za-z0-9]+$/.test(tok)) { filePath = tok; break; }
+                if (/[/\\]/.test(tok) || /\.[A-Za-z0-9]+$/.test(tok)) { filePath = tok; break; }
             }
         }
         if (!filePath) continue;
@@ -330,7 +330,7 @@ function extractFileBlocks(response) {
         // 2) a token on the info line that looks like a path ("js src/app.js", "src/app.js")
         if (!filePath && info) {
             for (const tok of info.split(/[\s:]+/).filter(Boolean)) {
-                if (/[\/\\]/.test(tok) || /\.[A-Za-z0-9]+$/.test(tok)) { filePath = tok; break; }
+                if (/[/\\]/.test(tok) || /\.[A-Za-z0-9]+$/.test(tok)) { filePath = tok; break; }
             }
         }
 

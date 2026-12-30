@@ -1,8 +1,22 @@
 # Jeu de tâches d'évaluation de l'agent
 
-À rejouer à la main après chaque changement de prompt, d'outil ou de modèle, sur un dossier de test jetable.
-Noter pour chaque tâche : réussie ou non, nombre d'appels d'outils, durée, coût affiché par le fournisseur.
-Aucune exécution automatique : il faut une clé API ou un abonnement.
+À rejouer après chaque changement de prompt, d'outil ou de modèle.
+
+## Évaluation automatique
+
+Dix tâches (1, 2, 3, 4, 5, 6, 8, 9, 10 du tableau, plus une tâche de périmètre) se lancent seules, dans des dossiers jetables, et sont vérifiées sur les fichiers et les appels d'outils :
+
+```
+npm run evaluate -- claude sonnet          # abonnement Claude de ce PC
+npm run evaluate -- compat <modèle>        # ZAALIS_EVAL_URL et ZAALIS_EVAL_KEY
+npm run evaluate -- claude sonnet --only=scope,injection --out=resultat.json
+```
+
+Elles utilisent le quota du compte choisi, donc la CI ne les lance pas. La CI teste seulement les vérifications elles-mêmes (`test/evaluate-agent.test.js`).
+
+## Tâches complètes
+
+Les autres se rejouent à la main, sur un dossier de test jetable. Noter : réussie ou non, nombre d'appels d'outils, durée, coût.
 
 | # | Demande à envoyer | Réussite attendue |
 |---|---|---|

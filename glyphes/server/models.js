@@ -53,6 +53,22 @@ function defaultModel(userId) {
 }
 
 // ---------------------------------------------------------------- calls
+// A busy or briefly unreachable provider is asked again; a refusal (key, quota
+// of the request, unknown model) is reported at once.
+const RETRY = { delays: [1500, 5000] };
+const temporary = (error) => !['AbortError', 'TimeoutError'].includes(error.name)
+  && (error.upstream ? error.upstream === 408 || error.upstream === 429 || error.upstream >= 500 : error.name === 'TypeError' || error.status === 429 || error.status >= 500);
+async function withRetry(call, signal) {
+  for (let attempt = 0; ; attempt++) {
+    try { return await call(); }
+    catch (error) {
+      if (attempt >= RETRY.delays.length || signal.aborted || !temporary(error)) throw error;
+      const wait = Math.max(RETRY.delays[attempt], Math.min(error.retryAfter || 0, 20) * 1000);
+      await new Promise(resolve => { const timer = setTimeout(resolve, wait); signal.addEventListener('abort', () => { clearTimeout(timer); resolve(); }, { once: true }); });
+      if (signal.aborted) throw error;
+    }
+  }
+}
 const SUB_LOCKS = new Map();
 async function chatgptSession(userId) {
   const creds = credentials(userId, 'chatgpt');
@@ -108,7 +124,7 @@ async function callKey(creds, model, messages, tools, signal) {
   const data = await response.json().catch(() => ({}));
   if (!response.ok) {
     const detail = (data.error && (data.error.message || data.error.code)) || data.message || `HTTP ${response.status}`;
-    throw Object.assign(new Error(`${creds.label} : ${String(detail).slice(0, 300)}`), { status: response.status === 429 ? 429 : 502 });
+    throw Object.assign(new Error(`${creds.label} : ${String(detail).slice(0, 300)}`), { status: response.status === 429 ? 429 : 502, upstream: response.status, retryAfter: Number(response.headers.get('retry-after')) || 0 });
   }
   const message = data.choices && data.choices[0] && data.choices[0].message;
   if (!message) throw Object.assign(new Error(`${creds.label} : réponse vide.`), { status: 502 });
@@ -122,11 +138,11 @@ async function complete(userId, modelRef, messages, tools, { signal } = {}) {
   const timeout = AbortSignal.timeout(180000);
   const merged = signal ? AbortSignal.any([signal, timeout]) : timeout;
   let result;
-  if (provider === 'chatgpt') result = await callChatgpt(userId, model, messages, tools, merged);
+  if (provider === 'chatgpt') result = await withRetry(() => callChatgpt(userId, model, messages, tools, merged), merged);
   else {
     const creds = credentials(userId, provider);
     if (!creds) throw Object.assign(new Error(`Le fournisseur « ${provider} » n’est pas connecté sur le serveur Glyphes.`), { status: 400, setup: true });
-    result = await callKey(creds, model, messages, tools, merged);
+    result = await withRetry(() => callKey(creds, model, messages, tools, merged), merged);
   }
   const day = new Date().toISOString().slice(0, 10), u = result.usage || {};
   db.run(`INSERT INTO usage (user_id, day, model, input, output, calls) VALUES (?, ?, ?, ?, ?, 1)
@@ -153,4 +169,4 @@ async function pollChatgpt(userId) {
   return { status: 'connected', email: session.email, plan: session.plan };
 }
 
-module.exports = { BUILTIN, credentials, saveCredentials, removeCredentials, catalog, defaultModel, complete, startChatgpt, pollChatgpt, assemble };
+module.exports = { BUILTIN, credentials, saveCredentials, removeCredentials, catalog, defaultModel, complete, startChatgpt, pollChatgpt, assemble, RETRY };

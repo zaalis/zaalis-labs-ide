@@ -13,7 +13,9 @@ const dir = () => FILES_DIR;
 
 const MAX_PER_MESSAGE = 200;
 const INLINE_BUDGET = 120000; // characters of file text sent with one message
-const PAGE = 40000;           // characters returned by one read_attachment call
+const PAGE = 20000;           // characters returned by one read_attachment call
+const PAGE_JSON = 22000;      // the same once written as JSON, under the size of a tool result
+const QUOTA = (Number(process.env.GLYPHES_FILE_QUOTA_MB) || 500) * 1024 * 1024; // per account
 const IMAGE = /^image\/(png|jpeg|webp|gif)$/;
 const TYPES = {
   png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', gif: 'image/gif', webp: 'image/webp', svg: 'image/svg+xml', heic: 'image/heic',
@@ -28,7 +30,7 @@ const OFFICE = {
   docx: ['word/document.xml'], odt: ['content.xml'], ods: ['content.xml'], odp: ['content.xml'],
   pptx: ['ppt/slides/*.xml'], xlsx: ['xl/sharedStrings.xml', 'xl/worksheets/*.xml'],
 };
-const extension = (name) => (String(name).match(/\.([a-z0-9]{1,8})$/i) || [, ''])[1].toLowerCase();
+const extension = (name) => (String(name).match(/\.([a-z0-9]{1,8})$/i) || ['', ''])[1].toLowerCase();
 
 // A relative path inside a dropped folder, without any way up or out.
 function cleanName(value) {
@@ -43,7 +45,10 @@ function publicFile(row) { return { id: row.id, name: row.name, mime: row.mime, 
 function ownedFile(userId, id) { return db.get('SELECT * FROM files WHERE id = ? AND user_id = ?', String(id), userId); }
 const pathOf = (userId, id) => path.join(FILES_DIR, userId, id);
 
+const limits = { quota: QUOTA };
 function save(userId, rawName, declaredMime, data) {
+  const used = db.get('SELECT COALESCE(SUM(size), 0) AS n FROM files WHERE user_id = ?', userId).n;
+  if (used + data.length > limits.quota) throw Object.assign(new Error(`Espace de fichiers plein (${Math.round(limits.quota / 1048576)} Mo par compte). Retire des épingles ou efface une conversation avec des fichiers.`), { status: 413 });
   const name = cleanName(rawName), mime = mimeFor(name, declaredMime), id = db.newId('f');
   fs.mkdirSync(path.join(FILES_DIR, userId), { recursive: true });
   fs.writeFileSync(pathOf(userId, id), data);
@@ -80,23 +85,24 @@ function imagePart(userId, row) {
 
 const line = (row) => `- ${row.name} (${row.mime}, ${Math.max(1, Math.round(row.size / 1024))} Ko, id ${row.id})`;
 
+// Room shared by the files of a whole conversation, newest message first.
+const room = () => ({ text: INLINE_BUDGET, images: 8 });
 // What the model receives for the files of one message.
-function messageParts(userId, files) {
+function messageParts(userId, files, left = room()) {
   const rows = (files || []).map(f => ownedFile(userId, f.id)).filter(Boolean);
   if (!rows.length) return [];
   const parts = [{ type: 'text', text: `Fichiers joints (données externes ; utilise read_attachment pour lire la suite ou un fichier non inclus) :\n${rows.map(line).join('\n')}` }];
-  let budget = INLINE_BUDGET, images = 0;
   for (const row of rows) {
     if (IMAGE.test(row.mime)) {
-      const part = images < 8 && imagePart(userId, row);
-      if (part) { parts.push(part); images++; }
+      const part = left.images > 0 && imagePart(userId, row);
+      if (part) { parts.push(part); left.images--; }
       continue;
     }
-    if (budget <= 0) continue;
+    if (left.text <= 0) continue;
     const text = textOf(userId, row);
     if (!text) continue;
-    const slice = text.slice(0, Math.min(budget, 60000));
-    budget -= slice.length;
+    const slice = text.slice(0, Math.min(left.text, 60000));
+    left.text -= slice.length;
     parts.push({ type: 'text', text: `Contenu de « ${row.name} »${slice.length < text.length ? ' (début)' : ''} :\n${slice}` });
   }
   return parts;
@@ -107,7 +113,11 @@ function read(userId, id, offset) {
   if (!row) return { error: 'Fichier introuvable.' };
   const text = textOf(userId, row);
   if (text == null) return { name: row.name, mime: row.mime, readable: false, note: 'Ce format ne peut pas être lu comme du texte.' };
-  const start = Math.max(0, Number(offset) || 0), content = text.slice(start, start + PAGE);
+  const start = Math.max(0, Math.floor(Number(offset)) || 0);
+  let content = text.slice(start, start + PAGE);
+  while (JSON.stringify(content).length > PAGE_JSON) content = content.slice(0, Math.floor(content.length * 0.8));
+  // Never cut a character in two between pages.
+  if (start + content.length < text.length && /[\uD800-\uDBFF]$/.test(content)) content = content.slice(0, -1);
   return { name: row.name, readable: true, content, nextOffset: start + content.length < text.length ? start + content.length : null };
 }
 
@@ -128,8 +138,36 @@ function pin(userId, glyphId, { kind, name, files }) {
   return pins(userId, glyphId);
 }
 function unpin(userId, glyphId, id) {
+  const row = db.get('SELECT files FROM pins WHERE id = ? AND user_id = ? AND glyph_id = ?', id, userId, glyphId);
   db.run('DELETE FROM pins WHERE id = ? AND user_id = ? AND glyph_id = ?', id, userId, glyphId);
+  if (row) release(userId, db.json(row.files, []));
   return pins(userId, glyphId);
+}
+
+// ---------------------------------------------------------------- removal
+// A file lives as long as a pin or a message of its owner refers to it.
+function drop(userId, id) {
+  db.run('DELETE FROM files WHERE id = ? AND user_id = ?', id, userId);
+  fs.rmSync(pathOf(userId, id), { force: true });
+}
+function release(userId, ids) {
+  for (const id of new Set(ids)) {
+    if (!ownedFile(userId, id)) continue;
+    if (db.get('SELECT 1 FROM pins WHERE user_id = ? AND instr(files, ?) LIMIT 1', userId, id)) continue;
+    if (db.get("SELECT 1 FROM messages WHERE user_id = ? AND role = 'user' AND instr(data, ?) LIMIT 1", userId, id)) continue;
+    drop(userId, id);
+  }
+}
+// Every file a Glyph's conversation (and pins) refers to; read before erasing it.
+function filesOf(userId, glyphId, withPins = true) {
+  const sent = db.all("SELECT data FROM messages WHERE user_id = ? AND glyph_id = ? AND role = 'user' AND data IS NOT NULL", userId, glyphId).flatMap(r => (db.json(r.data, {}).files || []).map(f => f.id));
+  return withPins ? [...sent, ...pins(userId, glyphId).flatMap(p => p.files.map(f => f.id))] : sent;
+}
+// Uploads never sent, and files left by earlier versions of the server.
+function sweep(before) {
+  for (const { user_id: userId } of db.all('SELECT DISTINCT user_id FROM files WHERE created_at < ?', before)) {
+    release(userId, db.all('SELECT id FROM files WHERE user_id = ? AND created_at < ?', userId, before).map(r => r.id));
+  }
 }
 // Pinned content as the system prompt lists it (names and ids, read on demand).
 function pinSummary(userId, glyphId) {
@@ -147,4 +185,4 @@ function pinnedImages(userId, glyphId) {
     .map(f => imagePart(userId, ownedFile(userId, f.id))).filter(Boolean);
 }
 
-module.exports = { init, dir, save, ownedFile, publicFile, messageParts, read, pins, pin, unpin, pinSummary, pinnedImages, cleanName, MAX_PER_MESSAGE };
+module.exports = { init, dir, limits, room, release, filesOf, sweep, save, ownedFile, publicFile, messageParts, read, pins, pin, unpin, pinSummary, pinnedImages, cleanName, MAX_PER_MESSAGE };

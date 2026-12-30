@@ -55,8 +55,9 @@ app.use((req, res, next) => {
   res.setHeader('Content-Security-Policy', [
     "default-src 'self'",
     glyphesPage ? "script-src 'self' https://maps.googleapis.com https://maps.gstatic.com" : "script-src 'self'",
-    "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
-    "font-src 'self' https://fonts.gstatic.com",
+    // Only the map of the Glyphes page still loads Google's own fonts.
+    glyphesPage ? "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com" : "style-src 'self' 'unsafe-inline'",
+    glyphesPage ? "font-src 'self' https://fonts.gstatic.com" : "font-src 'self'",
     glyphesPage ? "img-src 'self' data: blob: https://*.googleusercontent.com https://*.googleapis.com https://*.gstatic.com https://*.google.com https://*.ggpht.com" : "img-src 'self' data: blob:",
     glyphesPage ? "connect-src 'self' https://*.googleapis.com https://*.gstatic.com https://*.google.com" : "connect-src 'self'",
     glyphesPage ? "frame-src https://www.google.com" : "frame-src 'self'",

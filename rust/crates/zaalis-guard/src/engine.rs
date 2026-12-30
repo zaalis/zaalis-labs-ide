@@ -443,6 +443,17 @@ impl Guard {
                         summary: format!("{target} — {why}"),
                     };
                 }
+                // Passwords and API keys: what the model reads, it can repeat.
+                // One yes per file (or command) covers the rest of the session.
+                if reads_credentials(request, analysis)
+                    && !self.session_grants.contains(&session_key)
+                    && matching_rule(&self.persisted, request.kind, target).is_none()
+                {
+                    return Decision::Ask {
+                        reason: DecisionReason::ModeAsk,
+                        summary: format!("lecture d'un fichier de mots de passe ou de clés : {target}"),
+                    };
+                }
             }
             return Decision::Allow {
                 reason: DecisionReason::ModeAuto,
@@ -847,6 +858,29 @@ fn catastrophic(request: &AccessRequest, analysis: &CommandAnalysis) -> Option<&
         }
     }
     None
+}
+
+/// The content of a credential file (`.env`, `.npmrc`, `*.pem`…) is about to
+/// reach the model. Writing one, or saving it in a checkpoint, does not count.
+fn reads_credentials(request: &AccessRequest, analysis: &CommandAnalysis) -> bool {
+    match request.kind {
+        AccessKind::Read | AccessKind::Search => {
+            request.sensitive
+                && !request.tool.starts_with("checkpoint")
+                && !request.target_text().split(", ").all(is_template)
+        }
+        AccessKind::Execute => {
+            analysis.has(Finding::SensitiveRead)
+                && !analysis.segments.iter().flat_map(|segment| &segment.arguments).any(|argument| is_template(argument))
+        }
+        _ => false,
+    }
+}
+
+/// `.env.example` and its kin hold names, not secrets.
+fn is_template(path: &str) -> bool {
+    let path = path.trim_matches(['"', '\'']).to_ascii_lowercase();
+    [".example", ".sample", ".template", ".dist"].iter().any(|end| path.ends_with(end))
 }
 
 /// Private keys and cloud credentials: what a leaked transcript must never hold.

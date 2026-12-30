@@ -226,6 +226,12 @@ fn default_cols() -> u16 {
     80
 }
 
+/// The shell that receives the command, so the model writes the right syntax.
+#[cfg(windows)]
+const SHELL_NOTE: &str = " La commande passe par cmd.exe : syntaxe cmd (&&, %VAR%, dir, type) ; pour PowerShell, écris powershell -NoProfile -Command \"…\".";
+#[cfg(not(windows))]
+const SHELL_NOTE: &str = " La commande passe par sh (syntaxe POSIX).";
+
 #[async_trait]
 impl Tool for ExecTool {
     fn definition(&self) -> ToolDefinition {
@@ -264,7 +270,7 @@ impl Tool for ExecTool {
         };
         ToolDefinition {
             name: self.name().into(),
-            description: description.into(),
+            description: if matches!(self.kind, ExecKind::Run) { format!("{description}{SHELL_NOTE}") } else { description.into() },
             input_schema,
         }
     }

@@ -238,7 +238,7 @@ impl Daemon {
             SessionRunMode::Chat
         };
         let (runtime, checkpoints) =
-            self.build_runtime(workspace, mode, id.clone(), input.system_prompt.clone())?;
+            self.build_runtime(workspace, mode, id.clone(), input.system_prompt.clone(), &input.language)?;
         // Ensure `sessions` row exists before `add_root`/Swarm emits structural events into `StoreWriter`.
         let initial_stub = runtime.snapshot().await;
         self.store
@@ -476,10 +476,12 @@ impl Daemon {
         mode: SessionRunMode,
         id: SessionId,
         system_prompt: Option<String>,
+        language: &str,
     ) -> std::result::Result<(AgentSession, CheckpointStore), RpcError> {
         let mut config = SessionConfig::new(workspace.clone(), mode);
         config.usage_store = Some(Arc::clone(&self.store));
         config.session_id = id;
+        config.language = if language == "en" { "en" } else { "fr" }.into();
         if let Some(system_prompt) = system_prompt {
             if system_prompt.len() > 200_000 {
                 return Err(RpcError::invalid_params("system prompt trop volumineux"));
@@ -638,6 +640,7 @@ impl Daemon {
             snapshot.mode,
             snapshot.session_id.clone(),
             Some(snapshot.system_prompt.clone()),
+            &snapshot.language,
         )?;
         runtime.restore(snapshot).await.map_err(RpcError::from)?;
         runtime.resume_event_sequence(self.store.last_event_sequence(id).map_err(RpcError::from)?);

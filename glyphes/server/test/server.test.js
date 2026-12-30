@@ -275,7 +275,6 @@ test('restart resumes a saved read and blocks an external write with an unknown 
 });
 
 test('Gmail rules require confirmation and queue each matching email once', async () => {
-  const agent = require('../agent');
   const tools = require('../tools');
   const inbox = require('../inbox');
   const { createGlyph } = require('../index');

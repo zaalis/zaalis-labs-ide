@@ -12,11 +12,15 @@ function wallClock(timestamp, timeZone) {
 function nextDue(due, repeat, timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone, firstDue = due) {
   const day = 86400000;
   const date = new Date(wallClock(due, timeZone));
-  const hour = new Date(wallClock(firstDue, timeZone));
-  date.setUTCHours(hour.getUTCHours(), hour.getUTCMinutes(), hour.getUTCSeconds(), 0);
+  const first = new Date(wallClock(firstDue, timeZone));
+  date.setUTCHours(first.getUTCHours(), first.getUTCMinutes(), first.getUTCSeconds(), 0);
   if (repeat === 'daily') date.setUTCDate(date.getUTCDate() + 1);
   else if (repeat === 'weekly') date.setUTCDate(date.getUTCDate() + 7);
-  else if (repeat === 'monthly') date.setUTCMonth(date.getUTCMonth() + 1);
+  else if (repeat === 'monthly') {
+    // The 31st becomes the last day of a shorter month, then the 31st again.
+    const lastDay = new Date(Date.UTC(date.getUTCFullYear(), date.getUTCMonth() + 2, 0)).getUTCDate();
+    date.setUTCMonth(date.getUTCMonth() + 1, Math.min(first.getUTCDate(), lastDay));
+  }
   else if (repeat === 'weekdays') { do date.setUTCDate(date.getUTCDate() + 1); while ([0, 6].includes(date.getUTCDay())); }
   else return null;
 

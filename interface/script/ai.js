@@ -331,7 +331,7 @@ function fenceFilePath(info) {
     if (pm) return pm[1].replace(/^\.?\//, '');
     // A bare token on the info line that looks like a path (slash or extension).
     for (const tok of info.split(/[\s:]+/).filter(Boolean)) {
-        if (/[\/\\]/.test(tok) || /\.[A-Za-z0-9]+$/.test(tok)) return tok.replace(/^\.?\//, '');
+        if (/[/\\]/.test(tok) || /\.[A-Za-z0-9]+$/.test(tok)) return tok.replace(/^\.?\//, '');
     }
     return null;
 }
@@ -361,7 +361,7 @@ function renderMarkdown(src) {
         let editHunks = null, editPath = null;
         if (/(^|\s)edit(\s|$)/i.test(infoTrim.toLowerCase())) {
             const pm = infoTrim.match(/(?:path|file|filename)\s*[:=]\s*["'`]?([^\s"'`]+)/i);
-            editPath = pm ? pm[1].replace(/^\.?\//, '') : (infoTrim.split(/[\s:]+/).find(t => t.toLowerCase() !== 'edit' && (/[\/\\]/.test(t) || /\.[A-Za-z0-9]+$/.test(t))) || null);
+            editPath = pm ? pm[1].replace(/^\.?\//, '') : (infoTrim.split(/[\s:]+/).find(t => t.toLowerCase() !== 'edit' && (/[/\\]/.test(t) || /\.[A-Za-z0-9]+$/.test(t))) || null);
             if (editPath && typeof parseSearchReplace === 'function') editHunks = parseSearchReplace(code);
         }
         codeBlocks.push({ code: code.replace(/\n$/, ''), info: infoTrim, path: fenceFilePath(info), editPath, editHunks });
@@ -488,7 +488,7 @@ function openImageLightbox(url, alt) {
     cap.style.display = alt ? 'block' : 'none';
     const dl = $('#lightbox-download');
     dl.href = url;
-    dl.download = (alt ? alt.replace(/[^\w\-]+/g, '_').replace(/^_+|_+$/g, '').slice(0, 40) : 'image') + '.png';
+    dl.download = (alt ? alt.replace(/[^\w-]+/g, '_').replace(/^_+|_+$/g, '').slice(0, 40) : 'image') + '.png';
     modal.classList.add('active');
 }
 function closeImageLightbox() { const m = $('#image-lightbox'); if (m) m.classList.remove('active'); }

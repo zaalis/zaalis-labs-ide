@@ -258,7 +258,7 @@
             this.render();
         }
         render() {
-            const v = this.v, s = this.variant.sides, cy = bodyCenter(s);
+            const v = this.v, s = this.variant.sides;
             const breathe = 1 + Math.sin(this.t * (this.state === 'paused' ? 1.1 : 1.8)) * (this.state === 'paused' ? 0.022 : 0.012);
             // A head turn is faked in 2D: the body narrows a touch, the face slides
             // toward the turn and the far eye gets narrower than the near one.

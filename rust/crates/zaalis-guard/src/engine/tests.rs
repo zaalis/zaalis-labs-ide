@@ -188,7 +188,6 @@ fn autonomous_mode_runs_everything_ordinary_without_a_prompt() {
             "npm publish",
             "taskkill /F /IM node.exe",
             "echo $(git rev-parse HEAD)",
-            "cat .env",
             "python sqlmap.py --version",
             "gh pr create --fill",
         ] {
@@ -231,7 +230,25 @@ fn autonomous_mode_keeps_its_guard_rails() {
     }
     assert!(evaluate(PermissionMode::Auto, &request(AccessKind::Delete, "C:\\Users\\bob")).needs_prompt());
     assert!(evaluate(PermissionMode::Auto, &request(AccessKind::Read, "C:/Users/bob/.ssh/id_ed25519").sensitive(true)).needs_prompt());
-    assert!(evaluate(PermissionMode::Auto, &request(AccessKind::Read, ".env").sensitive(true)).is_allow());
+}
+
+#[test]
+fn autonomous_mode_asks_once_before_reading_passwords() {
+    let secret = request(AccessKind::Read, ".env").sensitive(true);
+    assert!(evaluate(PermissionMode::Auto, &secret).needs_prompt());
+    assert!(evaluate(PermissionMode::Auto, &request(AccessKind::Search, ".").sensitive(true)).needs_prompt());
+    assert!(evaluate(PermissionMode::Auto, &request(AccessKind::Execute, "type .env")).needs_prompt());
+    // "Ignorer les permissions" still asks nothing; ordinary work is not slowed.
+    assert!(evaluate(PermissionMode::Bypass, &secret).is_allow());
+    for access in [
+        request(AccessKind::Read, "src/app.js"),
+        request(AccessKind::Read, ".env.example").sensitive(true),
+        request(AccessKind::Write, ".env").sensitive(true),
+        request(AccessKind::Execute, "type .env.example"),
+        request(AccessKind::Execute, "npm test"),
+    ] {
+        assert!(evaluate(PermissionMode::Auto, &access).is_allow(), "{access:?}");
+    }
 }
 
 #[test]

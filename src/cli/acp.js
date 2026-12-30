@@ -44,7 +44,8 @@ function createAgent({ send, stream, post, model, submodel, version }) {
       }
       if (event.type === 'clarification_required') {
         say(event.questions.map(q => q.prompt).join('\n'));
-        void post('/api/rust-core/decision', { kind: 'clarification', sessionId: event.sessionId, requestId: event.requestId, answers: {} }).catch(() => cancel(state));
+        // The editor has no form for questions: the turn ends and the next message answers.
+        void cancel(state);
       }
     };
     try {

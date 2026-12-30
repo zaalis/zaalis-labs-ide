@@ -54,11 +54,11 @@ const TOOLS = [
     description: 'Crée un événement. Dates en ISO 8601 avec fuseau (ex. 2026-11-20T18:00:00+01:00).',
     parameters: { title: str('Titre'), start: str('Début'), end: str('Fin'), allDay: { type: 'boolean' }, location: str('Lieu'), description: str('Détails'), reminderMinutes: { type: 'integer', description: 'Rappel en minutes avant' } },
     required: ['title', 'start'], run: (u, a) => google.calendarCreate(u, a),
-    card: a => ({ title: 'Ajouter cet événement ?', fields: [['Titre', a.title], ['Début', when(a.start)], a.end && ['Fin', when(a.end)], a.location && ['Lieu', a.location]].filter(Boolean) }) },
+    card: (a, tz) => ({ title: 'Ajouter cet événement ?', fields: [['Titre', a.title], ['Début', when(a.start, tz)], a.end && ['Fin', when(a.end, tz)], a.location && ['Lieu', a.location]].filter(Boolean) }) },
   { name: 'calendar_update', plugin: 'calendar', kind: 'write', label: 'Préparation agenda', description: 'Modifie un événement existant.',
     parameters: { id: str('Id de l’événement'), title: str('Titre'), start: str('Début'), end: str('Fin'), location: str('Lieu'), description: str('Détails') }, required: ['id'],
     run: (u, a) => google.calendarUpdate(u, a),
-    card: a => ({ title: 'Modifier cet événement ?', fields: [a.title && ['Titre', a.title], a.start && ['Début', when(a.start)], a.end && ['Fin', when(a.end)], a.location && ['Lieu', a.location]].filter(Boolean) }) },
+    card: (a, tz) => ({ title: 'Modifier cet événement ?', fields: [a.title && ['Titre', a.title], a.start && ['Début', when(a.start, tz)], a.end && ['Fin', when(a.end, tz)], a.location && ['Lieu', a.location]].filter(Boolean) }) },
   { name: 'calendar_delete', plugin: 'calendar', kind: 'irreversible', label: 'Suppression événement', description: 'Supprime définitivement un événement. Exige la confirmation explicite de l’utilisateur.',
     parameters: { id: str('Id de l’événement'), title: str('Titre, pour l’affichage') }, required: ['id'], run: (u, a) => google.calendarDelete(u, a),
     card: a => ({ title: 'Supprimer définitivement cet événement ?', fields: [['Événement', a.title || a.id]] }) },
@@ -68,7 +68,7 @@ const TOOLS = [
   { name: 'tasks_create', plugin: 'tasks', kind: 'write', label: 'Création tâche', description: 'Crée une tâche ou un rappel dans Google Tasks.',
     parameters: { title: str('Titre'), notes: str('Détails'), due: str('Échéance (ISO 8601)'), list: str('Nom de la liste (créée si absente)') }, required: ['title'],
     run: (u, a) => google.tasksCreate(u, a),
-    card: a => ({ title: 'Créer cette tâche ?', fields: [['Tâche', a.title], a.due && ['Échéance', when(a.due)], a.list && ['Liste', a.list]].filter(Boolean), preview: a.notes }) },
+    card: (a, tz) => ({ title: 'Créer cette tâche ?', fields: [['Tâche', a.title], a.due && ['Échéance', when(a.due, tz)], a.list && ['Liste', a.list]].filter(Boolean), preview: a.notes }) },
   { name: 'tasks_complete', plugin: 'tasks', kind: 'write', label: 'Suivi tâches', description: 'Marque une tâche comme terminée.',
     parameters: { id: str('Id de la tâche'), list: str('Liste'), title: str('Titre, pour l’affichage') }, required: ['id'], run: (u, a) => google.tasksComplete(u, a),
     card: a => ({ title: 'Marquer cette tâche comme faite ?', fields: [['Tâche', a.title || a.id]] }) },
@@ -92,11 +92,12 @@ const TOOLS = [
   { name: 'web_search', plugin: 'web', kind: 'read', label: 'Recherche web', description: 'Recherche sur Internet.',
     parameters: { query: str('Requête') }, required: ['query'], run: (u, a) => web.search(a.query) },
   { name: 'web_read', plugin: 'web', kind: 'read', label: 'Recherche web', description: 'Lit le texte d’une page web publique.',
-    parameters: { url: str('Adresse https://…') }, required: ['url'], run: (u, a) => web.read(a.url) },
+    parameters: { url: str('Adresse https://…') }, required: ['url'], run: (u, a) => web.read(a.url),
+    card: a => ({ title: 'Ouvrir ce site ?', fields: [['Adresse', a.url]] }) },
   { name: 'show_link', plugin: 'web', kind: 'internal', label: 'Recherche web',
     description: 'Affiche à l’utilisateur une fenêtre centrée cliquable vers une page trouvée (résultat web important, réservation, article…).',
     parameters: { title: str('Titre'), url: str('Adresse https://…'), subtitle: str('Une ligne d’explication') }, required: ['title', 'url'],
-    run: (u, a, ctx) => { if (!/^https:\/\//.test(a.url || '')) throw new Error('Lien https requis.'); ctx.card({ kind: 'web', title: a.title, subtitle: a.subtitle || hostOf(a.url), url: a.url }); return { shown: true }; } },
+    run: (u, a, ctx) => { if (!/^https:\/\//.test(a.url || '')) throw new Error('Lien https requis.'); ctx.card({ kind: 'web', title: a.title, subtitle: [hostOf(a.url), a.subtitle].filter(Boolean).join(' · '), url: a.url }); return { shown: true }; } },
   { name: 'maps_route', plugin: 'maps', kind: 'read', label: 'Itinéraire',
     description: 'Interroge Google Maps pour un trajet et affiche un aperçu. Pour les horaires, fournis les arrêts ou villes, le mode transit, une heure de départ et, si demandée, la ligne.',
     parameters: {
@@ -159,6 +160,12 @@ const TOOLS = [
   { name: 'send_message', plugin: null, kind: 'internal', label: '',
     description: 'Envoie tout de suite un message séparé dans la conversation (pour enchaîner plusieurs messages).',
     parameters: { text: str('Message') }, required: ['text'], run: (u, a, ctx) => { ctx.say(a.text); return { sent: true }; } },
+  { name: 'remember', plugin: null, kind: 'internal', label: 'Mémoire',
+    description: 'Retient durablement une information ou une préférence donnée par l’utilisateur, en une phrase courte.',
+    parameters: { text: str('Ce qu’il faut retenir (300 caractères maximum)') }, required: ['text'], run: (u, a, ctx) => ctx.remember(a.text) },
+  { name: 'forget', plugin: null, kind: 'internal', label: 'Mémoire',
+    description: 'Oublie une information retenue (id donné dans « Ce que tu as retenu »).',
+    parameters: { id: str('Id de l’information') }, required: ['id'], run: (u, a, ctx) => ({ forgotten: ctx.forget(a.id) }) },
   { name: 'ask_user', plugin: null, kind: 'internal', label: '',
     description: 'Pose une question à l’utilisateur avec 3 propositions courtes, affichées dans une mini-fenêtre (il peut aussi écrire sa propre réponse ou choisir « Plus tard »). Après cet appel, termine ton tour et attends sa réponse.',
     parameters: { question: str('La question, courte'), options: { type: 'array', items: { type: 'string' }, description: '3 propositions concrètes et courtes (quelques mots chacune)' } },
@@ -209,9 +216,9 @@ const TOOLS = [
 ];
 const BY_NAME = Object.fromEntries(TOOLS.map(t => [t.name, t]));
 
-function when(value) {
+function when(value, timeZone) {
   const d = new Date(value);
-  return isNaN(d) ? String(value) : d.toLocaleString('fr-FR', { weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit', timeZone: process.env.GLYPHES_TZ || 'Europe/Paris' });
+  return isNaN(d) ? String(value) : d.toLocaleString('fr-FR', { weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit', timeZone: timeZone || process.env.GLYPHES_TZ || 'Europe/Paris' });
 }
 function hostOf(url) { try { return new URL(url).hostname.replace(/^www\./, ''); } catch { return ''; } }
 
@@ -224,16 +231,17 @@ function schema(tool) {
   return { type: 'function', function: { name: tool.name, description: tool.description,
     parameters: { type: 'object', properties: tool.parameters, required: tool.required || [], additionalProperties: false } } };
 }
-// The single decision point. `mode` is the Glyph's mode.
-function needsConfirmation(tool, mode) {
-  if (tool.confirm || tool.kind === 'irreversible') return true;
+// The single decision point. `mode` is the Glyph's mode; `risk` is the
+// sentence of safety.js when external content could be steering the action.
+function needsConfirmation(tool, mode, risk) {
+  if (risk || tool.confirm || tool.kind === 'irreversible') return true;
   if (tool.kind === 'write') return mode !== 'autonomous';
   return false;
 }
-function cardFor(tool, args) {
-  const base = tool.card ? tool.card(args) : { title: tool.label || tool.name, fields: [] };
+function cardFor(tool, args, { risk, timeZone } = {}) {
+  const base = tool.card ? tool.card(args, timeZone) : { title: tool.label || tool.name, fields: [] };
   return { ...base, irreversible: tool.kind === 'irreversible',
-    note: tool.kind === 'irreversible' ? 'Action définitive : elle ne pourra pas être annulée.' : base.note || '' };
+    note: tool.kind === 'irreversible' ? 'Action définitive : elle ne pourra pas être annulée.' : [risk, base.note].filter(Boolean).join(' ') };
 }
 
 module.exports = { TOOLS, BY_NAME, available, schema, needsConfirmation, cardFor, when };

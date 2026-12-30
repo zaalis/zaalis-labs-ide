@@ -19,6 +19,7 @@ zaalis-extensions = { workspace = true }
 zaalis-git = { workspace = true }
 zaalis-guard = { workspace = true }
 zaalis-checkpoint = { workspace = true }
+chrono = { workspace = true }
 dunce = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
